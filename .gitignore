@@ -1,0 +1,24 @@
+# ---- 依赖 / 构建产物 ----
+node_modules/
+dist/
+dist-server/
+dist-server.next/
+build/
+coverage/
+*.log
+*.apk
+
+# ---- 本地数据（含账号与 token，严禁入库）----
+/database/
+/server/database/
+/logs/
+
+# ---- 环境与本地文件 ----
+.env
+.env.local
+
+# ---- 系统杂项 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
+__pycache__/
