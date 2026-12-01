@@ -205,6 +205,7 @@ List<ChatRow> _closeDanglingTools(List<ChatRow> rows) {
         toolName: r.toolName,
         toolInput: r.toolInput,
         startedAt: r.startedAt,
+        parentToolUseId: r.parentToolUseId,
         result: const ToolResult(content: kInterruptedToolMark, isError: true),
       );
     }
@@ -261,13 +262,33 @@ ChatState applyEvent(ChatState s, Map<String, dynamic> ev, {List<ChatRow>? sink}
       return copyChat(s, lastSeq: nextSeq, running: true, clearStreamThinking: true, rows: _rowsInto(s, sink)
         ..add(ThinkingRow(ev['content'] as String? ?? '')));
     case 'tool_use':
-      return copyChat(s, lastSeq: nextSeq, running: true, rows: _rowsInto(s, sink)
+      final useId = ev['toolId'] as String? ?? '';
+      final useName = ev['toolName'] as String? ?? '';
+      final useInput = (ev['toolInput'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+      final useParent = ev['parentToolUseId'] as String?;
+      final rows = _rowsInto(s, sink);
+      // 同 toolId 再来一次 = 原地更新(Codex 的 todo_list 每次进度变化都以同一 id 重发 update_plan):
+      // 替换入参,保留开跑时刻与已有结果,不新增一行。空 id 不合并(无法辨识)。
+      final existing = useId.isEmpty ? -1 : rows.lastIndexWhere((r) => r is ToolRow && r.toolId == useId);
+      if (existing >= 0) {
+        final old = rows[existing] as ToolRow;
+        rows[existing] = ToolRow(
+          toolId: old.toolId,
+          toolName: useName.isEmpty ? old.toolName : useName,
+          toolInput: useInput,
+          result: old.result,
+          startedAt: old.startedAt,
+          parentToolUseId: useParent ?? old.parentToolUseId,
+        );
+        return copyChat(s, lastSeq: nextSeq, running: true, rows: rows);
+      }
+      return copyChat(s, lastSeq: nextSeq, running: true, rows: rows
         ..add(ToolRow(
-          toolId: ev['toolId'] as String? ?? '',
-          toolName: ev['toolName'] as String? ?? '',
-          toolInput: (ev['toolInput'] as Map?)?.cast<String, dynamic>() ?? const {},
+          toolId: useId,
+          toolName: useName,
+          toolInput: useInput,
           startedAt: DateTime.now(),
-          parentToolUseId: ev['parentToolUseId'] as String?,
+          parentToolUseId: useParent,
         )));
     case 'tool_result':
       final toolId = ev['toolId'] as String? ?? '';
@@ -279,7 +300,7 @@ ChatState applyEvent(ChatState s, Map<String, dynamic> ev, {List<ChatRow>? sink}
           r is ToolRow && r.toolId == toolId && (r.result == null || r.result?.content == kInterruptedToolMark));
       if (idx >= 0) {
         final tool = rows[idx] as ToolRow;
-        rows[idx] = ToolRow(toolId: tool.toolId, toolName: tool.toolName, toolInput: tool.toolInput, result: result, startedAt: tool.startedAt);
+        rows[idx] = ToolRow(toolId: tool.toolId, toolName: tool.toolName, toolInput: tool.toolInput, result: result, startedAt: tool.startedAt, parentToolUseId: tool.parentToolUseId);
         return copyChat(s, lastSeq: nextSeq, running: true, rows: rows);
       }
       return copyChat(s, lastSeq: nextSeq, running: true, rows: rows);

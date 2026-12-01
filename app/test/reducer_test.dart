@@ -78,6 +78,57 @@ void main() {
     expect(tool.result!.isError, isFalse);
   });
 
+  test('同 toolId 的 tool_use 重发 = 原地更新(Codex todo_list → update_plan),不新增行', () {
+    var s = const ChatState();
+    s = applyEvent(s, ev('tool_use', seq: 1, extra: {'toolId': 'p1', 'toolName': 'update_plan', 'toolInput': {
+      'plan': [{'step': 'A', 'status': 'in_progress'}, {'step': 'B', 'status': 'pending'}],
+    }}));
+    final started = (s.rows.single as ToolRow).startedAt;
+    s = applyEvent(s, ev('text', seq: 2, extra: {'content': '中间说一句'}));
+    s = applyEvent(s, ev('tool_use', seq: 3, extra: {'toolId': 'p1', 'toolName': 'update_plan', 'toolInput': {
+      'plan': [{'step': 'A', 'status': 'completed'}, {'step': 'B', 'status': 'in_progress'}],
+    }}));
+    expect(s.rows.length, 2);
+    final plan = s.rows[0] as ToolRow;
+    expect(plan.toolId, 'p1');
+    expect(((plan.toolInput['plan'] as List)[0] as Map)['status'], 'completed');
+    expect(plan.startedAt, started); // 开跑时刻不重置
+    expect(s.lastSeq, 3);
+
+    // 已有结果的卡再更新:保留结果;收尾的 tool_result 仍按 id 配上
+    s = applyEvent(s, ev('tool_result', seq: 4, extra: {'toolId': 'p1', 'content': '计划已更新', 'isError': false}));
+    s = applyEvent(s, ev('tool_use', seq: 5, extra: {'toolId': 'p1', 'toolName': 'update_plan', 'toolInput': {
+      'plan': [{'step': 'A', 'status': 'completed'}, {'step': 'B', 'status': 'completed'}],
+    }}));
+    final done = s.rows[0] as ToolRow;
+    expect(s.rows.whereType<ToolRow>().length, 1);
+    expect(done.result?.content, '计划已更新');
+    expect(((done.toolInput['plan'] as List)[1] as Map)['status'], 'completed');
+  });
+
+  test('原地更新在批量重放(applyReplay)里同样生效;不同 id / 空 id 照常追加', () {
+    final s = applyReplay(const ChatState(), [
+      ev('tool_use', seq: 1, extra: {'toolId': 'p1', 'toolName': 'update_plan', 'toolInput': {'plan': const []}}),
+      ev('tool_use', seq: 2, extra: {'toolId': 'p1', 'toolName': 'update_plan', 'toolInput': {'plan': [{'step': 'X', 'status': 'pending'}]}}),
+      ev('tool_use', seq: 3, extra: {'toolId': 'p2', 'toolName': 'Bash', 'toolInput': {'command': 'ls'}}),
+      ev('tool_use', seq: 4, extra: {'toolName': 'Bash', 'toolInput': const {}}),
+      ev('tool_use', seq: 5, extra: {'toolName': 'Bash', 'toolInput': const {}}),
+    ]);
+    expect(s.rows.length, 4);
+    expect(((s.rows[0] as ToolRow).toolInput['plan'] as List).length, 1);
+  });
+
+  test('结果落定(tool_result / 中断收尾)保留 parentToolUseId,子代理分组不丢', () {
+    var s = const ChatState();
+    s = applyEvent(s, ev('tool_use', seq: 1, extra: {'toolId': 'c1', 'toolName': 'Bash', 'toolInput': const {}, 'parentToolUseId': 'agent1'}));
+    s = applyEvent(s, ev('tool_use', seq: 2, extra: {'toolId': 'c2', 'toolName': 'Bash', 'toolInput': const {}, 'parentToolUseId': 'agent1'}));
+    s = applyEvent(s, ev('tool_result', seq: 3, extra: {'toolId': 'c1', 'content': 'ok', 'isError': false}));
+    s = applyEvent(s, ev('complete', seq: 4));
+    expect((s.rows[0] as ToolRow).parentToolUseId, 'agent1');
+    expect((s.rows[1] as ToolRow).parentToolUseId, 'agent1');
+    expect((s.rows[1] as ToolRow).result?.content, kInterruptedToolMark);
+  });
+
   test('孤儿工具卡收尾:complete / subscribed(false) 落定为中断标记,运行中不动,迟到真结果可覆盖', () {
     // 构建被打断:complete 到了,tool_result 永远不会来 → 卡片必须落定,别永久转圈
     var s = const ChatState();
