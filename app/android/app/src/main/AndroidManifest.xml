@@ -9,10 +9,10 @@
          用户可能错过 10 分钟审批窗口(审计 #10)。Android 14 起还需用户在设置里授权。 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <application
-        android:label="Codex Flutter"
+        android:label="CodeX Remote"
         android:usesCleartextTraffic="true"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@drawable/codex_remote">
         <activity
             android:name=".MainActivity"
             android:exported="true"

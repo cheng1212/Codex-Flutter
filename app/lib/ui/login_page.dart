@@ -1,5 +1,7 @@
 // 登录页:填服务器地址 + 访问令牌。布局参考 pair 页:链接输入 + 状态条。
 import 'package:flutter/material.dart';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 
 import '../theme.dart';
 
@@ -30,8 +32,12 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   // 默认地址为空:占位提示给示例,不再写死家里局域网 IP;令牌不硬编码进安装包
   // (服务器首启已是随机令牌,预填只回填上次成功登录存下来的值)。
-  late final _base = TextEditingController(text: widget.initialBaseUrl ?? '');
-  late final _token = TextEditingController(text: widget.initialToken);
+  late final _base = TextEditingController(
+    text: widget.initialBaseUrl ?? 'http://192.168.31.194:3005',
+  );
+  late final _token = TextEditingController();
+  final _username = TextEditingController(text: 'chengge');
+  bool _loggingIn = false;
   bool _hideToken = true;
   String? _localError;
 
@@ -39,24 +45,50 @@ class _LoginPageState extends State<LoginPage> {
   void dispose() {
     _base.dispose();
     _token.dispose();
+    _username.dispose();
     super.dispose();
   }
 
-  void _go() {
-    if (widget.busy) return;
+  Future<void> _go() async {
+    if (widget.busy || _loggingIn) return;
     var base = _base.text.trim();
-    final token = _token.text.trim();
-    // 地址规范化:少打 http:// 不该连不上;格式错了当场说,别让人对着一排黄条猜
-    if (base.isNotEmpty && !base.contains('://')) base = 'http://$base';
+    if (!base.contains('://')) base = 'http://$base';
     final uri = Uri.tryParse(base);
-    if (uri == null || uri.host.isEmpty || token.isEmpty) {
-      setState(() => _localError = '地址格式应形如 192.168.1.5:3005,令牌不能为空');
+    if (uri == null ||
+        uri.host.isEmpty ||
+        _username.text.trim().isEmpty ||
+        _token.text.isEmpty) {
+      setState(() => _localError = '请填写服务器地址、账号和密码');
       return;
     }
-    _base.text = base; // 回填规范化结果
-    FocusScope.of(context).unfocus();
-    setState(() => _localError = null);
-    widget.onDone(base, token);
+    base = base.replaceFirst(RegExp(r'/$'), '');
+    setState(() {
+      _loggingIn = true;
+      _localError = null;
+    });
+    try {
+      final r = await http
+          .post(
+            Uri.parse('$base/api/auth/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'username': _username.text.trim(),
+              'password': _token.text,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      final data = jsonDecode(r.body) as Map;
+      if (r.statusCode != 200 || data['token'] is! String) {
+        throw Exception(data['error'] ?? '登录失败');
+      }
+      if (!mounted) return;
+      FocusScope.of(context).unfocus();
+      widget.onDone(base, data['token'] as String);
+    } catch (e) {
+      if (mounted) setState(() => _localError = '登录失败：$e');
+    } finally {
+      if (mounted) setState(() => _loggingIn = false);
+    }
   }
 
   @override
@@ -85,21 +117,29 @@ class _LoginPageState extends State<LoginPage> {
                         side: ZT.inkSide(w: 1.6, color: ZT.primary),
                       ),
                     ),
-                    child: Icon(Icons.terminal_rounded,
-                        size: 30, color: ZT.primary),
+                    child: Icon(
+                      Icons.terminal_rounded,
+                      size: 30,
+                      color: ZT.primary,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 16),
-                const Text('Codex 终端',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -1.5)),
+                const Text(
+                  'CodeX Remote',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -1.5,
+                  ),
+                ),
                 const SizedBox(height: 8),
-                Text('连上你电脑上的 Codex',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 13, color: ZT.inkSoft)),
+                Text(
+                  '连上你电脑上的 Codex',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: ZT.inkSoft),
+                ),
                 const SizedBox(height: 24),
                 TextField(
                   controller: _base,
@@ -115,34 +155,52 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const SizedBox(height: 12),
                 TextField(
+                  controller: _username,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: '账号',
+                    prefixIcon: Icon(Icons.person_outline_rounded),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
                   controller: _token,
                   obscureText: _hideToken,
                   autocorrect: false,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _go(), // 填完键盘确认直接连
                   decoration: InputDecoration(
-                    labelText: '访问令牌',
+                    labelText: '密码',
                     prefixIcon: const Icon(Icons.key_rounded, size: 19),
                     suffixIcon: IconButton(
                       icon: Icon(
-                          _hideToken
-                              ? Icons.visibility_off_rounded
-                              : Icons.visibility_rounded,
-                          size: 19),
+                        _hideToken
+                            ? Icons.visibility_off_rounded
+                            : Icons.visibility_rounded,
+                        size: 19,
+                      ),
                       onPressed: () => setState(() => _hideToken = !_hideToken),
                     ),
                   ),
                   style: TextStyle(fontFamily: ZT.mono, fontSize: 13.5),
                 ),
                 const SizedBox(height: 12),
-                Text('服务器地址见 codex-flutter server 启动日志(电脑局域网 IP:3005),令牌在电脑上的 ~/.codex-flutter-server/config.json。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: ZT.inkFaint, height: 1.6)),
+                Text(
+                  '使用电脑上配置的账号密码登录',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: ZT.inkFaint,
+                    height: 1.6,
+                  ),
+                ),
                 const SizedBox(height: 12),
                 BigButton(
-                  label: widget.busy ? '连接中…' : '连接',
-                  icon: widget.busy ? Icons.hourglass_top_rounded : Icons.bolt_rounded,
-                  onPressed: widget.busy ? null : _go,
+                  label: (widget.busy || _loggingIn) ? '登录中…' : '登录',
+                  icon: widget.busy
+                      ? Icons.hourglass_top_rounded
+                      : Icons.bolt_rounded,
+                  onPressed: (widget.busy || _loggingIn) ? null : _go,
                   expand: true,
                 ),
                 if (_localError != null || widget.error != null) ...[
@@ -156,9 +214,14 @@ class _LoginPageState extends State<LoginPage> {
                         side: ZT.inkSide(w: 1.2, color: ZT.rose),
                       ),
                     ),
-                    child: Text('${_localError ?? widget.error}',
-                        style: TextStyle(
-                            fontSize: 12, color: ZT.rose, fontFamily: ZT.mono)),
+                    child: Text(
+                      '${_localError ?? widget.error}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: ZT.rose,
+                        fontFamily: ZT.mono,
+                      ),
+                    ),
                   ),
                 ],
               ],
