@@ -218,7 +218,7 @@ function mapPermissionModeToCodexOptions(permissionMode) {
     default:
       return {
         sandboxMode: 'workspace-write',
-        approvalPolicy: 'untrusted'
+        approvalPolicy: 'on-request'
       };
   }
 }
@@ -437,7 +437,10 @@ export async function queryCodex(command, options = {}, ws, context) {
     // The SDK's env option replaces process.env (rather than overlaying it), so
     // the proxy forwarded by hardenCodexSpawnEnv must be merged explicitly into
     // the route-provided env, if any.
-    codex = new Codex(codexOptions || {});
+    codex = new Codex({
+      ...(codexOptions || {}),
+      ...(process.env.CODEX_CLI_PATH ? { codexPathOverride: process.env.CODEX_CLI_PATH } : {}),
+    });
 
     const threadOptions = {
       workingDirectory,
@@ -513,6 +516,7 @@ export async function queryCodex(command, options = {}, ws, context) {
       signal: abortController.signal
     });
 
+    const streamedTexts = new Map();
     for await (const event of streamedTurn.events) {
       // Capture thread/session id lazily from the stream (Codex emits this asynchronously).
       if (event.type === 'thread.started') {
@@ -543,6 +547,16 @@ export async function queryCodex(command, options = {}, ws, context) {
         }
       }
 
+      if (event.item?.type === 'agent_message' && ['item.started', 'item.updated', 'item.completed'].includes(event.type)) {
+        const key = event.item.id || 'assistant';
+        const previous = streamedTexts.get(key) || '';
+        const text = event.item.text || '';
+        const delta = text.startsWith(previous) ? text.slice(previous.length) : text;
+        if (delta) sendMessage(ws, createNormalizedMessage({ kind: 'stream_delta', content: delta, sessionId: sessionId || capturedSessionId, provider: 'codex' }));
+        streamedTexts.set(key, text);
+        if (event.type === 'item.completed') sendMessage(ws, createNormalizedMessage({ kind: 'stream_end', sessionId: sessionId || capturedSessionId, provider: 'codex' }));
+        continue;
+      }
       if (event.type === 'item.started' || event.type === 'item.updated') {
         continue;
       }

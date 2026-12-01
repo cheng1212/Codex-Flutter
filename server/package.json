@@ -8,7 +8,7 @@
     "dev": "tsx --tsconfig tsconfig.json index.ts",
     "dev:watch": "tsx watch --tsconfig tsconfig.json index.ts",
     "build": "tsc -p tsconfig.json && tsc-alias -p tsconfig.json",
-    "prebuild": "node -e \"require(\"node:fs\").rmSync(\"dist-server.next\", { recursive: true, force: true })\"",
+    "prebuild": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist-server.next', { recursive: true, force: true });\"",
     "postbuild": "node scripts/promote-dist-server.mjs",
     "start": "npm run build && node dist-server/index.js",
     "test": "tsx --tsconfig tsconfig.json --test \"**/*.test.ts\" \"**/*.test.js\"",

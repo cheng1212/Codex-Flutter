@@ -564,12 +564,15 @@ class _HomePageState extends State<HomePage> {
           for (final s in list)
             SurfaceCard(
               onTap: () async {
-                await c.openSession(s['sessionId'].toString());
-                if (mounted) {
-                  Navigator.push(
+                final loading = c.openSession(s['sessionId'].toString());
+                Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => ChatPage(c)),
                   );
+                try {
+                  await loading;
+                } catch (e) {
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('加载会话失败，请重试：$e')));
                 }
               },
               child: Row(
@@ -721,10 +724,14 @@ class SurfaceCard extends StatelessWidget {
         ),
       ],
     ),
-    child: InkWell(
+    child: Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(19),
+      child: InkWell(
       borderRadius: BorderRadius.circular(19),
       onTap: onTap,
       child: Padding(padding: const EdgeInsets.all(17), child: child),
+      ),
     ),
   );
 }
@@ -1134,6 +1141,15 @@ class _ChatPageState extends State<ChatPage> {
                   : message(c.messages[i], false),
             ),
           ),
+          if (c.deliveryStatus.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+              child: Row(children: [
+                if (c.busy) const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 8),
+                Expanded(child: Text(c.deliveryStatus, style: const TextStyle(color: muted, fontSize: 12))),
+              ]),
+            ),
           ModelControls(c),
           if (uploads.isNotEmpty)
             Container(

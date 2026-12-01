@@ -7,7 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class CloudClient extends ChangeNotifier {
   final _secure = const FlutterSecureStorage();
-  final _http = HttpClient();
+  final _http = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   String baseUrl = 'http://192.168.31.194:3005';
   String token = '';
   bool connected = false;
@@ -24,10 +24,16 @@ class CloudClient extends ChangeNotifier {
   List<Map<String, dynamic>> models = [];
   String model = '';
   String effort = 'medium';
+  String deliveryStatus = '';
+  String confirmedModel = '';
+  Timer? _deliveryTimer;
+  void saveSelection() {
+    if (currentSession != null) unawaited(_secure.write(key: 'selection:$currentSession', value: jsonEncode({'model': model, 'effort': effort})));
+  }
   List<String> get efforts {
     final selected = models.where((m) => m['value'] == model);
     final config = selected.isEmpty ? null : selected.first['effort'];
-    return config is Map && config['values'] is List
+    return config is Map && config['values'] is List && (config['values'] as List).isNotEmpty
         ? (config['values'] as List).map((v) => v['value'].toString()).toList()
         : ['low', 'medium', 'high', 'xhigh'];
   }
@@ -35,11 +41,15 @@ class CloudClient extends ChangeNotifier {
   void selectModel(String value) {
     model = value;
     if (!efforts.contains(effort)) effort = efforts.first;
+    confirmedModel = '';
+    deliveryStatus = '模型已选择，将在下一条消息生效';
+    saveSelection();
     notifyListeners();
   }
 
   void selectEffort(String value) {
     effort = value;
+    saveSelection();
     notifyListeners();
   }
 
@@ -80,7 +90,7 @@ class CloudClient extends ChangeNotifier {
       req.headers.contentType = ContentType.json;
       req.write(jsonEncode(data));
     }
-    final response = await req.close();
+    final response = await req.close().timeout(const Duration(seconds: 30));
     final body = await utf8.decoder.bind(response).join();
     final refreshed = response.headers.value('x-refreshed-token');
     if (refreshed != null && refreshed.isNotEmpty) {
@@ -166,6 +176,15 @@ class CloudClient extends ChangeNotifier {
   Future<void> openSession(String id) async {
     busy = false;
     currentSession = id;
+    deliveryStatus = '正在加载会话…';
+    confirmedModel = '';
+    final saved = await _secure.read(key: 'selection:$id');
+    if (currentSession != id) return;
+    if (saved != null) {
+      final selection = jsonDecode(saved) as Map;
+      model = selection['model'].toString();
+      effort = selection['effort'].toString();
+    }
     streaming = '';
     thinking = '';
     _pendingUserMessages.clear();
@@ -174,6 +193,7 @@ class CloudClient extends ChangeNotifier {
     messages = [];
     notifyListeners();
     await loadHistory();
+    deliveryStatus = '会话已加载';
     subscribe();
   }
 
@@ -271,6 +291,15 @@ class CloudClient extends ChangeNotifier {
     if (currentSession == null || _socket?.readyState != WebSocket.open) {
       throw StateError('连接尚未恢复，请稍后重试');
     }
+    deliveryStatus = '正在发送到服务器…';
+    saveSelection();
+    _deliveryTimer?.cancel();
+    _deliveryTimer = Timer(const Duration(seconds: 20), () {
+      if (deliveryStatus == '正在发送到服务器…') {
+        deliveryStatus = '尚未收到服务器确认，请检查连接；避免重复发送';
+        notifyListeners();
+      }
+    });
     _socket!.add(
       jsonEncode({
         'type': 'chat.send',
@@ -361,20 +390,31 @@ class CloudClient extends ChangeNotifier {
       final event = Map<String, dynamic>.from(jsonDecode(raw as String) as Map);
       final sid = event['sessionId'];
       if (sid != null && sid != currentSession) return;
+      if (event['seq'] is int && event['seq'] <= lastSeq) return;
       if (event['seq'] is int && event['seq'] > lastSeq) {
         lastSeq = event['seq'] as int;
       }
       switch (event['kind']) {
+        case 'message_accepted':
+          _deliveryTimer?.cancel();
+          deliveryStatus = '服务器已接收 · 正在启动 Codex';
+        case 'status':
+          if (event['text'] == 'model_routed') {
+            confirmedModel = event['model']?.toString() ?? '';
+            deliveryStatus = '正在生成 · 实际模型 $confirmedModel · 思考 $effort';
+          }
         case 'chat_subscribed':
           busy = event['isProcessing'] == true;
           permissions = _maps(event['pendingPermissions']);
         case 'protocol_error':
           busy = false;
+          deliveryStatus = '发送失败：${event['error'] ?? event['message'] ?? '服务器拒绝请求'}';
           messages.add({
             'kind': 'error',
             'content': event['message']?.toString() ?? '请求失败',
           });
         case 'stream_delta':
+          deliveryStatus = '正在接收回复 · $confirmedModel';
           streaming += event['content']?.toString() ?? '';
         case 'stream_end':
           if (streaming.isNotEmpty) {
@@ -386,11 +426,14 @@ class CloudClient extends ChangeNotifier {
           permissions.add(event);
         case 'complete':
           busy = false;
+          deliveryStatus = event['success'] == false ? '生成失败，请查看错误信息' : '回复完成';
           if (event['success'] != false) unawaited(loadHistory());
           unawaited(refresh());
         case 'tool_use':
         case 'error':
         case 'thinking':
+          if (event['kind'] == 'error') deliveryStatus = '生成失败：${event['content'] ?? '未知错误'}';
+          if (event['kind'] == 'thinking') deliveryStatus = 'Codex 正在思考…';
           if (event['kind'] == 'thinking') {
             final text = event['content']?.toString() ?? event['text']?.toString() ?? '';
             if (text.isNotEmpty) thinking = text;

@@ -22,7 +22,7 @@ const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024;
 const uploadIdPattern = /^[a-f0-9-]{36}$/;
 const activeUploads = new Set<string>();
 
-type UploadMeta = { name: string; mimeType: string; size: number; storedName: string; offset: number };
+type UploadMeta = { name: string; mimeType: string; size: number; storedName: string; offset: number; completed?: boolean };
 
 async function uploadPaths(id: string) {
   const dir = path.join(await ensureImageAssetsDir(), '.mobile-uploads');
@@ -35,6 +35,7 @@ async function readUpload(id: string) {
   const paths = await uploadPaths(id);
   try {
     const meta = JSON.parse(await fs.readFile(paths.meta, 'utf8')) as UploadMeta;
+    if (meta.completed) return { ...paths, data: meta, offset: meta.offset };
     const actualSize = (await fs.stat(paths.part)).size;
     if (actualSize < meta.offset) return null;
     if (actualSize > meta.offset && !activeUploads.has(id)) await fs.truncate(paths.part, meta.offset);
@@ -110,8 +111,12 @@ router.post('/uploads/:id/complete', async (req, res) => {
   if (!upload) return res.status(404).json({ error: 'Upload not found' });
   if (activeUploads.has(req.params.id) || upload.offset !== upload.data.size) return res.status(409).json({ error: 'Upload incomplete', offset: upload.offset });
   const destination = path.join(await ensureImageAssetsDir(), upload.data.storedName);
-  await fs.rename(upload.part, destination);
-  await fs.rm(upload.meta, { force: true });
+  if (!upload.data.completed) {
+    try { await fs.rename(upload.part, destination); } catch (error) {
+      if ((await fs.stat(destination).catch(() => null))?.size !== upload.data.size) throw error;
+    }
+  }
+  await fs.writeFile(upload.meta, JSON.stringify({ ...upload.data, completed: true }));
   return res.json({ attachment: { path: destination, name: upload.data.name, mimeType: upload.data.mimeType, size: upload.data.size } });
 });
 

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 const NEXT = 'dist-server.next';
 const LIVE = 'dist-server';
 const OLD = 'dist-server.old';
-const ENTRY = 'server/index.js';
+const ENTRY = 'index.js';
 
 const mode = process.argv[2] ?? 'promote';
 

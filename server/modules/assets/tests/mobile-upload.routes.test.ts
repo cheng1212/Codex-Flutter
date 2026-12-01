@@ -50,6 +50,9 @@ test('mobile upload commits ordered chunks and returns an attachment path', asyn
     assert.equal(complete.status, 200);
     const result = await complete.json() as { attachment: { path: string; size: number } };
     assert.equal(result.attachment.size, size);
+    const repeated = await fetch(base + '/uploads/' + uploadId + '/complete', { method: 'POST' });
+    assert.equal(repeated.status, 200);
+    assert.deepEqual(await repeated.json(), result);
     const stored = await fs.readFile(result.attachment.path);
     assert.equal(stored.length, size);
     assert.deepEqual([...stored.subarray(-3)], [1, 2, 3]);

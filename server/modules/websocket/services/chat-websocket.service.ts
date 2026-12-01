@@ -191,6 +191,7 @@ async function handleChatSend(
   }
 
   const clientOptions = (data.options ?? {}) as AnyRecord;
+  sendJson(ws, { kind: 'message_accepted', sessionId, timestamp: new Date().toISOString() });
   const command = typeof data.content === 'string' ? data.content : '';
 
   // Record what this turn runs with so reopening the session later restores the

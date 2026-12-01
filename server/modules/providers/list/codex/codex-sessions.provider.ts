@@ -307,15 +307,20 @@ async function getCodexSessionMessages(
         if (
           entry.type === 'response_item' &&
           entry.payload?.type === 'message' &&
-          entry.payload.role === 'assistant'
+          (entry.payload.role === 'assistant' || entry.payload.role === 'user')
         ) {
           const textContent = extractCodexTextContent(entry.payload.content);
+          if (entry.payload.role === 'user' && (
+            textContent.trimStart().startsWith('<environment_context>') ||
+            textContent.trimStart().startsWith('# AGENTS.md instructions') ||
+            textContent.trimStart().startsWith('<permissions instructions>')
+          )) continue;
           if (textContent.trim()) {
             messages.push({
-              type: 'assistant',
+              type: entry.payload.role,
               timestamp: entry.timestamp,
               message: {
-                role: 'assistant',
+                role: entry.payload.role,
                 content: textContent,
               },
             });

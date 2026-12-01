@@ -226,7 +226,9 @@ export const chatRunRegistry = {
       provider: input.provider,
       providerSessionId: input.providerSessionId,
       status: 'running',
-      lastSeq: 0,
+      // Keep cursors increasing between turns and across server restarts.
+      // A client retains the previous turn's cursor for replay deduplication.
+      lastSeq: Math.max(Date.now() * 1000, (runs.get(input.appSessionId)?.lastSeq ?? 0) + 1),
       events: [],
       writer: null as unknown as ChatSessionWriter,
       startedAt: Date.now(),
