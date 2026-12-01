@@ -1,32 +1,8 @@
-// 后台任务升级回归:task_* 消息族(task_started/updated/notification)接入登记,
-// 富字段(工具关联/状态补丁/输出文件)与 Bash run_in_background 旧行为合并。
+// 后台任务登记表回归(与 Claude-Flutter 同一实现:Codex 当前不产生 task_* 事件,登记表保持通用)。
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-
-describe('transform:task_* 富字段透传', () => {
-  it('task_started/task_notification/task_updated 携带新字段', async () => {
-    const { transformMessage } = await import('../src/protocol/transform.js');
-    const started = transformMessage({
-      type: 'system', subtype: 'task_started', task_id: 't1', tool_use_id: 'tool9',
-      description: '跑构建', task_type: 'local_bash', is_backgrounded: true,
-    });
-    expect(started).toEqual([{
-      kind: 'task_started', taskId: 't1', toolUseId: 'tool9',
-      description: '跑构建', taskType: 'local_bash', isBackgrounded: true,
-    }]);
-    const note = transformMessage({
-      type: 'system', subtype: 'task_notification', task_id: 't1',
-      status: 'completed', summary: 'done!', output_file: 'C:/tmp/out.log',
-    });
-    expect(note[0]).toMatchObject({ kind: 'task_complete', taskId: 't1', status: 'completed', summary: 'done!', outputFile: 'C:/tmp/out.log' });
-    const upd = transformMessage({ type: 'system', subtype: 'task_updated', task_id: 't1', patch: { status: 'killed' } });
-    expect(upd).toEqual([{ kind: 'task_updated', taskId: 't1', status: 'killed' }]);
-    // 家务任务仍然过滤
-    expect(transformMessage({ type: 'system', subtype: 'task_started', task_id: 'x', ambient: true })).toEqual([]);
-  });
-});
 
 describe('BackgroundRegistry:task 生命周期', () => {
   it('与 Bash run_in_background 合并为一条;状态补丁;完成带输出文件', async () => {

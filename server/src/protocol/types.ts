@@ -55,16 +55,3 @@ export type ProtocolEvent =
   }
   | { kind: 'complete'; exitCode: number; aborted: boolean; parentToolUseId?: string }
   | { kind: 'error'; content: string; createdAt?: string; parentToolUseId?: string };
-
-/** 后台保活判定:这些工具会把工作留到 result 之后。 */
-export const DEFERRED_WORK_TOOLS = new Set(['Monitor', 'ScheduleWakeup', 'CronCreate', 'TaskCreate']);
-
-export function startsBackgroundWork(events: ProtocolEvent[]): boolean {
-  return events.some((e) => {
-    if (e.kind !== 'tool_use') return false;
-    if (e.toolName === 'Bash') {
-      return (e.toolInput as { run_in_background?: boolean } | null)?.run_in_background === true;
-    }
-    return DEFERRED_WORK_TOOLS.has(e.toolName);
-  });
-}

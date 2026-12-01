@@ -38,7 +38,7 @@ describe('REST', () => {
     expect(msgs.json()).toEqual({ messages: [], total: 0 });
 
     const models = await app.inject({ method: 'GET', url: '/api/models', headers: H });
-    expect(models.json()).toEqual(['default']); // 路由文件不存在 → 只有 default
+    expect((models.json() as string[])[0]).toBe('default'); // 默认在首位;路由文件不存在 → 只有官方目录
 
     const del = await app.inject({ method: 'DELETE', url: `/api/sessions/${id}`, headers: H });
     expect((del.json() as { ok: boolean }).ok).toBe(true);

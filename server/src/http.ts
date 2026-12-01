@@ -23,6 +23,8 @@ export type AppOptions = {
   triggerSession?: (sessionId: string, prompt: string) => boolean;
   /** 面板删定时任务时,让活着的那条 CLI 也撤销它的 session-only 任务(返回是否已通知) */
   cancelCronInCli?: (sessionId: string, cron: string, prompt: string) => boolean;
+  /** 手机桥 AskUserQuestion:在 App 上弹问询卡并等作答(index 侧转给会话 runtime) */
+  askUser?: (sessionId: string, questions: unknown) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>;
   /** 实际源码目录(index 侧用 import.meta.url 推出):/api/health 暴露,用于自证跑的是哪棵树 */
   sourceDir?: string;
   /** 进程启动时刻(ISO),同健康检查暴露 */
@@ -47,7 +49,7 @@ export type AppOptions = {
 const DOWNLOAD_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 // CORS 白名单:匹配的 Origin 才回显 ACAO(默认放行本机回环任意端口,Flutter Web dev 用)。
-// ZCODE_ALLOWED_ORIGINS=逗号分隔覆盖;条目 `*` 结尾匹配任意前缀,整表 `*` 恢复全放行。
+// CODEXF_ALLOWED_ORIGINS=逗号分隔覆盖;条目 `*` 结尾匹配任意前缀,整表 `*` 恢复全放行。
 // 唯一凭证是 Bearer 头,通配 `*` 会把泄露后的可利用面放大到任意网页 —— 收紧为白名单回显。
 const DEFAULT_ALLOWED_ORIGINS = ['http://localhost:*', 'http://127.0.0.1:*'];
 
@@ -92,7 +94,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     (_req, body, done) => done(null, body),
   );
   // CORS:白名单命中才回显(浏览器端 Flutter Web 跨域访问);必须先于鉴权钩子注册,OPTIONS 免鉴权短路。
-  const allowedOrigins = parseAllowedOrigins(process.env.ZCODE_ALLOWED_ORIGINS);
+  const allowedOrigins = parseAllowedOrigins(process.env.CODEXF_ALLOWED_ORIGINS);
   app.addHook('onRequest', async (req, reply) => {
     const origin = req.headers.origin;
     if (typeof origin === 'string' && originAllowed(allowedOrigins, origin)) {
@@ -142,7 +144,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
   if (opts.db && opts.routesPath) {
-    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, cancelCronInCli: opts.cancelCronInCli });
+    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, cancelCronInCli: opts.cancelCronInCli, askUser: opts.askUser });
   }
   if (opts.webDir) {
     // SPA 静态托管:非 /api 的 GET → webDir 下文件,未命中回 index.html(前端路由刷新不 404)。
@@ -159,7 +161,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         reply.header('Content-Length', fs.statSync(file).size);
         return reply.type('text/html; charset=utf-8').send(fs.createReadStream(file));
       } catch {
-        return reply.code(404).send({ error: 'web 构建产物不存在(ZCODE_WEB_DIR)' });
+        return reply.code(404).send({ error: 'web 构建产物不存在(CODEXF_WEB_DIR)' });
       }
     };
     app.get('/*', async (req, reply) => {
@@ -169,7 +171,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       } catch {
         return reply.code(400).send({ error: 'bad path' }); // 畸形百分号编码:别让 URIError 变 500
       }
-      const rel = pathname.replace(/^\/+/, '') || 'index.html';
+      // 反斜杠一律按分隔符处理:Linux 上 path.resolve 不认 \,'..\x' 会变成普通文件名绕过穿越检查的语义
+      const rel = pathname.replace(/\\/g, '/').replace(/^\/+/, '') || 'index.html';
       // 穿越防护:resolve 归约后必须**仍落在 webRoot 内**,且前缀检查锚定分隔符 ——
       // 没有尾分隔符时 `..\web-evil\x` 归约成兄弟目录 web-evil,裸前缀 startsWith 会误配放行(实测可读穿)。
       const file = path.resolve(webRoot, rel);

@@ -4,11 +4,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
-import { createSession, listSessions, getSession, updateSession, deleteSession, listMessages, sessionUsageSummary, forkSession, buildSessionExport, listCrons, markCronDeleted, usageStats, getCron, setCronStatus, resetCron, listCronRuns, recordCronRun } from './db.js';
+import { createSession, listSessions, getSession, updateSession, deleteSession, listMessages, sessionUsageSummary, forkSession, buildSessionExport, listCrons, markCronDeleted, usageStats, getCron, setCronStatus, resetCron, listCronRuns, recordCronRun, registerCron } from './db.js';
+import { nextFire } from './cron.js';
 import { importLocalSessions, reloadSessionTranscript, listSubagents, readSubagentTranscript, subagentCounts, isTranscriptActive } from './local-sessions.js';
 import { readOutputTail } from './backgrounds.js';
 import { listProjects, createProject, renameProject, renameProjectSessions, deleteProjectDir, projectSessionIds } from './projects.js';
-import { listModels, listModelGroups, loadRoutes } from './routes.js';
+import { listModels, listModelGroups } from './models.js';
 
 // Windows 保留设备名(CON/PRN/AUX/NUL/COM1-9/LPT1-9):做文件名会创建失败或行为诡异
 const WIN_RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
@@ -30,7 +31,7 @@ export function sanitizeFileName(raw: string): string {
   return name;
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; cancelCronInCli?: (sessionId: string, cron: string, prompt: string) => boolean }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; cancelCronInCli?: (sessionId: string, cron: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> }): void {
   // 自我重启:先回 202(客户端拿得到响应),再由 index 侧延迟拉起新实例并退出。
   // 重启会掐断本进程所有 WS/在跑回合 —— app 端会看到连接断几秒后自动重连。
   app.post('/api/server/restart', async (_req, reply) => {
@@ -86,9 +87,10 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     return { ok: true, removed: ids.length };
   });
 
-  app.get('/api/models', async () => listModels(loadRoutes(deps.routesPath)));
+  app.get('/api/models', async () => listModels(deps.routesPath));
 
-  app.get('/api/models/grouped', async () => ({ groups: listModelGroups(loadRoutes(deps.routesPath)) }));
+  // 分组模型:一级 默认/OpenAI 官方/自定义路由供应商;每个模型带 efforts(推理强度可选值)
+  app.get('/api/models/grouped', async () => ({ groups: listModelGroups(deps.routesPath) }));
 
   // 附带 isRunning/awaitingApproval:手机列表标"运行中"/"待确认"徽章;排序本就是 置顶 → 最近更新
   app.get('/api/sessions', async () => {
@@ -107,8 +109,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   });
 
   app.post('/api/sessions/import-local', async (req) => {
-    const body = (req.body ?? {}) as { projectsDir?: string };
-    return importLocalSessions(deps.db, { projectsDir: body.projectsDir });
+    const body = (req.body ?? {}) as { sessionsDir?: string; projectsDir?: string };
+    return importLocalSessions(deps.db, { sessionsDir: body.sessionsDir ?? body.projectsDir });
   });
 
   app.post('/api/sessions', async (req) => {
@@ -157,13 +159,31 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     return { crons: listCrons(deps.db, q.session || undefined, { includePaused: q.paused === '1' }) };
   });
 
-  app.delete('/api/crons/:id', async (req) => {
+  // 新建定时任务(手机桥 MCP 的 CronCreate 调这里):Codex 没有内置 cron 工具,任务只存在于
+  // 本服务的 crons 表,由服务端调度器到点触发 —— 不存在 Claude Code 那种"只活在 CLI 进程里"的问题。
+  app.post('/api/crons', async (req, reply) => {
+    const body = (req.body ?? {}) as { sessionId?: unknown; cron?: unknown; prompt?: unknown; recurring?: unknown };
+    const sessionId = String(body.sessionId ?? '');
+    const cron = String(body.cron ?? '').trim();
+    const prompt = String(body.prompt ?? '').trim();
+    if (!getSession(deps.db, sessionId)) return reply.code(404).send({ error: '会话不存在' });
+    if (!cron || !prompt) return reply.code(400).send({ error: 'cron 与 prompt 必填' });
+    if (cron.split(/\s+/).length !== 5 || !nextFire(cron, new Date())) {
+      return reply.code(400).send({ error: 'cron 表达式非法(需 5 段:分 时 日 月 周,且一年内会触发)' });
+    }
+    const row = registerCron(deps.db, sessionId, { cron, prompt, recurring: body.recurring !== false });
+    const nf = nextFire(row.cron, new Date());
+    return { ...row, next_fire: nf ? nf.toISOString() : null };
+  });
+
+  app.delete('/api/crons/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
+    const scope = (req.query as { session?: string }).session;
     const row = getCron(deps.db, id);
+    // 手机桥带 ?session=:只许删本会话的任务(模型不能越权删别的会话的定时任务)
+    if (scope && (!row || row.session_id !== scope)) return reply.code(404).send({ error: 'not found' });
     markCronDeleted(deps.db, id);
-    // 顺带让活着的那条 CLI 也撤掉它的定时任务:Claude Code 的 cron 只活在 CLI
-    // 进程内存里(session-only、不落盘),只删 zcode 镜像的话"面板删了、到点还会跑"。
-    // 返回 cliNotified 让面板能如实提示"已通知会话撤销/由下次进程重启自然消失"。
+    // Codex 的定时任务只在本服务调度,删掉即生效;cliNotified 恒 false(保留字段兼容 App)
     const cliNotified = row ? (deps.cancelCronInCli?.(row.session_id, row.cron, row.prompt) ?? false) : false;
     return { ok: true, cliNotified };
   });
@@ -273,7 +293,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     if (session.cwd) {
       dir = path.join(session.cwd, 'uploads');
     } else {
-      dir = path.join(deps.projectsRoot ?? path.join(os.homedir(), 'zcode-projects'), `uploads-${id.slice(0, 8)}`);
+      dir = path.join(deps.projectsRoot ?? path.join(os.homedir(), 'codex-projects'), `uploads-${id.slice(0, 8)}`);
       fs.mkdirSync(dir, { recursive: true });
       deps.db.prepare('UPDATE sessions SET cwd=? WHERE id=?').run(dir, id);
     }
@@ -284,7 +304,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   });
 
   // ── 分块上传(大文件真分块:每块独立请求可重试;tmp 缓冲按序组装)──
-  const uploadRoot = path.join(os.tmpdir(), 'zcode-upload-chunks');
+  const uploadRoot = path.join(os.tmpdir(), 'codex-flutter-upload-chunks');
   fs.mkdirSync(uploadRoot, { recursive: true });
   const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -334,7 +354,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     if (session.cwd) {
       outDir = path.join(session.cwd, 'uploads');
     } else {
-      outDir = path.join(deps.projectsRoot ?? path.join(os.homedir(), 'zcode-projects'), `uploads-${id.slice(0, 8)}`);
+      outDir = path.join(deps.projectsRoot ?? path.join(os.homedir(), 'codex-projects'), `uploads-${id.slice(0, 8)}`);
       fs.mkdirSync(outDir, { recursive: true });
       deps.db.prepare('UPDATE sessions SET cwd=? WHERE id=?').run(outDir, id);
     }
@@ -345,6 +365,16 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     }
     fs.rmSync(dir, { recursive: true, force: true });
     return { ok: true, path: target, fileName: meta.fileName, size: fs.statSync(target).size };
+  });
+
+  // 手机桥 AskUserQuestion:在 App 上弹问询卡,阻塞到用户作答/跳过/中止(长轮询,MCP 工具超时 1 小时)。
+  // 会话不在跑(没有 runtime)→ 409,模型会拿到"没有回答"继续。
+  app.post('/api/sessions/:id/ask', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const body = (req.body ?? {}) as { questions?: unknown };
+    if (!Array.isArray(body.questions) || body.questions.length === 0) return reply.code(400).send({ error: 'questions 必填' });
+    if (!deps.askUser || !deps.isRunning?.(id)) return reply.code(409).send({ error: '会话不在运行,无法提问' });
+    return deps.askUser(id, body.questions);
   });
 
   app.get('/api/sessions/:id/messages', async (req) => {

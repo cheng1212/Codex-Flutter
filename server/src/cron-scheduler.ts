@@ -26,16 +26,16 @@ export function startCronScheduler(db: Db, trigger: CronTrigger, tickMs = 30_000
         firedUntil.set(r.id, fire);
         if (trigger(r.session_id, r.prompt)) {
           recordCronRun(db, r.id, r.session_id, 'success');
-          console.log(`[zcode-server] cron fired: session=${r.session_id.slice(0, 8)} ${r.cron}`);
+          console.log(`[codex-flutter-server] cron fired: session=${r.session_id.slice(0, 8)} ${r.cron}`);
           if (r.recurring === 0) markCronDeleted(db, r.id); // 一次性任务触发即完成
         } else {
           // 会话在跑(不打断当前回合)或会话不可用:记一笔但不计入"已跑次数"
           recordCronRun(db, r.id, r.session_id, 'skipped', '会话在运行或不可用,本轮跳过');
-          console.log(`[zcode-server] cron skipped: session=${r.session_id.slice(0, 8)} ${r.cron}`);
+          console.log(`[codex-flutter-server] cron skipped: session=${r.session_id.slice(0, 8)} ${r.cron}`);
         }
       }
     } catch (e) {
-      console.warn('[zcode-server] cron scheduler tick failed:', e instanceof Error ? e.message : e);
+      console.warn('[codex-flutter-server] cron scheduler tick failed:', e instanceof Error ? e.message : e);
     }
   }, tickMs);
   timer.unref?.();

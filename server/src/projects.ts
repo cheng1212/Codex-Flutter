@@ -1,4 +1,4 @@
-// 项目文件夹:默认总目录(~/zcode-projects)下的子文件夹 = 项目。
+// 项目文件夹:默认总目录(~/codex-projects)下的子文件夹 = 项目。
 // 手机端新建会话/移动会话从这里选择,也可现场新建;名字白名单清洗防路径穿越。
 import fs from 'node:fs';
 import path from 'node:path';

@@ -34,7 +34,7 @@ describe('health + auth', () => {
     await app.close();
   });
 
-  it('CORS:白名单回显(默认本机回环任意端口),OPTIONS 预检 204 且不要求鉴权;ZCODE_ALLOWED_ORIGINS 可覆盖', async () => {
+  it('CORS:白名单回显(默认本机回环任意端口),OPTIONS 预检 204 且不要求鉴权;CODEXF_ALLOWED_ORIGINS 可覆盖', async () => {
     const app = await buildApp({ token: 't' });
     // 命中默认白名单(localhost):回显 origin
     const pre = await app.inject({ method: 'OPTIONS', url: '/api/sessions', headers: { origin: 'http://localhost:8090' } });
@@ -46,24 +46,24 @@ describe('health + auth', () => {
     expect(lan.headers['access-control-allow-origin']).toBeUndefined();
     await app.close();
 
-    process.env.ZCODE_ALLOWED_ORIGINS = 'http://192.168.31.194:8090';
+    process.env.CODEXF_ALLOWED_ORIGINS = 'http://192.168.31.194:8090';
     try {
       const app2 = await buildApp({ token: 't' });
       const ok = await app2.inject({ method: 'GET', url: '/api/health', headers: { origin: 'http://192.168.31.194:8090' } });
       expect(ok.headers['access-control-allow-origin']).toBe('http://192.168.31.194:8090');
       await app2.close();
     } finally {
-      delete process.env.ZCODE_ALLOWED_ORIGINS;
+      delete process.env.CODEXF_ALLOWED_ORIGINS;
     }
 
-    process.env.ZCODE_ALLOWED_ORIGINS = '*';
+    process.env.CODEXF_ALLOWED_ORIGINS = '*';
     try {
       const app3 = await buildApp({ token: 't' });
       const any = await app3.inject({ method: 'GET', url: '/api/health', headers: { origin: 'http://evil.example' } });
       expect(any.headers['access-control-allow-origin']).toBe('http://evil.example'); // 显式恢复全放行
       await app3.close();
     } finally {
-      delete process.env.ZCODE_ALLOWED_ORIGINS;
+      delete process.env.CODEXF_ALLOWED_ORIGINS;
     }
   });
   it('web 静态托管:根路径/SPA 回退/资产 mime/穿越拒绝,且不遮 API', async () => {
