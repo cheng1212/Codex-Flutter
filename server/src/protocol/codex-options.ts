@@ -142,6 +142,11 @@ export function bridgeScriptPath(): string {
 
 export const BRIDGE_SERVER_NAME = 'codex_flutter';
 
+/** 手机桥工具超时(codex 侧 tool_timeout_sec):AskUserQuestion 长轮询最多等这么久。 */
+export const BRIDGE_TOOL_TIMEOUT_SEC = 3600;
+/** 服务端问询卡的等待上限:略短于桥工具超时 —— 过了 codex 那边已取消调用,卡再挂着答了也没人收。 */
+export const ASK_TIMEOUT_MS = (BRIDGE_TOOL_TIMEOUT_SEC - 60) * 1000;
+
 /** 手机桥 MCP 的 --config 片段:定时任务/问询卡工具。approve = exec 里不会被"用户取消"。 */
 export function bridgeMcpConfig(bridge: { url: string; token: string; sessionId: string; script?: string }): AnyRecord {
   return {
@@ -150,7 +155,7 @@ export function bridgeMcpConfig(bridge: { url: string; token: string; sessionId:
       args: [bridge.script ?? bridgeScriptPath()],
       env: { CODEXF_URL: bridge.url, CODEXF_TOKEN: bridge.token, CODEXF_SESSION_ID: bridge.sessionId },
       // AskUserQuestion 会一直等用户作答:工具超时给足一小时(codex 默认 60s)
-      tool_timeout_sec: 3600,
+      tool_timeout_sec: BRIDGE_TOOL_TIMEOUT_SEC,
       startup_timeout_sec: 20,
       default_tools_approval_mode: 'approve',
     },

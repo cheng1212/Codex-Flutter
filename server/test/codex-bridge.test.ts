@@ -9,7 +9,7 @@ import http from 'node:http';
 import { buildApp } from '../src/http.js';
 import { openDb, createSession, listCrons } from '../src/db.js';
 import { listModelGroups, readModelsCache } from '../src/models.js';
-import { bridgeScriptPath, resolveCodexRoute, modePlan, normalizePermissionMode, userMcpServerNames } from '../src/protocol/codex-options.js';
+import { ASK_TIMEOUT_MS, BRIDGE_TOOL_TIMEOUT_SEC, bridgeScriptPath, resolveCodexRoute, modePlan, normalizePermissionMode, userMcpServerNames } from '../src/protocol/codex-options.js';
 
 const H = { authorization: 'Bearer t' };
 
@@ -79,6 +79,22 @@ describe('REST · 定时任务(手机桥 CronCreate/CronDelete 的落点)', () =
     expect(aborted).toBe(false);
     req.destroy();
     await until(() => aborted);
+    await app.close();
+  });
+
+  it('POST /api/sessions/:id/ask:等满上限(略短于桥工具超时)也撤卡,模型拿到未作答', async () => {
+    const db = openDb(':memory:');
+    const app = await buildApp({
+      token: 't', db, routesPath: 'Z:/none.json', askTimeoutMs: 30,
+      isRunning: () => true,
+      askUser: (_id, _q, signal) => new Promise((resolve) => {
+        signal?.addEventListener('abort', () => resolve({ answered: false, answers: {}, reason: '超时' }));
+      }),
+    });
+    const s = createSession(db, { title: 's' });
+    const r = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/ask`, headers: H, payload: { questions: [{ question: 'q', options: [] }] } });
+    expect(r.json()).toEqual({ answered: false, answers: {}, reason: '超时' });
+    expect(ASK_TIMEOUT_MS).toBeLessThan(BRIDGE_TOOL_TIMEOUT_SEC * 1000);
     await app.close();
   });
 });

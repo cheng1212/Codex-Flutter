@@ -23,6 +23,8 @@ export type AppOptions = {
   triggerSession?: (sessionId: string, prompt: string) => boolean;
   /** 手机桥 AskUserQuestion:在 App 上弹问询卡并等作答(index 侧转给会话 runtime) */
   askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>;
+  /** 问询卡等待上限(测试注入;默认 ASK_TIMEOUT_MS) */
+  askTimeoutMs?: number;
   /** 实际源码目录(index 侧用 import.meta.url 推出):/api/health 暴露,用于自证跑的是哪棵树 */
   sourceDir?: string;
   /** 进程启动时刻(ISO),同健康检查暴露 */
@@ -142,7 +144,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
   if (opts.db && opts.routesPath) {
-    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser });
+    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs });
   }
   if (opts.webDir) {
     // SPA 静态托管:非 /api 的 GET → webDir 下文件,未命中回 index.html(前端路由刷新不 404)。
