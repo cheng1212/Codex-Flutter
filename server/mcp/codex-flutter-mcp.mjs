@@ -7,6 +7,8 @@
 //   - AskUserQuestion:在手机上弹问询卡,阻塞到用户作答(对齐 Claude-Flutter 的问询卡)
 // 协议:MCP over stdio,换行分隔的 JSON-RPC 2.0。只实现 initialize / tools/list / tools/call / ping。
 // 环境变量(服务端注入):CODEXF_URL、CODEXF_TOKEN、CODEXF_SESSION_ID。
+import http from 'node:http';
+import https from 'node:https';
 import readline from 'node:readline';
 
 const BASE = (process.env.CODEXF_URL || 'http://127.0.0.1:3005').replace(/\/+$/, '');
@@ -87,17 +89,37 @@ const TOOLS = [
   },
 ];
 
-async function api(method, path, body) {
-  const res = await fetch(BASE + path, {
-    method,
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+// 不用全局 fetch:它底层 undici 的 headersTimeout 默认 300s,AskUserQuestion 是长轮询
+// (用户可能隔很久才作答),5 分钟一到 fetch 就抛 "fetch failed",模型拿到调用失败、手机上的卡却还挂着。
+// node:http 默认不设响应超时,等多久由 MCP 的 tool_timeout_sec(1 小时)兜底。
+function api(method, path, body) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(BASE + path);
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const req = (url.protocol === 'https:' ? https : http).request(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        'content-type': 'application/json',
+        ...(payload === undefined ? {} : { 'content-length': Buffer.byteLength(payload) }),
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', reject);
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+        const status = res.statusCode ?? 0;
+        if (status < 200 || status >= 300) reject(new Error((data && data.error) || `HTTP ${status}`));
+        else resolve(data);
+      });
+    });
+    req.on('error', reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
   });
-  const text = await res.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
-  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
-  return data;
 }
 
 const ok = (text) => ({ content: [{ type: 'text', text }] });

@@ -106,10 +106,10 @@ const app = await buildApp({
   // 定时任务「立即运行」:复用 gateway 的程序化触发(与到点触发同一条管线)
   triggerSession: (sessionId, prompt) => gateway.triggerSession(sessionId, prompt),
   // 手机桥 AskUserQuestion:转给在跑的 runtime 弹问询卡
-  askUser: async (sessionId, questions) => {
+  askUser: async (sessionId, questions, signal) => {
     const runtime = runtimes.get(sessionId);
     if (!runtime) return { answered: false, answers: {}, reason: '会话不在运行' };
-    return runtime.askUser(questions);
+    return runtime.askUser(questions, signal);
   },
 }); // buildApp 内部已挂 REST
 

@@ -27,6 +27,16 @@ describe('RunRegistry', () => {
     expect(reg.replay('s', 1).map((e) => (e as { content: string }).content)).toEqual(['2', '3', '4']);
     expect(reg.lastSeq('s')).toBe(4);
   });
+  it('permission_resolved(runtime 撤卡)瞬态:实时广播,不占 seq、不被重连补发', () => {
+    const reg = new RunRegistry();
+    const seen: string[] = [];
+    reg.subscribe('s', (e) => seen.push(e.kind));
+    const out = reg.push('s', { kind: 'permission_resolved', requestId: 'r1' });
+    expect(out.seq).toBeUndefined();
+    expect(seen).toEqual(['permission_resolved']);
+    expect(reg.lastSeq('s')).toBe(0);
+    expect(reg.replay('s', 0)).toEqual([]);
+  });
   it('delta 瞬态:订阅者实时收到但不占 seq、不进环形缓冲', () => {
     const reg = new RunRegistry();
     reg.begin('s');

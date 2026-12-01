@@ -471,4 +471,43 @@ describe('SessionRuntime · 审计修复回归', () => {
     await rt.send('b');
     expect(calls[1].threadOptions.modelReasoningEffort).toBeUndefined();
   });
+
+  it('问询卡:请求方断开(signal 中止)→ 撤卡广播 permission_resolved,返回未作答', async () => {
+    const { factory } = makeFactory(async function* (call) {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      await untilAborted(call.signal);
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('x');
+    await new Promise((r) => setTimeout(r, 10));
+    const ac = new AbortController();
+    const asking = rt.askUser([{ question: 'Q?', options: [{ label: 'A' }, { label: 'B' }] }], ac.signal);
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    const { requestId } = rt.pendingPermissions()[0];
+    ac.abort();
+    await expect(asking).resolves.toMatchObject({ answered: false });
+    expect(rt.pendingPermissions()).toHaveLength(0);
+    expect(events).toContainEqual({ kind: 'permission_resolved', requestId });
+    await rt.abort();
+    await p;
+  });
+
+  it('提权卡超时:撤卡广播 permission_resolved,回合照常收尾', async () => {
+    const tid = randomUUID();
+    const { factory } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      appendRollout(root, tid, [
+        line('response_item', { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'touch /etc/x' }) }),
+        line('response_item', { type: 'function_call_output', call_id: 'c1', output: 'Output:\nRead-only file system\n' }),
+      ]);
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, approvalTimeoutMs: 30 });
+    await rt.send('x');
+    const req = events.find((e) => e.kind === 'permission_request') as Extract<ProtocolEvent, { kind: 'permission_request' }>;
+    expect(events).toContainEqual({ kind: 'permission_resolved', requestId: req.requestId });
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0 });
+  });
 });

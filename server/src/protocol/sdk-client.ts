@@ -206,9 +206,9 @@ export class SessionRuntime {
    * 手机桥 AskUserQuestion:在 App 上弹问询卡并等作答(MCP 工具调用期间阻塞)。
    * 回合已中止 → 立即返回未作答。
    */
-  async askUser(questions: unknown): Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> {
+  async askUser(questions: unknown, signal?: AbortSignal): Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> {
     if (this.aborted) return { answered: false, answers: {}, reason: '回合已中止' };
-    const d = await this.requestPermission(ASK_TOOL, { questions });
+    const d = await this.requestPermission(ASK_TOOL, { questions }, signal);
     if (!d) return { answered: false, answers: {}, reason: '超时' };
     if (!d.allow) return { answered: false, answers: {}, reason: d.message || '用户跳过', message: d.message };
     const answers = ((d.updatedInput as AnyRecord | undefined)?.answers ?? {}) as Record<string, unknown>;
@@ -217,20 +217,37 @@ export class SessionRuntime {
 
   // ---------------------------------------------------------------- 审批
 
-  private requestPermission(toolName: string, input: unknown): Promise<PermissionDecision | null> {
+  /**
+   * 弹审批卡并等应答。signal 中止(手机桥的 HTTP 请求断了:codex 被杀/MCP 工具超时)或
+   * 审批超时 → 收卡(广播 permission_resolved,各端收起)并按「未作答」返回 null。
+   */
+  private requestPermission(toolName: string, input: unknown, signal?: AbortSignal): Promise<PermissionDecision | null> {
     if (this.sessionAllowed.has(toolName)) return Promise.resolve({ allow: true });
+    if (signal?.aborted) return Promise.resolve(null);
     const requestId = randomUUID();
     this.opts.emit({ kind: 'permission_request', requestId, toolName, input });
     return new Promise<PermissionDecision | null>((resolve) => {
-      const timer = INTERACTIVE_TOOLS.has(toolName)
-        ? null
-        : setTimeout(() => {
-            this.pending.delete(requestId);
-            resolve(null);
-          }, this.opts.approvalTimeoutMs ?? 10 * 60 * 1000);
+      let timer: NodeJS.Timeout | null = null;
+      const onAbort = () => withdraw();
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      // 没人应答就撤卡:App 上的卡不撤会一直挂着,点了也无人接收
+      const withdraw = () => {
+        if (!this.pending.has(requestId)) return;
+        this.pending.delete(requestId);
+        cleanup();
+        this.opts.emit({ kind: 'permission_resolved', requestId });
+        resolve(null);
+      };
+      if (!INTERACTIVE_TOOLS.has(toolName)) {
+        timer = setTimeout(withdraw, this.opts.approvalTimeoutMs ?? 10 * 60 * 1000);
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
       this.pending.set(requestId, {
         resolve: (d) => {
-          if (timer) clearTimeout(timer);
+          cleanup();
           resolve(d);
         },
         toolName,

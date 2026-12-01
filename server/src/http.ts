@@ -21,9 +21,8 @@ export type AppOptions = {
   onRestart?: () => void;
   /** 「立即运行」定时任务:与调度器共用同一条触发管线(index 侧包 gateway.triggerSession) */
   triggerSession?: (sessionId: string, prompt: string) => boolean;
-  /** 面板删定时任务时,让活着的那条 CLI 也撤销它的 session-only 任务(返回是否已通知) */
   /** 手机桥 AskUserQuestion:在 App 上弹问询卡并等作答(index 侧转给会话 runtime) */
-  askUser?: (sessionId: string, questions: unknown) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>;
+  askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>;
   /** 实际源码目录(index 侧用 import.meta.url 推出):/api/health 暴露,用于自证跑的是哪棵树 */
   sourceDir?: string;
   /** 进程启动时刻(ISO),同健康检查暴露 */

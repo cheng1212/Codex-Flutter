@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import http from 'node:http';
 import { buildApp } from '../src/http.js';
 import { openDb, createSession, listCrons } from '../src/db.js';
 import { listModelGroups, readModelsCache } from '../src/models.js';
@@ -51,6 +52,33 @@ describe('REST · 定时任务(手机桥 CronCreate/CronDelete 的落点)', () =
     const r = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/ask`, headers: H, payload });
     expect(r.json()).toEqual({ answered: true, answers: { q: '1' } });
     expect((await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/ask`, headers: H, payload: {} })).statusCode).toBe(400);
+    await app.close();
+  });
+
+  it('POST /api/sessions/:id/ask:长轮询中对端断开 → 把中止信号交给 askUser(撤掉手机上的卡)', async () => {
+    const db = openDb(':memory:');
+    let aborted = false;
+    let entered = false;
+    const app = await buildApp({
+      token: 't', db, routesPath: 'Z:/none.json',
+      isRunning: () => true,
+      askUser: (_id, _q, signal) => new Promise((resolve) => {
+        entered = true;
+        signal?.addEventListener('abort', () => { aborted = true; resolve({ answered: false, answers: {}, reason: '断开' }); });
+      }),
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const s = createSession(db, { title: 's' });
+    const body = JSON.stringify({ questions: [{ question: 'q', options: [{ label: 'A' }, { label: 'B' }] }] });
+    const req = http.request({ host: '127.0.0.1', port, path: `/api/sessions/${s.id}/ask`, method: 'POST', headers: { ...H, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } });
+    req.on('error', () => {});
+    req.end(body);
+    const until = async (pred: () => boolean) => { const end = Date.now() + 2000; while (!pred()) { if (Date.now() > end) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 5)); } };
+    await until(() => entered);
+    expect(aborted).toBe(false);
+    req.destroy();
+    await until(() => aborted);
     await app.close();
   });
 });

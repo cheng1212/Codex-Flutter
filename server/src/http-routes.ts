@@ -32,7 +32,7 @@ export function sanitizeFileName(raw: string): string {
   return name;
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> }): void {
   // 自我重启:先回 202(客户端拿得到响应),再由 index 侧延迟拉起新实例并退出。
   // 重启会掐断本进程所有 WS/在跑回合 —— app 端会看到连接断几秒后自动重连。
   app.post('/api/server/restart', async (_req, reply) => {
@@ -374,7 +374,16 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as { questions?: unknown };
     if (!Array.isArray(body.questions) || body.questions.length === 0) return reply.code(400).send({ error: 'questions 必填' });
     if (!deps.askUser || !deps.isRunning?.(id)) return reply.code(409).send({ error: '会话不在运行,无法提问' });
-    return deps.askUser(id, body.questions);
+    // 长轮询期间对端断开(codex 被中止/MCP 工具超时杀了桥进程)→ 撤掉手机上的问询卡,
+    // 否则卡一直挂着、用户作答也无人接收
+    const ac = new AbortController();
+    const onClose = () => { if (!reply.raw.writableFinished) ac.abort(); };
+    reply.raw.once('close', onClose);
+    try {
+      return await deps.askUser(id, body.questions, ac.signal);
+    } finally {
+      reply.raw.off('close', onClose);
+    }
   });
 
   app.get('/api/sessions/:id/messages', async (req) => {
