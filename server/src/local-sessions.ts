@@ -204,7 +204,8 @@ export function isTranscriptActive(
   opts?: { sessionsDir?: string; withinMs?: number; now?: number },
 ): boolean {
   if (!providerId) return false;
-  const file = findRolloutPath(providerId, opts?.sessionsDir ?? sessionsDir());
+  // 列表逐行调用:找不到的(已删/已归档)5s 内不重复全盘扫描;真在写的文件早已进路径缓存
+  const file = findRolloutPath(providerId, opts?.sessionsDir ?? sessionsDir(), { maxScanAgeMs: 5000 });
   if (!file) return false;
   try {
     const st = fs.statSync(file);

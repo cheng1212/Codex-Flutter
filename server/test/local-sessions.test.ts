@@ -9,7 +9,7 @@ import {
   importLocalSessions, isTranscriptActive, reloadSessionTranscript, normalizeRollout,
   listSubagents, readSubagentTranscript, subagentCounts,
 } from '../src/local-sessions.js';
-import { clearRolloutPathCache } from '../src/protocol/rollout.js';
+import { clearRolloutPathCache, findRolloutPath } from '../src/protocol/rollout.js';
 import { PLAN_PREFIX, ESCALATED_PROMPT } from '../src/protocol/codex-options.js';
 import { appendRollout, line } from './helpers/fake-codex.js';
 
@@ -197,5 +197,14 @@ describe('isTranscriptActive · rollout 活跃度', () => {
     expect(isTranscriptActive(tid, { sessionsDir: sessions })).toBe(false);
     expect(isTranscriptActive(randomUUID(), { sessionsDir: sessions })).toBe(false);
     expect(isTranscriptActive(null)).toBe(false);
+  });
+
+  it('找不到的线程:5s 内不重复全盘扫描;runtime 式的现查(不带节流)照常能找到新文件', () => {
+    const missing = randomUUID();
+    expect(isTranscriptActive(missing, { sessionsDir: sessions })).toBe(false); // 全扫一次
+    appendRollout(sessions, missing, [user('后写的')]);
+    expect(isTranscriptActive(missing, { sessionsDir: sessions })).toBe(false); // 节流期内不再扫
+    expect(findRolloutPath(missing, sessions)).toBeTruthy(); // 不节流的调用现扫
+    expect(isTranscriptActive(missing, { sessionsDir: sessions })).toBe(true); // 已进缓存
   });
 });

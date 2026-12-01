@@ -56,12 +56,24 @@ export function listRolloutFiles(root = sessionsDir()): string[] {
 }
 
 const pathCache = new Map<string, string>();
+/** 最近一次全盘扫描(按根目录):给只读查询做"刚扫过就别再扫"的节流 */
+let lastScan: { root: string; at: number } = { root: '', at: 0 };
 
-/** threadId → rollout 路径(命中缓存先验存在;未命中全扫一次并顺手灌满缓存)。 */
-export function findRolloutPath(threadId: string | null | undefined, root = sessionsDir()): string | null {
+/**
+ * threadId → rollout 路径(命中缓存先验存在;未命中全扫一次并顺手灌满缓存)。
+ * maxScanAgeMs:未命中时若同一根目录在这么久之内刚全扫过,直接判无、不再扫 ——
+ * 会话列表逐行查活跃度时,rollout 已被删/归档的会话每行都会触发一次全盘扫描。
+ * runtime 收尾等必须拿到新文件的调用不传(始终现扫)。
+ */
+export function findRolloutPath(
+  threadId: string | null | undefined,
+  root = sessionsDir(),
+  opts: { maxScanAgeMs?: number } = {},
+): string | null {
   if (!threadId) return null;
   const cached = pathCache.get(threadId);
   if (cached && fs.existsSync(cached)) return cached;
+  if (opts.maxScanAgeMs !== undefined && lastScan.root === root && Date.now() - lastScan.at < opts.maxScanAgeMs) return null;
   let hit: string | null = null;
   for (const f of listRolloutFiles(root)) {
     const id = threadIdFromFile(f);
@@ -69,12 +81,14 @@ export function findRolloutPath(threadId: string | null | undefined, root = sess
     pathCache.set(id, f);
     if (id === threadId) hit = f;
   }
+  lastScan = { root, at: Date.now() };
   return hit;
 }
 
 /** 测试用:清路径缓存(fixtures 换目录时)。 */
 export function clearRolloutPathCache(): void {
   pathCache.clear();
+  lastScan = { root: '', at: 0 };
 }
 
 export function fileSize(file: string | null): number {
