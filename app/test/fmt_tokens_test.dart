@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/session_utils.dart';
+import 'package:codex_flutter/session_utils.dart';
 
 void main() {
   test('fmtTokens 按量级自适应单位(不是一律转兆)', () {

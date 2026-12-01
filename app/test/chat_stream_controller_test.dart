@@ -3,7 +3,7 @@
 // Timer 依赖 fake_async 控制(与真实 40ms 周期同一代码路径)。
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/chat_stream_controller.dart';
+import 'package:codex_flutter/chat_stream_controller.dart';
 
 void main() {
   group('ChatStreamController · delta 缓冲与节流', () {

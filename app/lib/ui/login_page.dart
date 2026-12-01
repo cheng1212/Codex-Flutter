@@ -89,13 +89,13 @@ class _LoginPageState extends State<LoginPage> {
                       size: 30, color: ZT.primary),
                 ),
                 const SizedBox(height: 18),
-                const Text('zCode 终端',
+                const Text('Codex 终端',
                     style: TextStyle(
                         fontSize: 40,
                         fontWeight: FontWeight.w900,
                         letterSpacing: -1.5)),
                 const SizedBox(height: 5),
-                Text('连上你电脑上的 Claude Code',
+                Text('连上你电脑上的 Codex',
                     style: TextStyle(fontSize: 12.5, color: ZT.inkSoft)),
                 const SizedBox(height: 26),
                 TextField(
@@ -105,7 +105,7 @@ class _LoginPageState extends State<LoginPage> {
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     labelText: '服务器地址',
-                    hintText: 'http://192.168.1.5:5190',
+                    hintText: 'http://192.168.1.5:3005',
                     prefixIcon: Icon(Icons.dns_rounded, size: 19),
                   ),
                   style: TextStyle(fontFamily: ZT.mono, fontSize: 13.5),
@@ -155,7 +155,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                 ],
                 const SizedBox(height: 26),
-                Text('服务器地址就是 zcode-server 打印的 URL,令牌同印在一行。',
+                Text('服务器地址见 codex-flutter server 启动日志(电脑局域网 IP:3005),令牌在电脑上的 ~/.codex-flutter-server/config.json。',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11, color: ZT.inkFaint, height: 1.6)),
               ],

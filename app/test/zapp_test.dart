@@ -3,10 +3,10 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:zcode_app/api.dart';
-import 'package:zcode_app/state/reducer.dart';
-import 'package:zcode_app/state/zapp.dart';
-import 'package:zcode_app/ws.dart';
+import 'package:codex_flutter/api.dart';
+import 'package:codex_flutter/state/reducer.dart';
+import 'package:codex_flutter/state/zapp.dart';
+import 'package:codex_flutter/ws.dart';
 
 // ---------------------------------------------------------------- 假件
 

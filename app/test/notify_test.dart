@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/notify.dart';
+import 'package:codex_flutter/notify.dart';
 
 void main() {
   group('notifyDecision', () {

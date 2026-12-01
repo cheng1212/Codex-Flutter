@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/state/reducer.dart';
-import 'package:zcode_app/ui/rows.dart';
+import 'package:codex_flutter/state/reducer.dart';
+import 'package:codex_flutter/ui/rows.dart';
 
 ToolRow _tool(String name, Map<String, dynamic> input, {String? result}) => ToolRow(
       toolId: 't-$name-${input.hashCode}',

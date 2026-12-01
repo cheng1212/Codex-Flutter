@@ -694,7 +694,7 @@ class _SessionsPageState extends State<SessionsPage> {
               child: FutureBuilder<PackageInfo>(
                 future: PackageInfo.fromPlatform(),
                 builder: (context, snap) => Text(
-                  'zCode v${snap.data?.version ?? '…'} (build ${snap.data?.buildNumber ?? '…'})',
+                  'Codex Flutter v${snap.data?.version ?? '…'} (build ${snap.data?.buildNumber ?? '…'})',
                   style: TextStyle(fontSize: 11.5, color: ZT.inkFaint, fontFamily: ZT.mono),
                 ),
               ),

@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:zcode_app/state/reducer.dart';
-import 'package:zcode_app/theme.dart';
-import 'package:zcode_app/ui/chat_page.dart';
+import 'package:codex_flutter/state/reducer.dart';
+import 'package:codex_flutter/theme.dart';
+import 'package:codex_flutter/ui/chat_page.dart';
 
 /// 造一个 AskUserQuestion 的 PermissionReq。
 PermissionReq _askReq(List<Map<String, dynamic>> questions) => PermissionReq(

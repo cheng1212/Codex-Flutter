@@ -6,12 +6,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/api.dart';
-import 'package:zcode_app/state/zapp.dart';
-import 'package:zcode_app/ui/chat_page.dart';
-import 'package:zcode_app/ui/login_page.dart';
-import 'package:zcode_app/ui/sessions_page.dart';
-import 'package:zcode_app/ws.dart';
+import 'package:codex_flutter/api.dart';
+import 'package:codex_flutter/state/zapp.dart';
+import 'package:codex_flutter/ui/chat_page.dart';
+import 'package:codex_flutter/ui/login_page.dart';
+import 'package:codex_flutter/ui/sessions_page.dart';
+import 'package:codex_flutter/ws.dart';
 
 class FakeHttp {
   final calls = <({String method, String path, Object? body})>[];

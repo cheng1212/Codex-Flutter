@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/debug_log.dart';
+import 'package:codex_flutter/debug_log.dart';
 
 // 不做 binding 初始化:debugPrint 的限速排空定时器会被测试区当「挂起定时器」判失败,
 // 而 ZLog 只是字符串缓冲 + 打印,纯 dart 区跑即可。

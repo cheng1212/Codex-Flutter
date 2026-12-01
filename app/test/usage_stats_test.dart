@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:zcode_app/usage_stats.dart';
+import 'package:codex_flutter/usage_stats.dart';
 
 UsageStatsView fixture() => UsageStatsView.fromMap({
       'range': '7d',

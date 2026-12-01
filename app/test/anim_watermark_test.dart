@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/ui/chat_page.dart';
+import 'package:codex_flutter/ui/chat_page.dart';
 
 // 入场动画水位:算错会白屏(几千行同时动画 + 流式高频重建 → opacity 长期接近 0),
 // 且数据是好的、看门狗不报错,极难定位。这里把边界钉死。

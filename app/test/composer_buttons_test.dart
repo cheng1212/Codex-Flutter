@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/ui/chat_page.dart';
+import 'package:codex_flutter/ui/chat_page.dart';
 
 // 输入区右侧按钮形态:回归高发区(出过"打一个字按钮就变/运行中发不出消息")。
 void main() {

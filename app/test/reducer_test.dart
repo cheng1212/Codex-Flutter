@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/state/reducer.dart';
+import 'package:codex_flutter/state/reducer.dart';
 
 Map<String, dynamic> ev(String kind, {int? seq, Map<String, dynamic>? extra}) =>
     {'kind': kind, 'seq': ?seq, ...?extra};

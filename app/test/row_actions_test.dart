@@ -1,9 +1,9 @@
 // 复制动作层(纯函数)测试:菜单项裁剪、复制内容口径、markdown 剥离、多选拼接。
 // 这一层不碰 widget,所以断言可以直接打在字符串上,不用起 UI。
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/core/markdown_plain.dart';
-import 'package:zcode_app/state/reducer.dart';
-import 'package:zcode_app/ui/row_actions.dart';
+import 'package:codex_flutter/core/markdown_plain.dart';
+import 'package:codex_flutter/state/reducer.dart';
+import 'package:codex_flutter/ui/row_actions.dart';
 
 void main() {
   group('markdownToPlain', () {

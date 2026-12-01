@@ -207,7 +207,7 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
     return ValueListenableBuilder<ZTheme>(
       valueListenable: ZThemeController.notifier,
       builder: (context, _, _) => MaterialApp(
-        title: 'zCode',
+        title: 'Codex Flutter',
         navigatorKey: zcodeNavigatorKey,
         localizationsDelegates: const [
           GlobalMaterialLocalizations.delegate,

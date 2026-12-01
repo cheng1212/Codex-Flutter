@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:zcode_app/theme.dart';
+import 'package:codex_flutter/theme.dart';
 
 void main() {
   tearDown(() {

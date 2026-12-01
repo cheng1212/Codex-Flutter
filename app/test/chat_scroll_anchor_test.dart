@@ -1,6 +1,6 @@
 // 滚动锚定纯函数单测(对齐 zremote composer_logic;这些数字是「闪不闪」的关键)。
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/chat_scroll_anchor.dart';
+import 'package:codex_flutter/chat_scroll_anchor.dart';
 
 void main() {
   group('AnchorThresholds 双阈值滞回', () {

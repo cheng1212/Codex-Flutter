@@ -1,6 +1,6 @@
 // QueueSlice 单测(优化方案 T4 试点:队列领域切片)。
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/state/slices/queue_slice.dart';
+import 'package:codex_flutter/state/slices/queue_slice.dart';
 
 void main() {
   late QueueSlice slice;

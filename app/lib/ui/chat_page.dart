@@ -1418,13 +1418,13 @@ class _ChatPageState extends State<ChatPage> {
         false,
         _openTasks,
       ),
-      (Icons.refresh_rounded, '刷新', '全量重载:从 CLI 转录补回丢失消息', null, app.historyLoading, () async {
+      (Icons.refresh_rounded, '刷新', '全量重载:从 Codex 转录补回丢失消息', null, app.historyLoading, () async {
         final merged = await app.fullReload(widget.sessionId);
         if (mounted) {
           showToast(context, switch (merged) {
             > 0 => '完整重载:补回 $merged 条丢失消息',
-            == 0 => '已对齐 CLI 转录,没有缺失消息',
-            _ => '已按 CLI 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
+            == 0 => '已对齐 Codex 转录,没有缺失消息',
+            _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
           });
         }
       }),

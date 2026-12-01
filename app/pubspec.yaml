@@ -1,8 +1,8 @@
 # version: X.Y.Z+build 每次发版必须同时递增(AGENTS.md 版本号纪律);汉堡菜单读它显示。
-name: zcode_app
-description: "zCode — 在手机上遥控 Claude Code(连接 zcode-server)。"
+name: codex_flutter
+description: "Codex Flutter — 在手机上遥控电脑上的 Codex(连接 codex-flutter server)。"
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
-version: 1.5.41+61
+version: 2.0.0+1
 
 environment:
   sdk: ^3.12.0

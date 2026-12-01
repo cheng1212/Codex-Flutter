@@ -3,7 +3,7 @@
 // 此测试会因解析出 0/空 而失败——防止跨端字段漂移静默发生。
 // fixture 字段与 server/db.ts usageStats 返回一一对应(2026-09-12 实测 200 响应对齐)。
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/usage_stats.dart';
+import 'package:codex_flutter/usage_stats.dart';
 
 const serverResponse = {
   'range': '7d',

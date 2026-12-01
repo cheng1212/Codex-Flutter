@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/api.dart';
-import 'package:zcode_app/http_default.dart';
-import 'package:zcode_app/ws.dart';
+import 'package:codex_flutter/api.dart';
+import 'package:codex_flutter/http_default.dart';
+import 'package:codex_flutter/ws.dart';
 
 // ---------------------------------------------------------------- api 假件
 

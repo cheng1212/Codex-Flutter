@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/ui/rows.dart';
+import 'package:codex_flutter/ui/rows.dart';
 
 String _uriOf(int size) => 'data:image/png;base64,${base64Encode(Uint8List(size))}';
 

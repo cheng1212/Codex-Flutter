@@ -590,7 +590,7 @@ class ZApp extends ChangeNotifier {
     Timer(const Duration(seconds: 60), () {
       if (_disposed || !compacting) return;
       compacting = false;
-      error = '压缩没有回应(CLI 可能不支持该命令)';
+      error = '压缩没有回应(Codex 可能未能完成压缩)';
       notifyListeners();
     });
   }

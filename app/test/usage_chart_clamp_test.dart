@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/ui/usage_page.dart';
+import 'package:codex_flutter/ui/usage_page.dart';
 
 // 绘制期异常是"卡死级"故障:paint 每帧执行,clamp 参数非法就每帧抛一次,
 // 主线程被错误处理拖死(实测:白屏 / 回到底部点不动 / 整个卡死)。

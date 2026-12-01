@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:zcode_app/ui/rows.dart';
+import 'package:codex_flutter/ui/rows.dart';
 
 void main() {
   group('balanceFences(流式预览补闭合)', () {

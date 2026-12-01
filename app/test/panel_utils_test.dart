@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zcode_app/state/reducer.dart';
-import 'package:zcode_app/panel_utils.dart';
+import 'package:codex_flutter/state/reducer.dart';
+import 'package:codex_flutter/panel_utils.dart';
 
 ChatRow tool(String id, String name, Map<String, dynamic> input, {String? parent, String? resultContent, bool resultError = false}) =>
     ToolRow(
