@@ -5,7 +5,7 @@ import { openDb, failStaleRuns, updateSession } from './db.js';
 import { loadOrCreateConfig } from './config.js';
 import { importLocalSessions } from './local-sessions.js';
 import { buildApp } from './http.js';
-import { loadCodexRoutes, resolveCodexRoute, tmpImageDir } from './protocol/codex-options.js';
+import { loadCodexRoutes, normalizePermissionMode, resolveCodexRoute, tmpImageDir } from './protocol/codex-options.js';
 import { BackgroundRegistry } from './backgrounds.js';
 import { RunRegistry } from './runs/run-registry.js';
 import { startCronScheduler } from './cron-scheduler.js';
@@ -42,7 +42,8 @@ const refreshCfg = (sessionId: string, opts?: { model?: string | null; permissio
   const cfg = {
     model: modelId === 'default' ? null : modelId,
     routeOptions: route,
-    permissionMode: opts?.permissionMode ?? session.permission_mode,
+    // 旧库/旧客户端的 acceptEdits/auto 归一成 default
+    permissionMode: normalizePermissionMode(opts?.permissionMode ?? session.permission_mode) ?? 'default',
     // 思考等级 = reasoning effort(会话内存态,chat.send options 传入)
     thinkingLevel: opts?.thinking,
   };

@@ -384,18 +384,11 @@ class _ChatPageState extends State<ChatPage> {
 
   String get _mode {
     final s = _session;
-    final m = s?['permissionMode'] ?? s?['permission_mode'];
-    return m == null || '$m'.isEmpty ? 'default' : '$m';
+    // 旧版存下的 acceptEdits/auto 在 Codex 没有对应物,按 default 显示与发送
+    return normalizePermissionMode(s?['permissionMode'] ?? s?['permission_mode']);
   }
 
-  String _modeLabel(String mode) => switch (mode) {
-        'acceptEdits' => '自动接受编辑',
-        'bypassPermissions' => '跳过确认',
-        'plan' => '计划模式',
-        'dontAsk' => '不问即拒',
-        'auto' => '智能判断',
-        _ => '每次确认',
-      };
+  String _modeLabel(String mode) => permissionModeLabel(mode);
 
   // ---------------------------------------------------------------- 动作
 
@@ -636,14 +629,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _pickMode() async {
-    const modes = [
-      ('default', '每次确认', '敏感操作都先问你'),
-      ('acceptEdits', '自动接受编辑', '改文件不问,命令仍要确认'),
-      ('plan', '计划模式', '先出计划,批准后再动手'),
-      ('dontAsk', '不问即拒', '不再弹审批,没预授权的操作直接拒绝'),
-      ('auto', '智能判断', '用模型分类器自动批/拒权限'),
-      ('bypassPermissions', '跳过确认', '全部自动放行,慎用'),
-    ];
+    const modes = kPermissionModes;
     final current = _mode;
     final picked = await showModalBottomSheet<String>(
       context: context,
@@ -680,7 +666,7 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (picked == null || picked == current) return;
     await app.patchSession(widget.sessionId, permissionMode: picked);
-    // 跨会话记忆:下个新建会话自动沿用,不用每次重选「跳过确认」
+    // 跨会话记忆:下个新建会话自动沿用,不用每次重选「完全访问」
     await app.rememberPermissionMode(picked);
   }
 

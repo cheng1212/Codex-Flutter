@@ -12,7 +12,7 @@ import { codexHome } from './rollout.js';
 type AnyRecord = Record<string, unknown>;
 
 /**
- * 权限模式(沿用 Claude-Flutter 的取值,DB/PATCH/App 都不用改)→ Codex 的沙箱语义。
+ * 权限模式(四个取值 default / plan / dontAsk / bypassPermissions)→ Codex 的沙箱语义。
  *
  * 根本差异:codex exec(SDK 底层)是非交互进程,**没有 canUseTool 那种逐次审批回调**,
  * approval_policy 只能是 never(其余策略在 exec 里等价于"直接拒")。等价设计:
@@ -22,7 +22,7 @@ type AnyRecord = Record<string, unknown>;
  *   - plan:read-only 沙箱 + 提示词约束只出计划;回合结束弹「批准计划」卡,批准后切回默认模式执行。
  *   - dontAsk:同样 workspace-write,但被拦就拦了,不弹卡。
  *   - bypassPermissions:danger-full-access,MCP 工具自动批准。
- *   - acceptEdits / auto:Codex 没有对应物,按 default 处理(工作区内编辑本来就不问)。
+ *   - 旧库/旧客户端存下的 acceptEdits / auto:Codex 没有对应物,一律归一成 default(见 normalizePermissionMode)。
  */
 export type ModePlan = {
   sandboxMode: SandboxMode;
@@ -33,6 +33,17 @@ export type ModePlan = {
   /** 用户自己配置的 MCP 服务器一律自动批准(exec 里需要审批的 MCP 调用会被直接取消) */
   approveAllMcp: boolean;
 };
+
+export const PERMISSION_MODES = ['default', 'plan', 'dontAsk', 'bypassPermissions'] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+const LEGACY_MODES = new Set(['acceptEdits', 'auto']);
+
+/** 归一权限模式:四个有效值原样返回;旧值 acceptEdits/auto → default;其余(未知/空)→ null。 */
+export function normalizePermissionMode(mode: unknown): PermissionMode | null {
+  if (typeof mode !== 'string') return null;
+  if ((PERMISSION_MODES as readonly string[]).includes(mode)) return mode as PermissionMode;
+  return LEGACY_MODES.has(mode) ? 'default' : null;
+}
 
 export function modePlan(mode: string | null | undefined, escalated = false): ModePlan {
   if (escalated || mode === 'bypassPermissions') {

@@ -28,6 +28,9 @@ describe('REST', () => {
     expect((strPin.json() as { permission_mode: string }).permission_mode).toBe('default');
     const mode = await app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, headers: H, payload: { permissionMode: 'plan' } });
     expect((mode.json() as { permission_mode: string }).permission_mode).toBe('plan');
+    // 旧客户端的 acceptEdits/auto:Codex 没对应物,归一成 default
+    const legacy = await app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, headers: H, payload: { permissionMode: 'acceptEdits' } });
+    expect((legacy.json() as { permission_mode: string }).permission_mode).toBe('default');
 
     const single = await app.inject({ method: 'GET', url: `/api/sessions/${id}`, headers: H });
     expect((single.json() as { id: string }).id).toBe(id);

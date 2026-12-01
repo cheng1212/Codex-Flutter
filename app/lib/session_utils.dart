@@ -190,3 +190,30 @@ List<(String, String)> thinkingOptionsFor(String modelId, {List<String>? efforts
   final list = (efforts == null || efforts.isEmpty) ? const ['low', 'medium', 'high', 'xhigh'] : efforts;
   return [for (final e in list) (kEffortLabels[e] ?? e, e)];
 }
+
+/// 权限模式(Codex 语义,服务端据此选沙箱):(取值, 短标签, 说明)。
+/// - default:workspace-write 沙箱自动跑,越界写/联网被拦 → 回合末弹「放开沙箱」卡,批准后以完全访问重试;
+/// - plan:read-only 沙箱只出计划,回合末弹「批准计划」卡,批准后切回 default 执行;
+/// - dontAsk:同样 workspace-write 沙箱,被拦就拦了,不弹提权卡;
+/// - bypassPermissions:danger-full-access,不设沙箱,MCP 工具自动批准。
+const List<(String, String, String)> kPermissionModes = [
+  ('default', '工作区沙箱', '工作区内读写自动跑;越界写或联网被拦时,回合结束弹「放开沙箱」卡,批准后重试'),
+  ('plan', '计划模式', '只读调研、先出计划,批准后再动手'),
+  ('dontAsk', '沙箱不提权', '同样在工作区沙箱里跑,被拦就算了,不弹「放开沙箱」卡'),
+  ('bypassPermissions', '完全访问', '不设沙箱,命令和 MCP 工具全部放行,慎用'),
+];
+
+/// 归一权限模式:四个有效值原样;旧版存下的 acceptEdits/auto、空值与未知值 → default。
+String normalizePermissionMode(Object? mode) {
+  final m = mode == null ? '' : '$mode';
+  for (final (value, _, _) in kPermissionModes) {
+    if (value == m) return m;
+  }
+  return 'default';
+}
+
+/// 权限模式短标签(先归一)。
+String permissionModeLabel(Object? mode) {
+  final m = normalizePermissionMode(mode);
+  return kPermissionModes.firstWhere((e) => e.$1 == m).$2;
+}

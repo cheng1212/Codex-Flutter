@@ -10,6 +10,7 @@ import '../api.dart';
 import '../debug_log.dart';
 import '../ws.dart';
 import '../notify.dart';
+import '../session_utils.dart' show normalizePermissionMode;
 import 'reducer.dart';
 import 'slices/chat_slice.dart';
 import 'slices/models_slice.dart';
@@ -474,8 +475,8 @@ class ZApp extends ChangeNotifier {
 
   /// 消息页(rows)→ 出站事件列表 + 最大 seq。
   /// 新建会话,建完刷新列表,返回会话行。
-  /// 权限模式跨会话记忆:server 端新会话一律 default(每次确认),不记的话
-  /// 每开一个新会话都得重选一遍「跳过确认」,选之前的读写还每步弹审批。
+  /// 权限模式跨会话记忆:server 端新会话一律 default(工作区沙箱),不记的话
+  /// 每开一个新会话都得重选一遍「完全访问」等模式。
   Future<Map<String, dynamic>> createSession({String? title, String? cwd, String? model}) async {
     final s = await _api.createSession(title: title, cwd: cwd, model: model);
     final last = await _readLastMode();
@@ -512,7 +513,9 @@ class ZApp extends ChangeNotifier {
   Future<String?> _readLastMode() async {
     try {
       final p = await SharedPreferences.getInstance();
-      return p.getString(_kLastMode);
+      final m = p.getString(_kLastMode);
+      // 旧版记下的 acceptEdits/auto 归一成 default(= 不沿用)
+      return m == null ? null : normalizePermissionMode(m);
     } on Object {
       return null; // 没存过/读不到:新会话维持 server 默认
     }

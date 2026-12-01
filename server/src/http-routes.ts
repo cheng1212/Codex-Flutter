@@ -10,6 +10,7 @@ import { importLocalSessions, reloadSessionTranscript, listSubagents, readSubage
 import { readOutputTail } from './backgrounds.js';
 import { listProjects, createProject, renameProject, renameProjectSessions, deleteProjectDir, projectSessionIds } from './projects.js';
 import { listModels, listModelGroups } from './models.js';
+import { normalizePermissionMode } from './protocol/codex-options.js';
 
 // Windows 保留设备名(CON/PRN/AUX/NUL/COM1-9/LPT1-9):做文件名会创建失败或行为诡异
 const WIN_RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
@@ -125,8 +126,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   });
 
   // PATCH 白名单 + 类型收敛:字符串 "false" 不再被真值判断成置顶;
-  // permissionMode 只认 CLI 认识的六个值,未知值会被下一轮 buildOptions 原样透传给 CLI 拒掉。
-  const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto']);
+  // permissionMode 只认四个模式(旧客户端发来的 acceptEdits/auto 归一成 default),未知值拒收保持原值。
   app.patch('/api/sessions/:id', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const patch: { title?: string; isPinned?: boolean; providerSessionId?: string; model?: string; permissionMode?: string; cwd?: string; archived?: boolean; tags?: string[] } = {};
@@ -134,7 +134,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     if (body.isPinned !== undefined) patch.isPinned = body.isPinned === true || body.isPinned === 'true';
     if (typeof body.providerSessionId === 'string') patch.providerSessionId = body.providerSessionId;
     if (typeof body.model === 'string') patch.model = body.model;
-    if (typeof body.permissionMode === 'string' && PERMISSION_MODES.has(body.permissionMode)) patch.permissionMode = body.permissionMode;
+    const mode = normalizePermissionMode(body.permissionMode);
+    if (mode) patch.permissionMode = mode;
     if (typeof body.cwd === 'string') patch.cwd = body.cwd;
     if (body.archived !== undefined) patch.archived = body.archived === true || body.archived === 'true';
     if (Array.isArray(body.tags)) {

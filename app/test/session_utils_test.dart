@@ -156,4 +156,23 @@ void main() {
       expect(thinkingOptionsFor('x', efforts: ['weird']), [('weird', 'weird')]);
     });
   });
+
+  group('权限模式(Codex 四档)', () {
+    test('四个有效值原样;旧 acceptEdits/auto、空、未知 → default', () {
+      for (final m in ['default', 'plan', 'dontAsk', 'bypassPermissions']) {
+        expect(normalizePermissionMode(m), m);
+      }
+      expect(normalizePermissionMode('acceptEdits'), 'default');
+      expect(normalizePermissionMode('auto'), 'default');
+      expect(normalizePermissionMode(null), 'default');
+      expect(normalizePermissionMode(''), 'default');
+      expect(normalizePermissionMode('bogus'), 'default');
+    });
+    test('选项只有四个,标签走归一', () {
+      expect(kPermissionModes.map((e) => e.$1).toList(), ['default', 'plan', 'dontAsk', 'bypassPermissions']);
+      expect(permissionModeLabel('bypassPermissions'), '完全访问');
+      expect(permissionModeLabel('acceptEdits'), '工作区沙箱');
+      expect(permissionModeLabel('plan'), '计划模式');
+    });
+  });
 }

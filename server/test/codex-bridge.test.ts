@@ -8,7 +8,7 @@ import readline from 'node:readline';
 import { buildApp } from '../src/http.js';
 import { openDb, createSession, listCrons } from '../src/db.js';
 import { listModelGroups, readModelsCache } from '../src/models.js';
-import { bridgeScriptPath, resolveCodexRoute, modePlan, userMcpServerNames } from '../src/protocol/codex-options.js';
+import { bridgeScriptPath, resolveCodexRoute, modePlan, normalizePermissionMode, userMcpServerNames } from '../src/protocol/codex-options.js';
 
 const H = { authorization: 'Bearer t' };
 
@@ -88,7 +88,15 @@ describe('模型目录 / 路由 / 权限映射', () => {
     });
   });
 
-  it('modePlan:Claude 权限模式 → Codex 沙箱', () => {
+  it('normalizePermissionMode:四个有效值原样,旧 acceptEdits/auto → default,未知 → null', () => {
+    for (const m of ['default', 'plan', 'dontAsk', 'bypassPermissions']) expect(normalizePermissionMode(m)).toBe(m);
+    expect(normalizePermissionMode('acceptEdits')).toBe('default');
+    expect(normalizePermissionMode('auto')).toBe('default');
+    expect(normalizePermissionMode('bogus')).toBeNull();
+    expect(normalizePermissionMode(undefined)).toBeNull();
+  });
+
+  it('modePlan:权限模式 → Codex 沙箱', () => {
     expect(modePlan('default')).toMatchObject({ sandboxMode: 'workspace-write', escalate: true });
     expect(modePlan('acceptEdits')).toMatchObject({ sandboxMode: 'workspace-write', escalate: true });
     expect(modePlan('dontAsk')).toMatchObject({ sandboxMode: 'workspace-write', escalate: false });

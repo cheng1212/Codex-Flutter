@@ -83,6 +83,8 @@ export function openDb(file: string): Db {
   if (!sessionCols.some((c) => c.name === 'fork_from')) {
     db.exec('ALTER TABLE sessions ADD COLUMN fork_from TEXT');
   }
+  // 迁移:Claude-Flutter 时代的 acceptEdits/auto 在 Codex 没有对应物,落库值归一成 default
+  db.exec("UPDATE sessions SET permission_mode='default' WHERE permission_mode IN ('acceptEdits','auto')");
   return db;
 }
 
