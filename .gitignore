@@ -22,3 +22,11 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 __pycache__/
+
+# ---- 服务端 SQLite（Claude-Flutter 同款）----
+server/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+server/*.log
