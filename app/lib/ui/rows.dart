@@ -333,7 +333,7 @@ class _MemoMarkdownState extends State<MemoMarkdown> {
       headHint = Padding(
         padding: const EdgeInsets.only(bottom: 4),
         child: Text('… 前文 $hidden 字已收起,回复结束后显示全文',
-            style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
+            style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
       );
       data = widget.text.substring(widget.text.length - MemoMarkdown.kStreamingTailChars);
     }
@@ -490,7 +490,7 @@ class _CodeBlockState extends State<_CodeBlock> {
                   widget.language.isEmpty ? '代码' : widget.language,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: 12,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 0.8,
                     color: ZT.onInk.withValues(alpha: 0.55),
@@ -607,7 +607,7 @@ class _UserBubbleState extends State<UserBubble> {
         ),
         const SizedBox(width: 5),
         Text('发送中',
-            style: TextStyle(fontSize: 10, color: ZT.onInk.withValues(alpha: 0.8))),
+            style: TextStyle(fontSize: 12, color: ZT.onInk.withValues(alpha: 0.8))),
       ]);
 
   Widget _inkChild() => Column(
@@ -657,7 +657,7 @@ class _UserBubbleState extends State<UserBubble> {
                   padding: const EdgeInsets.only(top: 1, right: 2),
                   child: Text(time,
                       style: TextStyle(
-                          fontSize: 9.5, color: ZT.inkFaint, fontFamily: ZT.mono)),
+                          fontSize: 12, color: ZT.inkFaint, fontFamily: ZT.mono)),
                 ),
             ],
           ),
@@ -731,7 +731,7 @@ class _AssistantBlockState extends State<AssistantBlock> {
             if (time.isNotEmpty) ...[
               const SizedBox(width: 8),
               Text(time,
-                  style: TextStyle(fontSize: 9.5, color: ZT.inkFaint, fontFamily: ZT.mono)),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint, fontFamily: ZT.mono)),
             ],
           ]),
         ],
@@ -790,7 +790,7 @@ class _ReasoningCardState extends State<ReasoningCard> {
                   const SizedBox(width: 6),
                   Text('思考过程',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: ZT.grape,
                         letterSpacing: 0.4,
@@ -820,7 +820,7 @@ class _ReasoningCardState extends State<ReasoningCard> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12,
                           color: ZT.inkFaint,
                           fontStyle: FontStyle.italic,
                           fontFamily: ZT.mono),
@@ -939,7 +939,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontFamily: ZT.mono,
                           color: ZT.inkFaint),
                     ),
@@ -1001,7 +1001,7 @@ class _ElapsedTickerState extends State<_ElapsedTicker> {
         : '${two(d.inMinutes)}:${two(d.inSeconds.remainder(60))}';
     return Text('已运行 $text',
         style: TextStyle(
-            fontSize: 10.5, fontFamily: ZT.mono, color: ZT.primary));
+            fontSize: 12, fontFamily: ZT.mono, color: ZT.primary));
   }
 }
 
@@ -1044,7 +1044,7 @@ class _DiffView extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('输出(diff)',
             style: TextStyle(
-                fontSize: 9.5,
+                fontSize: 12,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1.2,
                 color: ZT.inkFaint)),
@@ -1064,7 +1064,7 @@ class _DiffView extends StatelessWidget {
                       TextSpan(
                           text: '$line\n',
                           style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 12,
                               height: 1.4,
                               fontFamily: ZT.mono,
                               color: _fgFor(line),
@@ -1093,7 +1093,7 @@ class _MonoSection extends StatelessWidget {
         children: [
           Text(title,
               style: TextStyle(
-                  fontSize: 9.5,
+                  fontSize: 12,
                   fontWeight: FontWeight.w900,
                   letterSpacing: 1.2,
                   color: ZT.inkFaint)),
@@ -1104,7 +1104,7 @@ class _MonoSection extends StatelessWidget {
               child: Text(
                 body,
                 style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     height: 1.45,
                     fontFamily: ZT.mono,
                     color: ZT.inkSoft),

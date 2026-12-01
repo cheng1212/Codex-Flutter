@@ -2,43 +2,65 @@
 
 ## Environment
 
-Install Node.js 20+, Flutter compatible with mobile/pubspec.yaml, Android SDK, and Codex CLI. Log in with your own Codex account. This repository does not include credentials, tokens, databases or SDK installations.
+Install Node.js 20+, Flutter (see `app/pubspec.yaml`, current version 2.0.0+1), Android SDK, and Codex CLI. Log in with your own Codex account. This repository does not include credentials, tokens, databases or SDK installations.
 
-Copy server/.env.example to the repository root as .env. The server loads the root .env even when launched from server/. Configure CODEX_CLI_PATH to the local Codex executable used by the SDK. Use a CLI that supports your desired models and reasoning levels; the SDK bundled executable may be older than the desktop executable. Never copy the WindowsApps path from another computer without checking it.
+There is no `.env.example`; server configuration is via environment variables (see `server/README.md`, e.g. `CODEXF_TOKEN`, `CODEXF_PORT`, `CODEXF_DATA_DIR`, `CODEXF_PROJECTS_ROOT`) or the generated `~/.codex-flutter-server/config.json`. The server does not load a root `.env`.
 
-Run npm install in server/, then npm run typecheck, npm test and npm run dev. Production: npm start. Run flutter pub get in mobile/, then flutter run or flutter build apk --release.
+Run `npm install` in `server/`, then `npx tsc --noEmit`, `npm test` (vitest) and `npm run dev` (`tsx watch src/index.ts`). Production: `npm start` (`tsx src/index.ts`, listens on 0.0.0.0:3005). Run `flutter pub get` in `app/`, then `flutter run` or `flutter build apk --release`.
 
 ## Authentication
 
-First installation: POST /api/auth/register with JSON {"username":"admin","password":"your-own-password"}. POST /api/auth/login uses the same fields and returns a token. Send Authorization: Bearer <token> on REST calls. Connect WebSocket /ws?token=<url-encoded-token>.
+There is no username/password auth and no `POST /api/auth/register|login`. The server generates a single access token on first start, stored in `~/.codex-flutter-server/config.json` (`CODEXF_TOKEN` overrides it). Send `Authorization: Bearer <token>` on REST calls. WebSocket: connect to `ws://<host>:3005`, then send `{"type":"auth","token":"..."}` as the first message; the server replies `{"kind":"authenticated"}` or `{"kind":"error","content":"unauthorized"}` and closes the connection. A 401 from REST (or `unauthorized` over WS) means the token is wrong or stale — re-enter the token on the login page.
 
 ## REST
 
-- GET /health: server health.
-- GET /api/projects?skipSynchronization=1: project list.
-- POST /api/providers/sessions: {"provider":"codex","projectPath":"/absolute/project/path","summary":"Title"}.
-- GET /api/providers/sessions/:sessionId/messages: normalized history.
-- GET /api/providers/codex/models: model catalog and effort options. The catalog reads the local Codex models_cache.json; presence is not a guarantee of account availability.
-- POST /api/assets/uploads: {"name":"file.bin","size":123,"mimeType":"application/octet-stream"}; returns uploadId, chunkSize, offset. Maximum 1 GiB.
-- GET /api/assets/uploads/:id: committed offset.
-- PUT /api/assets/uploads/:id/chunks/:index: ordered binary chunk, Content-Type application/octet-stream and exact Content-Length, up to 4 MiB.
-- POST /api/assets/uploads/:id/complete: returns attachment; completion can be retried.
-- DELETE /api/assets/uploads/:id: cancel.
+All paths below are under `http://<host>:3005` and require the Bearer token except `GET /api/health`.
 
-REST responses may use {success:true,data:...}; inspect the existing mobile request() wrapper for unwrapping and token refresh handling.
+- GET /api/health: server health (version, uptime, running sessions, weak-token flag). No auth.
+- GET /api/models, GET /api/models/grouped: model catalog / grouped catalog with effort options. The catalog reads the local Codex `models_cache.json`; presence is not a guarantee of account availability.
+- GET /api/sessions: session list (with `isRunning` / `awaitingApproval` badges).
+- POST /api/sessions: `{"title","cwd","model"}` → new session.
+- GET/PATCH/DELETE /api/sessions/:id: detail / update (title, isPinned, model, permissionMode, cwd, archived, tags) / delete.
+- POST /api/sessions/import-local: import local Codex CLI sessions from disk.
+- POST /api/sessions/batch-delete: `{"ids":[...]}` → `{deleted, missing}`.
+- GET /api/sessions/:id/messages?limit=&offset= / &beforeSeq=: paged history. Rows carry the full outbound event (including `seq`) in `meta`; user image messages carry the `images` data-URI list there.
+- POST /api/sessions/:id/reload: rebuild history from the on-disk CLI transcript (idempotent), returns `{ok, merged}`.
+- GET /api/sessions/:id/export: session as Markdown, returns `{filename, markdown}`.
+- POST /api/sessions/:id/fork: copy a session (messages + config).
+- POST /api/sessions/:id/files: single-shot file upload, JSON `{"fileName","dataB64"}` (base64), max 50MB decoded (`bodyLimit` 72MB); stored under the session cwd's `uploads/` and returns `{ok, path, fileName, size}`. There is no chunked/resumable upload API (the former `/api/sessions/:id/upload/init|chunk|complete` endpoints were removed; the app never called them).
+- POST /api/sessions/:id/ask: phone-bridge `AskUserQuestion` long-poll (409 when the session is not running).
+- GET /api/sessions/:id/usage: per-session usage (tokens / cost / context).
+- GET /api/sessions/:id/backgrounds, GET /api/sessions/:id/subagents, GET /api/sessions/:id/subagents/:agentId/messages: background tasks, subagent list and subagent transcript.
+- GET /api/projects, POST /api/projects, PATCH/DELETE /api/projects/:name: project directories (subfolders of the projects root).
+- GET/POST /api/crons, GET /api/crons/:id/runs, PATCH /api/crons/:id, DELETE /api/crons/:id, POST /api/crons/:id/run, POST /api/crons/:id/restart: cron tasks (the server scheduler scans every 30s; a one-shot task is only marked fired after a successful trigger, a skipped run is retried on the next scan).
+- GET /api/usage?range=today|1d|7d|30d|all: global usage aggregation (calendar-day boundaries).
+- POST /api/server/restart: self-restart (replies 202 first, then the process restarts in ~5–10s).
+
+REST responses are plain JSON objects (no `{success:true,data:...}` envelope); the app's `ZApi` client (`app/lib/api.dart`) is the reference wrapper, including the 20s default timeout (120s for file upload) and the `onUnauthorized` callback.
 
 ## WebSocket
 
-Send {"type":"chat.send","sessionId":"...","content":"Hello","options":{"model":"gpt-6.1-sol","effort":"low","attachments":[]}}.
+Connect to `ws://<host>:3005`, authenticate with `{"type":"auth","token":"..."}` (see Authentication), then:
+
+```jsonc
+{ "type": "chat.subscribe", "sessions": [{ "sessionId": "...", "lastSeq": 0 }] }
+{ "type": "chat.send", "sessionId": "...", "content": "Hello", "images": ["data:image/..."],
+  "options": { "model": "...", "permissionMode": "...", "thinking": "high" } }
+{ "type": "chat.permission-response", "sessionId": "...", "requestId": "...", "allow": true, "message": "", "rememberTool": false }
+{ "type": "chat.abort", "sessionId": "..." }
+{ "type": "ping" }
+```
 
 Incoming kinds:
-- message_accepted: server accepted the request, not a promise of successful model execution.
-- status with text=model_routed and model: effective routed model.
-- stream_delta/content, stream_end: reply text stream. Incremental granularity depends on CLI events.
-- thinking/content: reasoning summary exposed by CLI, not hidden internal reasoning.
-- tool_use, permission_request, error, protocol_error, complete.
+- authenticated / pong / subscribed / replay: handshake and reconnect catch-up (`subscribed.pending` carries pending approval requests; `replay` re-sends events after `lastSeq`). Ignore duplicate sequence numbers; run cursors keep increasing.
+- text / thinking / tool_use / tool_result / error / usage / complete: persisted events (each with `seq`). `complete` is the terminal event of a run (`{exitCode, aborted}`).
+- stream_delta / thinking_delta: incremental stream (not persisted).
+- permission_request / permission_resolved: sandbox-release / plan-approval / AskUserQuestion cards.
+- session_created: Codex thread id (persisted, used for resume).
+- sessions_dirty: seq-less broadcast that the session list changed.
+- context_usage / context_compacted: live context usage and compaction boundary.
 
-Use chat.subscribe with sessions:[{sessionId,lastSeq}] to reconnect. Ignore duplicate sequence numbers. New run cursors remain increasing. Model/effort choices are stored per session in mobile secure storage; server records selections when sending. Cross-device preference synchronization is not implemented.
+Model / permissionMode choices are sent with every `chat.send` and stored per session on the server. Cross-device preference synchronization is not implemented.
 
 ## Remote access
 
@@ -46,14 +68,16 @@ Another developer should run their own backend and log into Codex locally. Your 
 
 ## Validation and limits
 
-Recent backend build and regression run: 348 passed, 2 skipped. Later chat changes passed TypeScript checks and Codex history tests. Two sequential real WebSocket calls confirmed gpt-6.1-sol then gpt-5.6-sol routing and accepted/stream/end/complete events. Latest Android version is 1.5.0+7; no physical-device UI acceptance test has been completed. Development dependency audit still reports issues; production-only audit reported zero at review time.
+Before merging, run the checks from `AGENTS.md`: server `npx tsc --noEmit && npm test` (`vitest run`), app `flutter analyze && flutter test`. The current app version is 2.0.0+1 (`app/pubspec.yaml`); bump `version: X.Y.Z+build` on every release. No physical-device UI acceptance test has been completed. Development dependency audit still reports issues; production-only audit reported zero at review time.
 
-## Mobile chat (1.6.0)
+## App chat (2.0.0)
 
-The chat screen lives in mobile/lib/chat/ and follows the interaction design of Claude-Flutter's chat page while talking only to this repository's own server API.
+The chat screen lives in `app/lib/` (not `mobile/`):
 
-- chat_state.dart: pure Dart timeline (no Flutter). Converts REST history and WebSocket events into rows: user bubbles with a delivery state (queued, waiting for connection, sending, delivered, failed), assistant Markdown, thinking, tool cards (same toolId updates in place), notices. Covered by test/chat_state_test.dart.
-- cloud_client.dart: run phase (idle, sending, accepted, working, replying, stopping), 15 s acknowledgement timeout that turns a bubble into "failed, retry", an outbox that queues messages while a run is active or the socket is down and flushes them on complete / reconnect, interrupt-and-send, exponential reconnect (1–10 s) with resubscribe, per-session model / effort / permissionMode saved in secure storage and sent with every chat.send.
-- chat_page.dart / chat_widgets.dart: reverse list anchored at the newest message, day separators, "n new messages" jump button, working indicator with elapsed time, connection banner with manual reconnect, permission card, model sheet (grouped, with descriptions and effort chips) and permission sheet (default / acceptEdits / bypassPermissions, the last one behind a confirmation).
+- `state/reducer.dart`: pure Dart timeline. Converts REST history and WebSocket events into rows: user bubbles (with `images` data-URI thumbnails rebuilt from REST `meta`), assistant Markdown, thinking, tool cards (same `toolId` updates in place), notices. Covered by `app/test/reducer_test.dart`.
+- `state/zapp.dart`: app state (`ZApp`). Run phase, send queue (messages sent while a run is active wait and flush on complete / reconnect), `sendChat` / `enqueue`, file upload with base64 chunked encoding off the main thread and up to 2 network retries. `state/slices/` holds the extracted slices (queue, chat history).
+- `ui/chat_page.dart` / `ui/chat_panels.dart` / `ui/rows.dart`: reverse list anchored at the newest message, day separators, working indicator with elapsed time, connection banner, permission card, model sheet and permission sheet.
+- `ws.dart`: WebSocket client — auth → subscribe (seq resume) → heartbeat → exponential-backoff reconnect with resubscribe.
+- `api.dart`: REST client (`ZApi`, Bearer token, 20s default timeout, 120s for file upload).
 
-Run flutter analyze and flutter test in mobile/. If the test runner fails with a WebSocket 404 behind an HTTP proxy, set NO_PROXY=127.0.0.1,localhost.
+Run `flutter analyze` and `flutter test` in `app/`. If the test runner fails with a WebSocket 404 behind an HTTP proxy, set `NO_PROXY=127.0.0.1,localhost`.

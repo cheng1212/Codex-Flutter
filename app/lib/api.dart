@@ -18,13 +18,13 @@ class ZApi {
   /// 触发多次,宿主侧须幂等。连接不上/5xx 不算令牌失效,不触发。
   final void Function()? onUnauthorized;
 
-  Future<Object?> _call(String method, String path, Object? body) async {
+  Future<Object?> _call(String method, String path, Object? body, {Duration timeout = const Duration(seconds: 20)}) async {
     try {
       // 20s 超时:没有它,服务器挂起时 openSession 的 await 永不返回——
       // 行已被清空却等不到首屏,整页白屏卡死(「回到底部」药丸是残留态)。
-      return await _http(method, path, body).timeout(const Duration(seconds: 20));
+      return await _http(method, path, body).timeout(timeout);
     } on TimeoutException {
-      throw const ZApiException('请求超时(20s)', kind: ApiErrorKind.network);
+      throw ZApiException('请求超时(${timeout.inSeconds}s)', kind: ApiErrorKind.network);
     } on ZApiException catch (e) {
       if (e.kind == ApiErrorKind.auth) onUnauthorized?.call();
       rethrow;
@@ -201,9 +201,13 @@ class ZApi {
   /// 上传文件到当前会话:[dataB64] 为 base64 编码好的完整文件(编码由上层丢
   /// isolate 分片做,本文件保持纯 Dart 不碰 compute),server 解码存 cwd/uploads/。
   /// 返回电脑上的绝对路径。
+  /// 单独 120s 超时:50MB 文件的 base64 约 67MB,慢速 Wi-Fi 下 20s 通用超时必撞,
+  /// 且上层重试会把同一文件再发两遍。服务端没有"按名查已落盘文件"的接口,
+  /// 重试前无法做廉价去重检查,只能靠放宽超时减少重试触发。
   Future<String> uploadFile(String sessionId, String fileName, {required String dataB64}) async {
     final res = await _call('POST', '/api/sessions/$sessionId/files',
-        {'fileName': fileName, 'dataB64': dataB64});
+        {'fileName': fileName, 'dataB64': dataB64},
+        timeout: const Duration(seconds: 120));
     if (res is Map && res['path'] != null) return '${res['path']}';
     throw ZApiException('上传响应缺少 path');
   }

@@ -60,9 +60,8 @@ class CronCard extends StatelessWidget {
         color: ZT.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(ZT.radius),
-          side: ZT.inkSide(w: 1.4, color: paused ? ZT.edge : ZT.ink),
+          side: ZT.inkSide(w: 1.2, color: paused ? ZT.edge : ZT.ink),
         ),
-        shadows: paused ? null : ZT.hard(dx: 2, dy: 2),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         // —— 标题 + 启用开关 ——
@@ -88,13 +87,13 @@ class CronCard extends StatelessWidget {
         if (sessionLabel != null && sessionLabel!.isNotEmpty) ...[
           const SizedBox(height: 1),
           Row(children: [
-            Icon(Icons.chat_bubble_outline_rounded, size: 11, color: ZT.inkFaint),
+            Icon(Icons.chat_bubble_outline_rounded, size: 16, color: ZT.inkFaint),
             const SizedBox(width: 4),
             Flexible(
               child: Text(sessionLabel!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
             ),
           ]),
         ],
@@ -116,26 +115,95 @@ class CronCard extends StatelessWidget {
           ),
           if (!paused)
             _chip('⏱ 下次 $next', fg: ZT.ink, bg: ZT.lemon.withValues(alpha: 0.30), border: ZT.lemon, bold: true),
-          Text(cron, style: TextStyle(fontSize: 10.5, fontFamily: ZT.mono, color: ZT.inkFaint)),
-          Text('已跑 $runCount 次', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          Text(cron, style: TextStyle(fontSize: 12, fontFamily: ZT.mono, color: ZT.inkFaint)),
+          Text('已跑 $runCount 次', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
           if (lastStatus == 'skipped')
-            Text('上次跳过', style: TextStyle(fontSize: 10.5, color: ZT.lemonText)),
+            Text('上次跳过', style: TextStyle(fontSize: 12, color: ZT.lemonText)),
           if (lastStatus == 'failed')
-            Text('上次失败', style: TextStyle(fontSize: 10.5, color: ZT.roseText)),
+            Text('上次失败', style: TextStyle(fontSize: 12, color: ZT.roseText)),
         ]),
         const SizedBox(height: 10),
-        // —— 四个操作 ——
+        // 两个主操作 + 尾部 ⋮ 菜单(重启/删除);删除仍需二次确认。
         Row(children: [
           Expanded(child: _action('立即运行', Icons.bolt_rounded, ZT.primary, onPrimary: true, onTap: onRunNow)),
           const SizedBox(width: 6),
-          Expanded(child: _action('重启', Icons.restart_alt_rounded, ZT.ink, onTap: onRestart)),
-          const SizedBox(width: 6),
-          Expanded(child: _action('删除', Icons.delete_outline_rounded, ZT.roseText, onTap: onDelete)),
-          const SizedBox(width: 6),
           Expanded(child: _action('执行历史', Icons.history_rounded, ZT.ink, onTap: onHistory)),
+          const SizedBox(width: 2),
+          IconButton(
+            tooltip: '更多操作',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
+            onPressed: busy ? null : () => _showCronMenu(context),
+          ),
         ]),
       ]),
     );
+  }
+
+  /// 尾部 ⋮ 菜单:重启 / 删除(删除先弹确认,再调 onDelete)。
+  Future<void> _showCronMenu(BuildContext context) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: ZT.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          sheetHandle(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 2),
+            child: Row(children: [
+              Icon(Icons.alarm_rounded, size: 18, color: ZT.lemonText),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(cronTitleOf('${c['prompt'] ?? ''}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              ),
+              IconButton(
+                tooltip: '关闭',
+                icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ]),
+          ),
+          ListTile(
+            leading: Icon(Icons.restart_alt_rounded, size: 19, color: ZT.inkSoft),
+            title: const Text('重启', style: TextStyle(fontSize: 14)),
+            onTap: () => Navigator.pop(ctx, 'restart'),
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, size: 19, color: ZT.rose),
+            title: Text('删除', style: TextStyle(fontSize: 14, color: ZT.rose)),
+            onTap: () => Navigator.pop(ctx, 'delete'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (action == null || !context.mounted) return;
+    if (action == 'restart') {
+      await onRestart();
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => zDialog(
+        title: '删除定时任务?',
+        icon: Icons.delete_outline_rounded,
+        accent: ZT.rose,
+        content: Text('「${cronTitleOf('${c['prompt'] ?? ''}')}」将被删除,之后不再触发。',
+            style: const TextStyle(fontSize: 13, height: 1.5)),
+        actions: [
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx, false)),
+          dialogAction('删除', primary: true, color: ZT.rose, onPressed: () => Navigator.pop(ctx, true)),
+        ],
+      ),
+    );
+    if (ok == true) await onDelete();
   }
 
   Widget _chip(String label,
@@ -148,7 +216,7 @@ class CronCard extends StatelessWidget {
       ),
       child: Text(label,
           style: TextStyle(
-              fontSize: 10.5, fontWeight: bold ? FontWeight.w800 : FontWeight.w600, color: fg)),
+              fontSize: 12, fontWeight: bold ? FontWeight.w800 : FontWeight.w600, color: fg)),
     );
   }
 
@@ -166,11 +234,11 @@ class CronCard extends StatelessWidget {
           ),
         ),
         child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 13, color: onPrimary ? ZT.ink : color),
+          Icon(icon, size: 16, color: onPrimary ? ZT.ink : color),
           const SizedBox(width: 4),
           Text(label,
               style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: FontWeight.w800,
                   color: onPrimary ? ZT.ink : color)),
         ]),
@@ -186,8 +254,8 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
     context: context,
     backgroundColor: ZT.surface,
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-      side: BorderSide(color: ZT.edge),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+      side: BorderSide(color: ZT.edge, width: 1.2),
     ),
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setSheetState) {
@@ -199,15 +267,22 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
         }
         return SafeArea(
           child: Container(
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.6),
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.65),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              sheetHandle(),
+              const SizedBox(height: 10),
               Row(children: [
-                Icon(Icons.history_rounded, size: 17, color: ZT.aqua),
+                Icon(Icons.history_rounded, size: 18, color: ZT.aqua),
                 const SizedBox(width: 8),
-                Text('执行历史', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ZT.ink)),
-                const Spacer(),
-                Text('最近 30 条', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+                Expanded(
+                    child: Text('执行历史', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink))),
+                Text('最近 30 条', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                IconButton(
+                  tooltip: '关闭',
+                  icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
               ]),
               const SizedBox(height: 10),
               Flexible(
@@ -235,7 +310,7 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
                             Text(_localTime('${r['started_at']}'),
                                 style: TextStyle(fontSize: 12, fontFamily: ZT.mono, color: ZT.ink)),
                             const SizedBox(width: 8),
-                            Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: color)),
+                            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color)),
                             const Spacer(),
                             if ('${r['note'] ?? ''}'.isNotEmpty)
                               Flexible(
@@ -243,7 +318,7 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.right,
-                                    style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+                                    style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
                               ),
                           ]);
                         },
@@ -429,7 +504,13 @@ class _AllCronsSheetState extends State<AllCronsSheet> {
           Row(children: [
             Icon(Icons.alarm_rounded, size: 18, color: ZT.lemonText),
             const SizedBox(width: 8),
-            Text('定时任务 · 全部会话', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900)),
+            const Expanded(
+                child: Text('定时任务 · 全部会话', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900))),
+            IconButton(
+              tooltip: '关闭',
+              icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+              onPressed: () => Navigator.pop(context),
+            ),
           ]),
           const SizedBox(height: 10),
           Flexible(

@@ -20,36 +20,36 @@ void main() {
     });
   });
 
-  group('柑橘晨光调色板(zremote 移植)', () {
-    test('核心色值与 zremote theme.dart 完全一致', () {
+  group('柑橘晨光 2.0 调色板(Citrus Dawn 2.0)', () {
+    test('核心色值:2.0 轻描边/无硬影/语义描边', () {
       expect(kZCitrus.bg, const Color(0xFFFFF6E9)); // 奶油底
       expect(kZCitrus.surface, const Color(0xFFFFFCF5)); // 卡片
       expect(kZCitrus.ink, const Color(0xFF241C15)); // 墨色
-      expect(kZCitrus.primary, const Color(0xFFFF6B1A)); // 蜜橘主色
-      expect(kZCitrus.primaryDeep, const Color(0xFFE05500)); // 深橘
-      expect(kZCitrus.aqua, const Color(0xFF0FB5A3)); // 青(done)
+      expect(kZCitrus.primary, const Color(0xFFFF6B1A)); // 蜜橘主色(装饰)
+      expect(kZCitrus.primaryDeep, const Color(0xFFB84300)); // 2.0 操作橘
+      expect(kZCitrus.aqua, const Color(0xFF08756B)); // 青(done,2.0 统一状态色)
       expect(kZCitrus.lemon, const Color(0xFFFFC93C)); // 柠檬黄(queued)
-      expect(kZCitrus.rose, const Color(0xFFE5484D)); // 玫红(error)
-      expect(kZCitrus.grape, const Color(0xFF7C5CFF)); // 葡萄紫(thinking)
+      expect(kZCitrus.rose, const Color(0xFFB4232A)); // 玫红(error,2.0 加深)
+      expect(kZCitrus.grape, const Color(0xFF5B3FD6)); // 葡萄紫(thinking,2.0 统一状态色)
       expect(kZCitrus.onInk, const Color(0xFFFFF6E9)); // 墨底上的奶油字
-      expect(kZCitrus.radius, 14);
-      expect(kZCitrus.neoShadow, isTrue); // neo-brutalist 硬阴影
-      expect(kZCitrus.edge, kZCitrus.ink); // 描边 = 墨线(zremote 骨架的关键)
-      expect(kZCitrus.borderWidth, 1.6); // 墨线更粗
+      expect(kZCitrus.radius, 16); // 2.0 卡片圆角
+      expect(kZCitrus.neoShadow, isFalse); // 2.0 废止纯墨硬阴影
+      expect(kZCitrus.edge, const Color(0xFFD6C3A7)); // 描边 = 语义线色,不再取墨色
+      expect(kZCitrus.borderWidth, 1.0); // 2.0 默认描边
     });
 
     test('文字安全深色变体:鲜色锚定不动,深档只新增(可达性口径)', () {
-      // zremote 锚定值原样(primaryDeep 守卫测试钉死,不许漂移)
-      expect(kZCitrus.primaryDeep, const Color(0xFFE05500));
+      // 2.0 操作橘 B84300 作文字/按钮底(白字 5.47:1)
+      expect(kZCitrus.primaryDeep, const Color(0xFFB84300));
       // 深变体 = 对 WCAG 1.4.3(文字 4.5:1)/1.4.11(非文本 3:1)的 citrus 专属档
       expect(kZCitrus.primaryTextSafe, const Color(0xFFB84300));
-      expect(kZCitrus.aquaDeep, const Color(0xFF0A7568));
-      expect(kZCitrus.lemonDeep, const Color(0xFF8A5E00));
-      expect(kZCitrus.roseDeep, const Color(0xFFB23338));
+      expect(kZCitrus.aquaDeep, const Color(0xFF08756B));
+      expect(kZCitrus.lemonDeep, const Color(0xFF805900)); // 2.0 排队前景
+      expect(kZCitrus.roseDeep, const Color(0xFFB4232A));
       expect(kZCitrus.grapeDeep, const Color(0xFF5B3FD6));
       // 隐藏主题未传深档 → 回落本色,行为不变
       expect(kZCream.aquaDeep, isNull);
-      expect(ZT.palette.neoShadow, isTrue);
+      expect(ZT.palette.neoShadow, isFalse); // 2.0 柑橘无硬影
     });
 
     test('原版奶油调色板保持原值不变', () {
@@ -77,14 +77,15 @@ void main() {
       expect(kZSticker.edge, kZSticker.ink); // 描边 = 墨线
     });
 
-    test('是柑橘的"加大号":底色更深、墨线更粗、圆角更大', () {
+    test('是柑橘的"加大号":底色更深、墨线更粗;2.0 后圆角与柑橘同为 16', () {
       expect(kZSticker.bg, isNot(kZCitrus.bg));
       expect(kZSticker.borderWidth, greaterThan(kZCitrus.borderWidth));
-      expect(kZSticker.radius, greaterThan(kZCitrus.radius));
+      expect(kZSticker.radius, kZCitrus.radius);
       // 状态色语义与 citrus 同源,分流点才能共用
       expect(kZSticker.primary, kZCitrus.primary);
-      expect(kZSticker.aqua, kZCitrus.aqua);
-      expect(kZSticker.grape, kZCitrus.grape);
+      // 2.0 后柑橘的状态色已统一为语义前景色,贴纸仍保留原型值,故不再相等
+      expect(kZSticker.aqua, const Color(0xFF0FB5A3));
+      expect(kZSticker.grape, const Color(0xFF7C5CFF));
     });
 
     test('圆点纹理只在本主题开启;另两套保持纯平底色', () {
@@ -105,7 +106,7 @@ void main() {
       expect(ZT.palette, same(kZCitrus));
       expect(ZT.primary, const Color(0xFFFF6B1A));
       expect(ZT.bg, const Color(0xFFFFF6E9));
-      expect(ZT.radius, 14);
+      expect(ZT.radius, 16); // 2.0 卡片圆角
 
       ZThemeController.use(ZTheme.sticker);
       expect(ZT.palette, same(kZSticker));
@@ -114,29 +115,32 @@ void main() {
       expect(ZT.cardBorderWidth, 2.0);
     });
 
-    test('阴影风格随主题切换:cream 柔影 / citrus,sticker 墨线硬阴影(blur 0)', () {
-      ZThemeController.use(ZTheme.cream);
-      final soft = ZT.hard(dx: 2.5, dy: 2.5);
-      expect(soft.length, 2);
-      expect(soft.first.blurRadius, 16);
-
-      for (final t in [ZTheme.citrus, ZTheme.sticker]) {
-        ZThemeController.use(t);
-        final hard = ZT.hard(dx: 3, dy: 3);
-        expect(hard.length, 1, reason: '${t.name} 应是单层硬阴影');
-        expect(hard.first.blurRadius, 0, reason: '${t.name} 硬阴影 blur 应为 0');
-        expect(hard.first.offset, const Offset(3, 3));
-        expect(hard.first.color, ZThemeController.paletteOf(t).ink,
-            reason: '${t.name} 硬阴影 = 纯墨不透明');
-      }
-    });
-
-    test('所有主题都产出亮色 ThemeData', () {
+    test('阴影风格:2.0 后所有主题均为单层弱硬阴影(blur 0);sticker 可传墨色/偏移', () {
+      // 2.0 ZT.hard() 不再按 neoShadow 分流:一律单层弱阴影
       for (final t in ZTheme.values) {
         ZThemeController.use(t);
-        expect(ZT.theme().colorScheme.brightness, Brightness.light,
-            reason: '${t.name} 也应是亮色主题');
+        final s = ZT.hard();
+        expect(s.length, 1, reason: '${t.name} 应是单层弱阴影');
+        expect(s.first.blurRadius, 0);
+        expect(s.first.offset, const Offset(0, 2));
       }
+
+      ZThemeController.use(ZTheme.sticker);
+      final hard = ZT.hard(
+          dx: 3,
+          dy: 3,
+          color: ZThemeController.paletteOf(ZTheme.sticker).ink);
+      expect(hard.length, 1, reason: 'sticker 应是单层硬阴影');
+      expect(hard.first.blurRadius, 0, reason: 'sticker 硬阴影 blur 应为 0');
+      expect(hard.first.offset, const Offset(3, 3));
+      expect(hard.first.color, ZThemeController.paletteOf(ZTheme.sticker).ink,
+          reason: 'sticker 硬阴影 = 纯墨不透明');
+    });
+
+    test('深色主题产出深色 ThemeData;浅色主题产出亮色 ThemeData', () {
+      ZThemeController.use(ZTheme.citrus);
+      expect(ZT.theme().colorScheme.brightness, Brightness.light);
+      expect(ZT.theme(dark: true).colorScheme.brightness, Brightness.dark);
     });
 
     test('paletteOf() 覆盖全部主题,且 use() 与之同源', () {

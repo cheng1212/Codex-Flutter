@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../debug_log.dart';
-import '../notify.dart';
 import '../session_utils.dart';
 import '../state/zapp.dart';
 import '../theme.dart';
@@ -16,15 +15,60 @@ import 'crons_sheet.dart';
 import 'toast.dart';
 import 'usage_page.dart';
 
+/// 诊断日志查看:最近 800 条事件元数据(卡死/白屏/丢消息现场取证),
+/// 一键复制,贴回来即可定位;不记任何消息内容。
+/// 顶层函数:会话页抽屉与「我的」Tab 共用同一份实现。
+Future<void> showDiagnosticLogDialog(BuildContext context) async {
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => zDialog(
+      title: '诊断日志(最近 ${ZLog.kMax} 条)',
+      icon: Icons.bug_report_outlined,
+      accent: ZT.aqua,
+      content: SizedBox(
+        width: double.maxFinite,
+        height: 380,
+        child: Container(
+          decoration: BoxDecoration(
+            color: ZT.bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: ZT.line),
+          ),
+          padding: const EdgeInsets.all(8),
+          child: SingleChildScrollView(
+            child: SelectableText(
+              ZLog.dump(),
+              style: TextStyle(fontSize: 12, height: 1.35, fontFamily: ZT.mono, color: ZT.ink),
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        dialogAction('清空', onPressed: () => ZLog.clear()),
+        dialogAction('复制全部', primary: true, onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: ZLog.dump()));
+          if (dialogContext.mounted) Navigator.pop(dialogContext);
+          if (context.mounted) showToast(context, '诊断日志已复制,贴给开发即可');
+        }),
+      ],
+    ),
+  );
+}
+
 
 class SessionsPage extends StatefulWidget {
   final ZApp app;
+
+  /// 保留参数:旧调用点与 widget 测试仍传 onLogout;登出按钮本身只在「我的」Tab。
   final VoidCallback onLogout;
 
   /// 由项目 tab 点入时携带的初始项目过滤(AppShell 以 Key 重挂载生效)。
   final String? initialProject;
 
-  const SessionsPage({super.key, required this.app, required this.onLogout, this.initialProject});
+  /// 跳到「我的」Tab(AppShell 注入);AppBar 设置图标与抽屉的唯一设置入口。
+  final VoidCallback? onOpenMine;
+
+  const SessionsPage({super.key, required this.app, required this.onLogout, this.initialProject, this.onOpenMine});
 
   @override
   State<SessionsPage> createState() => _SessionsPageState();
@@ -42,8 +86,6 @@ class _SessionsPageState extends State<SessionsPage> {
   SessionFilter _filter = SessionFilter.all;
   String? _project; // 项目 chip 选中时生效
   String _sort = _kSortUpdated;
-  bool _reloadTick = false; // 刷新按钮转圈
-  bool _refreshing = false; // 刷新进行中(防连点,状态条据此显示)
   int _restartPhase = 0; // 重启回执:0=无 1=等断开 2=等重连
   Timer? _restartTimer; // 重启回执兜底超时
   bool _picking = false; // 批量管理模式
@@ -114,26 +156,17 @@ class _SessionsPageState extends State<SessionsPage> {
   Future<void> _restartServer() async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ZT.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ZT.radius),
-          side: BorderSide(color: ZT.edge, width: 1.4),
-        ),
-        title: Text('重启服务器', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ZT.ink)),
-        content: Text(
+      builder: (ctx) => zDialog(
+        title: '重启服务器',
+        icon: Icons.restart_alt_rounded,
+        accent: ZT.rose,
+        content: const Text(
           '服务器会中断约 5~10 秒(正在回复的回合会被打断),之后自动恢复。\n\n确定现在重启?',
-          style: TextStyle(fontSize: 13.5, height: 1.5, color: ZT.inkSoft),
+          style: TextStyle(fontSize: 13, height: 1.5),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('取消', style: TextStyle(fontWeight: FontWeight.w700, color: ZT.inkSoft)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('重启', style: TextStyle(fontWeight: FontWeight.w800, color: ZT.rose)),
-          ),
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx, false)),
+          dialogAction('重启', primary: true, color: ZT.rose, onPressed: () => Navigator.pop(ctx, true)),
         ],
       ),
     );
@@ -165,33 +198,6 @@ class _SessionsPageState extends State<SessionsPage> {
     unawaited(_loadCrons());
   }
 
-  /// 手动刷新:即时出「刷新中」状态条 + 按钮转圈,完成后弹结果(条数/失败原因)。
-  /// 加最短 400ms 转圈:本地网络秒回时,转圈一闪而过反而像"没反应"。
-  Future<void> _doRefresh() async {
-    if (_refreshing) return;
-    setState(() {
-      _refreshing = true;
-      _reloadTick = true;
-    });
-    final started = DateTime.now();
-    final r = await app.refreshSessions();
-    await _loadCrons();
-    final elapsed = DateTime.now().difference(started);
-    const minSpin = Duration(milliseconds: 400);
-    if (elapsed < minSpin) {
-      await Future<void>.delayed(minSpin - elapsed);
-    }
-    if (!mounted) return;
-    setState(() {
-      _refreshing = false;
-      _reloadTick = false;
-    });
-    showToast(
-      context,
-      r.ok ? '已刷新 · ${r.count} 个会话' : '刷新失败:${r.error ?? '未知原因'}',
-    );
-  }
-
   Future<void> _newSession() async {
     final created = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -209,14 +215,14 @@ class _SessionsPageState extends State<SessionsPage> {
     final controller = TextEditingController(text: '${session['title'] ?? ''}');
     final title = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('重命名'),
+      builder: (ctx) => zDialog(
+        title: '重命名',
+        icon: Icons.edit_rounded,
         content: TextField(controller: controller, autofocus: true),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-              child: const Text('确定')),
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx)),
+          dialogAction('确定', primary: true,
+              onPressed: () => Navigator.pop(ctx, controller.text.trim())),
         ],
       ),
     );
@@ -254,18 +260,18 @@ class _SessionsPageState extends State<SessionsPage> {
     final controller = TextEditingController(text: current.join(', '));
     final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('添加标签'),
+      builder: (ctx) => zDialog(
+        title: '添加标签',
+        icon: Icons.sell_rounded,
         content: TextField(
           controller: controller,
           autofocus: true,
           decoration: const InputDecoration(hintText: '用逗号分隔,如 Flutter, 重要'),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, controller.text),
-              child: const Text('确定')),
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx)),
+          dialogAction('确定', primary: true,
+              onPressed: () => Navigator.pop(ctx, controller.text)),
         ],
       ),
     );
@@ -306,8 +312,8 @@ class _SessionsPageState extends State<SessionsPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: FutureBuilder<({String filename, String markdown})?>(
@@ -315,31 +321,38 @@ class _SessionsPageState extends State<SessionsPage> {
           builder: (ctx, snap) {
             final out = snap.data;
             return Container(
-              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.65),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                sheetHandle(),
+                const SizedBox(height: 10),
                 Row(children: [
-                  Icon(Icons.ios_share_rounded, size: 17, color: ZT.aqua),
+                  Icon(Icons.ios_share_rounded, size: 18, color: ZT.aqua),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('导出 · $title', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800))),
+                  Expanded(child: Text('导出 · $title', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
                   if (out != null)
                     IconButton(
                       tooltip: '复制全文',
-                      icon: const Icon(Icons.content_copy_rounded, size: 17),
+                      icon: const Icon(Icons.content_copy_rounded, size: 18),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: out.markdown));
                         showToast(ctx, '已复制到剪贴板');
                       },
                     ),
+                  IconButton(
+                    tooltip: '关闭',
+                    icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
                 ]),
                 const SizedBox(height: 8),
                 Flexible(
                   child: out == null
-                      ? Text('导出失败,请稍后再试。', style: TextStyle(fontSize: 12.5, color: ZT.inkSoft))
+                      ? Text('导出失败,请稍后再试。', style: TextStyle(fontSize: 12, color: ZT.inkSoft))
                       : SingleChildScrollView(
                           child: SelectableText(
                             out.markdown,
-                            style: TextStyle(fontSize: 11.5, height: 1.5, fontFamily: ZT.mono, color: ZT.inkSoft),
+                            style: TextStyle(fontSize: 12, height: 1.5, fontFamily: ZT.mono, color: ZT.inkSoft),
                           ),
                         ),
                 ),
@@ -436,21 +449,20 @@ class _SessionsPageState extends State<SessionsPage> {
         ]),
       ),
       actions: [
+        TextButton(
+          onPressed: _newSession,
+          child: Text('新建',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+        ),
         IconButton(
           tooltip: '批量管理',
           icon: const Icon(Icons.checklist_rounded, size: 21),
           onPressed: () => _enterPicking(),
         ),
         IconButton(
-          tooltip: '刷新',
-          icon: _reloadTick
-              ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.refresh_rounded, size: 21),
-          onPressed: _refreshing ? null : _doRefresh,
-        ),
-        IconButton(
           tooltip: '设置',
-          onPressed: _openSettings,
+          // 设置唯一入口:跳到「我的」Tab(独立设置弹层已删除,见 app_shell)。
+          onPressed: widget.onOpenMine,
           icon: const Icon(Icons.settings_outlined, size: 20),
         ),
         const SizedBox(width: 4),
@@ -529,16 +541,18 @@ class _SessionsPageState extends State<SessionsPage> {
     final ids = _picked.toList();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ZT.surface,
-        title: Text('删除 ${ids.length} 个会话', style: const TextStyle(fontSize: 16)),
-        content: Text('将连同全部聊天记录删除,不可恢复。',
-            style: TextStyle(fontSize: 13.5, color: ZT.inkSoft)),
+      builder: (ctx) => zDialog(
+        title: '删除 ${ids.length} 个会话',
+        icon: Icons.delete_outline_rounded,
+        accent: ZT.rose,
+        content: const Text('将连同全部聊天记录删除,不可恢复。',
+            style: TextStyle(fontSize: 13, height: 1.5)),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx, false)),
+          // 删除按钮保持 TextButton:widget 测试按 TextButton 类型定位它。
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text('删除', style: TextStyle(color: ZT.rose))),
+              child: Text('删除', style: TextStyle(color: ZT.rose, fontWeight: FontWeight.w800))),
         ],
       ),
     );
@@ -644,6 +658,7 @@ class _SessionsPageState extends State<SessionsPage> {
                 Text('菜单', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ZT.primary)),
               ]),
             ),
+            // 组 1:会话相关
             ListTile(
               leading: Icon(Icons.alarm_rounded, size: 20, color: ZT.lemon),
               title: const Text('定时任务(全部会话)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
@@ -654,8 +669,8 @@ class _SessionsPageState extends State<SessionsPage> {
                   backgroundColor: ZT.surface,
                   isScrollControlled: true,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-                    side: BorderSide(color: ZT.edge),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+                    side: BorderSide(color: ZT.edge, width: 1.2),
                   ),
                   builder: (_) => AllCronsSheet(app: app),
                 ).then((_) => _loadCrons());
@@ -669,19 +684,25 @@ class _SessionsPageState extends State<SessionsPage> {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => UsagePage(app: app)));
               },
             ),
+            const Divider(height: 16),
+            // 组 2:工具(设置已移入「我的」Tab,AppBar 设置图标是唯一入口)
             ListTile(
-              leading: Icon(Icons.settings_outlined, size: 20, color: ZT.inkSoft),
-              title: const Text('设置', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              leading: Icon(Icons.bug_report_outlined, size: 20, color: ZT.aqua),
+              title: const Text('诊断日志', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              subtitle: Text('卡死/白屏时点这里复制',
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               onTap: () {
                 Navigator.pop(context);
-                _openSettings();
+                showDiagnosticLogDialog(context);
               },
             ),
+            const Divider(height: 16),
+            // 组 3:重启服务器(红色,单独一组)
             ListTile(
               leading: Icon(Icons.restart_alt_rounded, size: 20, color: ZT.rose),
-              title: const Text('重启服务器', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              title: Text('重启服务器', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: ZT.roseText)),
               subtitle: Text('服务器卡住/改了配置时用,约 10 秒恢复',
-                  style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               onTap: () {
                 Navigator.pop(context);
                 _restartServer();
@@ -695,7 +716,7 @@ class _SessionsPageState extends State<SessionsPage> {
                 future: PackageInfo.fromPlatform(),
                 builder: (context, snap) => Text(
                   'Codex Flutter v${snap.data?.version ?? '…'} (build ${snap.data?.buildNumber ?? '…'})',
-                  style: TextStyle(fontSize: 11.5, color: ZT.inkFaint, fontFamily: ZT.mono),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint, fontFamily: ZT.mono),
                 ),
               ),
             ),
@@ -703,18 +724,16 @@ class _SessionsPageState extends State<SessionsPage> {
         ),
       ),
       floatingActionButton: FloatingActionButton(
-        mini: true,
         backgroundColor: ZT.primary,
-        foregroundColor: Colors.white,
+        foregroundColor: ZT.ink,
         shape: CircleBorder(side: BorderSide(width: 1.8, color: ZT.ink)),
         elevation: 0,
         highlightElevation: 0,
         onPressed: _newSession,
-        child: const Icon(Icons.add_rounded, size: 26),
+        child: const Icon(Icons.add_rounded, size: 24),
       ),
       body: Column(children: [
         if (!app.linked) _linkStrip(),
-        if (_refreshing) _refreshStrip(),
         // 批量管理模式:搜索/筛选让位给批量操作条(不再额外包 ZDotBg,AppShell 已有)
         if (_picking) _batchBar() else ...[
         Padding(
@@ -808,7 +827,7 @@ class _SessionsPageState extends State<SessionsPage> {
                         ),
                       ]))
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                     itemCount: sessions.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, i) => _sessionCard(sessions[i]),
@@ -866,14 +885,28 @@ class _SessionsPageState extends State<SessionsPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
         side: ZT.inkSide(w: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           sheetHandle(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: Row(children: [
+              Icon(Icons.swap_vert_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              const Expanded(
+                  child: Text('排序', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+              IconButton(
+                tooltip: '关闭',
+                icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
             child: Column(children: [
               for (final (value, label, icon) in [
                 (_kSortUpdated, '最近更新', Icons.schedule_rounded),
@@ -932,68 +965,81 @@ class _SessionsPageState extends State<SessionsPage> {
     if (!mounted) return;
     final picked = await showDialog<String>(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('切换项目'),
-        backgroundColor: ZT.surface,
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, _kAllProjects),
-            child: Text('全部会话',
-                style: TextStyle(
-                    fontSize: 13.5, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+      builder: (ctx) => zDialog(
+        title: '切换项目',
+        icon: Icons.folder_open_rounded,
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          InkWell(
+            onTap: () => Navigator.pop(ctx, _kAllProjects),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text('全部会话',
+                  style: TextStyle(
+                      fontSize: 13.5, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+            ),
           ),
           const Divider(height: 14),
           if (projects.isEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+              padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text('还没有项目,在下面新建一个',
                   style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
             ),
-          for (final p in projects.toList()..sort)
-            InkWell(
-              onTap: () => Navigator.pop(ctx, p),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 9),
-                child: Row(children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(p, style: const TextStyle(fontSize: 13.5)),
-                        // 项目在电脑上的实际位置(总目录+项目名),供用户核对会话 cwd
-                        if (root.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 1),
-                            child: Text(joinProjectCwd(root, p),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 260),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final p in projects.toList()..sort)
+                    InkWell(
+                      onTap: () => Navigator.pop(ctx, p),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                        child: Row(children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(p, style: const TextStyle(fontSize: 13.5)),
+                                // 项目在电脑上的实际位置(总目录+项目名),供用户核对会话 cwd
+                                if (root.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 1),
+                                    child: Text(joinProjectCwd(root, p),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                                  ),
+                              ],
+                            ),
                           ),
-                      ],
+                          // ⋮ 只开菜单,不触发选中(内层 InkWell 吃掉点击)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(99),
+                            onTap: () => Navigator.pop(ctx, _kMenuPrefix + p),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(Icons.more_vert_rounded, size: 17, color: ZT.inkSoft),
+                            ),
+                          ),
+                        ]),
+                      ),
                     ),
-                  ),
-                  // ⋮ 只开菜单,不触发选中(内层 InkWell 吃掉点击)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(99),
-                    onTap: () => Navigator.pop(ctx, _kMenuPrefix + p),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(Icons.more_vert_rounded, size: 17, color: ZT.inkSoft),
-                    ),
-                  ),
-                ]),
+                ],
               ),
             ),
-          const Divider(height: 16),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: BigButton(
-              label: '＋ 新建项目',
-              icon: Icons.create_new_folder_outlined,
-              expand: true,
-              onPressed: () => Navigator.pop(ctx, _kNewProject),
-            ),
           ),
+          const Divider(height: 16),
+          BigButton(
+            label: '＋ 新建项目',
+            icon: Icons.create_new_folder_outlined,
+            expand: true,
+            onPressed: () => Navigator.pop(ctx, _kNewProject),
+          ),
+        ]),
+        actions: [
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx)),
         ],
       ),
     );
@@ -1062,21 +1108,26 @@ class _SessionsPageState extends State<SessionsPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           sheetHandle(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 2),
             child: Row(children: [
-              Icon(Icons.folder_open_rounded, size: 16, color: ZT.primary),
-              const SizedBox(width: 7),
+              Icon(Icons.folder_open_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(name,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              ),
+              IconButton(
+                tooltip: '关闭',
+                icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => Navigator.pop(ctx),
               ),
             ]),
           ),
@@ -1170,22 +1221,6 @@ class _SessionsPageState extends State<SessionsPage> {
     }
   }
 
-  /// 「刷新中」状态条:本地网络秒回时,只靠按钮上那圈细转圈用户根本看不到
-  /// (反馈太差),给一条绿色文字条,结束自动消失。
-  Widget _refreshStrip() {
-    return Container(
-      width: double.infinity,
-      color: ZT.aqua.withValues(alpha: 0.18),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      child: Row(children: [
-        SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.8, color: ZT.aqua)),
-        const SizedBox(width: 8),
-        Text('正在刷新会话列表…',
-            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ZT.ink)),
-      ]),
-    );
-  }
-
   Widget _linkStrip() {
     return Material(
       color: ZT.lemon,
@@ -1199,9 +1234,9 @@ class _SessionsPageState extends State<SessionsPage> {
             const SizedBox(width: 8),
             Expanded(
               child: Text('未连接(${app.linkFailure ?? app.error ?? '连接中'})—— 点此重连',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ZT.onInk)),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.ink)),
             ),
-            Icon(Icons.refresh_rounded, size: 16, color: ZT.onInk),
+            Icon(Icons.refresh_rounded, size: 16, color: ZT.ink),
           ]),
         ),
       ),
@@ -1216,72 +1251,93 @@ class _SessionsPageState extends State<SessionsPage> {
     final preview = _previewOf(s);
     final model = '${s['model'] ?? ''}';
     final project = '${s['project'] ?? ''}';
-    final tags = tagsOf(s);
     final cronIso = _cronNext['${s['id']}'];
     final totalTokens = (fieldOf(s, ['totalTokens', 'total_tokens']) as num?)?.toInt() ?? 0;
+    // 选中态(批量模式):品牌描边 + 淡橘底;平时 1.2px 细框、无硬阴影。
+    final selected = _picking && checked;
 
-    return HardCard(
-      color: _picking && checked ? ZT.primary.withValues(alpha: 0.10) : ZT.surface,
-      padding: const EdgeInsets.all(12),
-      borderWidth: ZT.cardBorderWidth, // cream 无框软卡 / citrus 墨线
-      onTap: () => _picking ? _togglePick(id) : _openChat(s),
-      // 长按任意卡片进入批量管理并选中它(批量入口的 discoverable 路径)
-      onLongPress: _picking ? null : () => _enterPicking(id),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          if (_picking) ...[
-            Icon(checked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 20, color: checked ? ZT.primary : ZT.inkSoft),
-            const SizedBox(width: 8),
-          ],
-          Expanded(
-            child: Text('${s['title'] ?? '未命名会话'}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800)),
+    return Material(
+      color: Colors.transparent,
+      child: Ink(
+        decoration: ShapeDecoration(
+          color: selected ? ZT.primary.withValues(alpha: 0.10) : ZT.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ZT.radius),
+            side: BorderSide(
+                width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge),
           ),
-          if (pinned) ...[
-            const SizedBox(width: 6),
-            Icon(Icons.push_pin, size: 13, color: ZT.primary),
-          ],
-          if (!_picking)
-            IconButton(
-              icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
-              onPressed: () => _sessionMenu(s),
-            ),
-        ]),
-        if (preview.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(preview,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, height: 1.35, color: ZT.inkSoft)),
-        ],
-        const SizedBox(height: 7),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          // 标签区用 Wrap:装不下换行,不再把尾部标签/时间挤出卡片
-          Expanded(
-            child: Wrap(spacing: 6, runSpacing: 4, children: [
-              if (badge != null) _pill(badge.label, badge.kind),
-              if (cronIso != null)
-                Tooltip(
-                  message: cronNextLabel(cronIso, DateTime.now()),
-                  child: _pill('⏰ ${_cronCountdown(cronIso)}', 'cron'),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(ZT.radius),
+          onTap: () => _picking ? _togglePick(id) : _openChat(s),
+          // 长按任意卡片进入批量管理并选中它(批量入口的 discoverable 路径)
+          onLongPress: _picking ? null : () => _enterPicking(id),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                if (_picking) ...[
+                  Icon(checked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                      size: 20, color: checked ? ZT.primary : ZT.inkSoft),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text('${s['title'] ?? '未命名会话'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800)),
                 ),
-              if ('${s['source'] ?? ''}' == 'local') _pill('本地', 'local'),
-              // 「子代理 N」标签撤掉,位置让给 Token 总量(用户要求:卡片上更关心烧了多少)
-              if (totalTokens > 0) _pill('⚡ ${fmtTokens(totalTokens)}', 'model', maxWidth: 96),
-              if (model.isNotEmpty) _pill(model, 'model', maxWidth: 120),
-              if (project.isNotEmpty) _pill(project, 'project', maxWidth: 96),
-              for (final t in tags.take(2)) _pill(t, 'tag', maxWidth: 88),
+                // Token 总量:标题行右侧小字,不再占一个 pill
+                if (totalTokens > 0) ...[
+                  const SizedBox(width: 6),
+                  Text('⚡ ${fmtTokens(totalTokens)}',
+                      style: TextStyle(fontSize: 12, color: ZT.inkFaint, fontFamily: ZT.mono)),
+                ],
+                if (pinned) ...[
+                  const SizedBox(width: 6),
+                  Icon(Icons.push_pin, size: 13, color: ZT.primary),
+                ],
+                if (!_picking)
+                  IconButton(
+                    icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
+                    onPressed: () => _sessionMenu(s),
+                  ),
+              ]),
+              if (preview.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(preview,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, height: 1.35, color: ZT.inkSoft)),
+              ],
+              const SizedBox(height: 7),
+              // pills 只留 4 类:状态(含定时倒计时)/模型/项目/时间。
+              // 标签仅在按标签筛选时才出现(目前没有标签筛选入口,故默认不显示);
+              // 来源「本地」不再占 pill。
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                  child: Wrap(spacing: 6, runSpacing: 4, children: [
+                    if (badge != null)
+                      cronIso == null
+                          ? _pill(badge.label, badge.kind)
+                          : Tooltip(
+                              message: cronNextLabel(cronIso, DateTime.now()),
+                              child: _pill(
+                                  '${badge.label} · ⏰ ${_cronCountdown(cronIso)}', badge.kind),
+                            ),
+                    if (model.isNotEmpty) _pill(model, 'model', maxWidth: 120),
+                    if (project.isNotEmpty) _pill(project, 'project', maxWidth: 96),
+                  ]),
+                ),
+                const SizedBox(width: 6),
+                Text(_timeLabel(s),
+                    style: TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
+              ]),
             ]),
           ),
-          const SizedBox(width: 6),
-          Text(_timeLabel(s),
-              style: TextStyle(
-                  fontSize: 10.5, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
-        ]),
-      ]),
+        ),
+      ),
     );
   }
 
@@ -1321,7 +1377,7 @@ class _SessionsPageState extends State<SessionsPage> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-            fontSize: 10.5,
+            fontSize: 12,
             fontWeight: citrus ? FontWeight.w700 : null,
             color: ZT.inkSoft,
             fontFamily: kind == 'model' ? ZT.mono : ZT.sans));
@@ -1368,12 +1424,30 @@ class _SessionsPageState extends State<SessionsPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const SizedBox(height: 6),
+          sheetHandle(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: Row(children: [
+              Icon(Icons.chat_bubble_outline_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('${s['title'] ?? '未命名会话'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              ),
+              IconButton(
+                tooltip: '关闭',
+                icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ]),
+          ),
           for (final item in [
             (Icons.edit_rounded, '重命名', ZT.ink, () => _rename(s)),
             (Icons.push_pin_rounded, pinned ? '取消置顶' : '置顶', ZT.ink, () => app.patchSession('${s['id']}', isPinned: !pinned)),
@@ -1399,254 +1473,6 @@ class _SessionsPageState extends State<SessionsPage> {
             ),
           const SizedBox(height: 6),
         ]),
-      ),
-    );
-  }
-
-  /// 设置面板(A4 底部导航「我的」落地前的临时位置):连接状态与登出。
-  Future<void> _openSettings() async {
-    final link = app.linked ? '已连接' : (app.linkFailure ?? '连接中…');
-    await showModalBottomSheet(
-      context: context,
-      backgroundColor: ZT.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-          child: ValueListenableBuilder<ZTheme>(
-            valueListenable: ZThemeController.notifier,
-            builder: (context, current, _) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Icon(Icons.settings_outlined, size: 18, color: ZT.primary),
-                SizedBox(width: 8),
-                Text('设置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
-              ]),
-              const SizedBox(height: 14),
-              _themeRow(current, (t) => ZThemeController.set(t)),
-              const SizedBox(height: 6),
-              Divider(height: 18, thickness: 1, color: ZT.line),
-              Row(children: [
-                Icon(Icons.notifications_outlined, size: 18, color: ZT.lemon),
-                SizedBox(width: 8),
-                Text('通知', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
-              ]),
-              const SizedBox(height: 4),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('状态变化通知', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
-                subtitle: Text('完成/出错/等审批 时弹系统通知', style: TextStyle(fontSize: 11.5, color: ZT.inkSoft)),
-                value: NotifyPrefs.enabled,
-                activeThumbColor: ZT.primary,
-                onChanged: (v) async {
-                  await NotifyPrefs.setEnabled(v);
-                  if (context.mounted) setState(() {});
-                },
-              ),
-              if (NotifyPrefs.enabled)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(children: [
-                    Expanded(child: _modeChip('铃声+震动', 'sound')),
-                    const SizedBox(width: 6),
-                    Expanded(child: _modeChip('仅震动', 'vibrate')),
-                    const SizedBox(width: 6),
-                    Expanded(child: _modeChip('静音', 'silent')),
-                  ]),
-                ),
-              if (NotifyPrefs.enabled)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: InkWell(
-                    onTap: () {
-                      final ok = Notify.test();
-                      showToast(context, ok
-                          ? '已发测试通知——听到/感到震动了吗?没反应请看系统通知设置'
-                          : '发不出去:通知未初始化或被总开关关掉');
-                    },
-                    child: Row(children: [
-                      Icon(Icons.notifications_active_outlined, size: 16, color: ZT.primary),
-                      const SizedBox(width: 8),
-                      Text('发一条测试通知', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.primaryText)),
-                      const Spacer(),
-                      Text('验证铃声/震动', style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
-                    ]),
-                  ),
-                ),
-              Divider(height: 18, thickness: 1, color: ZT.line),
-              _settingsRow('连接状态', link),
-              _settingsRow('会话数', '${app.sessions.length}'),
-              _settingsRow('模型数', '${app.models.length}'),
-              InkWell(
-                onTap: () => _showDiagnosticLog(context),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(children: [
-                    Icon(Icons.bug_report_outlined, size: 16, color: ZT.aqua),
-                    const SizedBox(width: 8),
-                    Text('诊断日志', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: ZT.ink)),
-                    const Spacer(),
-                    Text('卡死/白屏时点这里复制',
-                        style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
-                  ]),
-                ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: BigButton(
-                  label: '切换服务器(登出)',
-                  icon: Icons.swap_horiz_rounded,
-                  color: ZT.rose,
-                  textColor: Colors.white,
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    widget.onLogout();
-                  },
-                ),
-              ),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 主题切换行:两个签名色小卡(各画主题底色+主色描边),点选即换即存。
-  Widget _themeRow(ZTheme current, ValueChanged<ZTheme> onPick) {
-    Widget swatch(ZTheme t) {
-      final p = ZThemeController.paletteOf(t);
-      return Container(
-        width: 20,
-        height: 13,
-        decoration: ShapeDecoration(
-          color: p.bg,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(3.5),
-            side: BorderSide(width: 1.4, color: p.primary),
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(children: [
-        Text('主题', style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
-        const Spacer(),
-        // 只列可见主题(当前仅柑橘晨光):cream/sticker 已隐藏,选择器不再出现
-        for (final t in ZTheme.values.where(kVisibleThemes.contains))
-          Padding(
-            padding: const EdgeInsets.only(left: 8),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () => onPick(t),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                decoration: ShapeDecoration(
-                  color: t == current ? ZT.primary.withValues(alpha: 0.13) : ZT.surface,
-                  shape: StadiumBorder(
-                      side: BorderSide(width: 1.2, color: t == current ? ZT.primary : ZT.edge)),
-                ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  swatch(t),
-                  const SizedBox(width: 6),
-                  Text(t.label,
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: t == current ? ZT.primaryText : ZT.inkSoft)),
-                ]),
-              ),
-            ),
-          ),
-      ]),
-    );
-  }
-
-  Widget _modeChip(String label, String mode) {
-    final selected = NotifyPrefs.mode == mode;
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: () async {
-        await NotifyPrefs.setMode(mode);
-        if (context.mounted) setState(() {});
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        alignment: Alignment.center,
-        decoration: ShapeDecoration(
-          color: selected ? ZT.primary.withValues(alpha: 0.12) : ZT.surface,
-          shape: StadiumBorder(
-              side: BorderSide(width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge)),
-        ),
-        child: Text(label,
-            style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: selected ? ZT.primaryText : ZT.inkSoft)),
-      ),
-    );
-  }
-
-  Widget _settingsRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(children: [
-        Text(label, style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
-        const Spacer(),
-        Text(value, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.ink)),
-      ]),
-    );
-  }
-
-  /// 诊断日志查看:最近 800 条事件元数据(卡死/白屏/丢消息现场取证),
-  /// 一键复制,贴回来即可定位;不记任何消息内容。
-  Future<void> _showDiagnosticLog(BuildContext context) async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: ZT.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ZT.radius),
-          side: BorderSide(color: ZT.edge, width: 1.4),
-        ),
-        title: Text('诊断日志(最近 ${ZLog.kMax} 条)',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ZT.ink)),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 380,
-          child: Container(
-            decoration: BoxDecoration(
-              color: ZT.bg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: ZT.line),
-            ),
-            padding: const EdgeInsets.all(8),
-            child: SingleChildScrollView(
-              child: SelectableText(
-                ZLog.dump(),
-                style: TextStyle(fontSize: 9.5, height: 1.35, fontFamily: ZT.mono, color: ZT.ink),
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => ZLog.clear(),
-            child: Text('清空', style: TextStyle(color: ZT.inkSoft, fontWeight: FontWeight.w700)),
-          ),
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: ZLog.dump()));
-              if (dialogContext.mounted) Navigator.pop(dialogContext);
-              if (context.mounted) showToast(context, '诊断日志已复制,贴给开发即可');
-            },
-            child: Text('复制全部', style: TextStyle(fontWeight: FontWeight.w800, color: ZT.primaryText)),
-          ),
-        ],
       ),
     );
   }
@@ -1726,9 +1552,9 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
         if (m is Map) labels['${m['id']}'] = '${m['label'] ?? m['id']}';
       }
     }
-    return AlertDialog(
-      backgroundColor: ZT.surface,
-      title: const Text('新会话'),
+    return zDialog(
+      title: '新会话',
+      icon: Icons.add_rounded,
       content: Column(mainAxisSize: MainAxisSize.min, children: [
         TextField(
           controller: _title,
@@ -1751,14 +1577,14 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
           contentPadding: EdgeInsets.zero,
           leading: Icon(Icons.folder_open_rounded, size: 19, color: ZT.grape),
           title: Text('项目:$_projectLabel', style: const TextStyle(fontSize: 13.5)),
-          subtitle: _cwd == null ? null : Text(_cwd!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          subtitle: _cwd == null ? null : Text(_cwd!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
           trailing: Icon(Icons.chevron_right_rounded, size: 18, color: ZT.inkSoft),
           onTap: _pickProject,
         ),
       ]),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-        BigButton(label: '开始', icon: Icons.bolt_rounded, onPressed: _create),
+        dialogAction('取消', onPressed: () => Navigator.pop(context)),
+        dialogAction('开始', primary: true, onPressed: _create),
       ],
     );
   }
@@ -1800,9 +1626,9 @@ class _ProjectPickerDialogState extends State<_ProjectPickerDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: ZT.surface,
-      title: const Text('选择项目文件夹'),
+    return zDialog(
+      title: '选择项目文件夹',
+      icon: Icons.folder_open_rounded,
       content: SizedBox(
         width: 320,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1810,7 +1636,7 @@ class _ProjectPickerDialogState extends State<_ProjectPickerDialog> {
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text('总目录:${widget.root}\n电脑上在这里建子文件夹,就会出现在下面',
-                  style: TextStyle(fontSize: 10.5, color: ZT.inkFaint, height: 1.45)),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint, height: 1.45)),
             ),
           if (_custom)
             TextField(
@@ -1831,19 +1657,21 @@ class _ProjectPickerDialogState extends State<_ProjectPickerDialog> {
                   ? Padding(
                       padding: EdgeInsets.symmetric(vertical: 14),
                       child: Text('总目录下还没有项目文件夹。点下面「新建项目」创建第一个。',
-                          style: TextStyle(fontSize: 11.5, color: ZT.inkFaint, height: 1.5)),
+                          style: TextStyle(fontSize: 12, color: ZT.inkFaint, height: 1.5)),
                     )
-                  : ListView(
-                      shrinkWrap: true,
-                      children: [
-                        for (final n in widget.names)
-                          ListTile(
-                            dense: true,
-                            leading: Icon(Icons.folder_rounded, size: 19, color: ZT.lemon),
-                            title: Text(n, style: const TextStyle(fontSize: 13.5)),
-                            onTap: () => Navigator.pop(context, joinProjectCwd(widget.root, n)),
-                          ),
-                      ],
+                  : SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final n in widget.names)
+                            ListTile(
+                              dense: true,
+                              leading: Icon(Icons.folder_rounded, size: 19, color: ZT.lemon),
+                              title: Text(n, style: const TextStyle(fontSize: 13.5)),
+                              onTap: () => Navigator.pop(context, joinProjectCwd(widget.root, n)),
+                            ),
+                        ],
+                      ),
                     ),
             ),
             ListTile(
@@ -1862,7 +1690,8 @@ class _ProjectPickerDialogState extends State<_ProjectPickerDialog> {
         ]),
       ),
       actions: [
-        TextButton(
+        dialogAction(
+          _creating || _custom ? '返回' : '取消',
           onPressed: () {
             if (_creating || _custom) {
               setState(() {
@@ -1873,14 +1702,12 @@ class _ProjectPickerDialogState extends State<_ProjectPickerDialog> {
               Navigator.pop(context);
             }
           },
-          child: Text(_creating || _custom ? '返回' : '取消'),
         ),
         if (_creating)
-          TextButton(onPressed: _createNew, child: const Text('创建并选择'))
+          dialogAction('创建并选择', primary: true, onPressed: _createNew)
         else if (_custom)
-          TextButton(
-              onPressed: () => Navigator.pop(context, _name.text.trim()),
-              child: const Text('确定')),
+          dialogAction('确定', primary: true,
+              onPressed: () => Navigator.pop(context, _name.text.trim())),
       ],
     );
   }

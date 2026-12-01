@@ -19,6 +19,7 @@ import 'ws.dart';
 const String _kBase = 'zcode.baseUrl';
 const String _kToken = 'zcode.token';
 const String _kTokenKey = 'zcode.token';
+
 /// 令牌走系统安全存储(Android Keystore 加密):shared_preferences 是明文 XML,
 /// root/备份/文件泄露即丢令牌(审计 #6)。
 const FlutterSecureStorage _tokenStore = FlutterSecureStorage();
@@ -67,7 +68,6 @@ class ZCodeApp extends StatefulWidget {
 final zcodeNavigatorKey = GlobalKey<NavigatorState>();
 
 class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
-
   ZApp? _app;
   String? _baseUrl;
   String? _token;
@@ -115,15 +115,21 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
     _app?.dispose();
     final app = ZApp(
       api: ZApi(baseUrl: base, token: token, onUnauthorized: _onAuthExpired),
-      socket: ZSocket(uri: ZApp.wsUriOf(base), token: token, onUnauthorized: _onAuthExpired),
+      socket: ZSocket(
+        uri: ZApp.wsUriOf(base),
+        token: token,
+        onUnauthorized: _onAuthExpired,
+      ),
       onUnauthorized: _onAuthExpired,
     );
     // 通知点击 → 直达对应会话(通知 payload 带会话 id)
     Notify.onTap = (sessionId) {
       if (_app != app || !_ready) return;
-      Navigator.of(zcodeNavigatorKey.currentContext!).push(MaterialPageRoute(
-        builder: (_) => ChatPage(app: app, sessionId: sessionId),
-      ));
+      Navigator.of(zcodeNavigatorKey.currentContext!).push(
+        MaterialPageRoute(
+          builder: (_) => ChatPage(app: app, sessionId: sessionId),
+        ),
+      );
     };
     setState(() {
       _app = app;
@@ -206,20 +212,34 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return ValueListenableBuilder<ZTheme>(
       valueListenable: ZThemeController.notifier,
-      builder: (context, _, _) => MaterialApp(
-        title: 'Codex Flutter',
-        navigatorKey: zcodeNavigatorKey,
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
-        locale: const Locale('zh', 'CN'),
-        theme: ZT.theme(),
-        home: !_ready
-            ? Scaffold(backgroundColor: ZT.bg, body: SizedBox.shrink())
-            : _app == null
+      builder: (context, _, _) => ValueListenableBuilder<ZDarkMode>(
+        valueListenable: ZThemeController.darkModeNotifier,
+        builder: (context, mode, _) {
+          final isDark = ZThemeController.resolveDark(
+            MediaQuery.platformBrightnessOf(context),
+          );
+          // 直接读 ZT.* 的 widget 不走 Theme.of,每帧把解析结果同步进 ZT 静态 token。
+          ZThemeController.applyDark(isDark);
+          return MaterialApp(
+            title: 'Codex Flutter',
+            navigatorKey: zcodeNavigatorKey,
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+            locale: const Locale('zh', 'CN'),
+            theme: ZT.theme(),
+            darkTheme: ZT.theme(dark: true),
+            themeMode: switch (mode) {
+              ZDarkMode.system => ThemeMode.system,
+              ZDarkMode.light => ThemeMode.light,
+              ZDarkMode.dark => ThemeMode.dark,
+            },
+            home: !_ready
+                ? Scaffold(backgroundColor: ZT.bg, body: SizedBox.shrink())
+                : _app == null
                 ? LoginPage(
                     initialBaseUrl: _baseUrl,
                     initialToken: _token,
@@ -228,6 +248,8 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
                     busy: _connecting,
                   )
                 : AppShell(app: _app!, onLogout: _logout),
+          );
+        },
       ),
     );
   }

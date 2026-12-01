@@ -129,7 +129,7 @@ class _SubagentsPanelState extends State<SubagentsPanel> {
       merged.add(Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Text('还有 ${trimmed.hidden} 个更早的子代理已折叠(转录仍在,不影响查看)',
-            style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+            style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
       ));
     }
     return ListView.separated(
@@ -171,18 +171,18 @@ class _SubagentsPanelState extends State<SubagentsPanel> {
           const SizedBox(width: 8),
           Text(sub.done ? '已完成' : '运行中',
               style: TextStyle(
-                  fontSize: 11.5, fontWeight: FontWeight.w700, color: sub.done ? ZT.aqua : ZT.grape)),
+                  fontSize: 12, fontWeight: FontWeight.w700, color: sub.done ? ZT.aqua : ZT.grape)),
           const SizedBox(width: 8),
-          Text('${sub.activityCount} 次活动', style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+          Text('${sub.activityCount} 次活动', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
         const SizedBox(height: 4),
         Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
           if (sub.agentType.isNotEmpty)
-            Text(sub.agentType, style: TextStyle(fontSize: 10.5, fontFamily: ZT.mono, color: ZT.inkFaint)),
+            Text(sub.agentType, style: TextStyle(fontSize: 12, fontFamily: ZT.mono, color: ZT.inkFaint)),
           if (requested.isNotEmpty)
-            Text('模型 $requested', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint))
+            Text('模型 $requested', style: TextStyle(fontSize: 12, color: ZT.inkFaint))
           else
-            Text('模型跟随本会话', style: TextStyle(fontSize: 10.5, color: ZT.aqua)),
+            Text('模型跟随本会话', style: TextStyle(fontSize: 12, color: ZT.aqua)),
         ]),
       ]),
     );
@@ -233,7 +233,7 @@ class _SubagentsPanelState extends State<SubagentsPanel> {
               ),
               const SizedBox(width: 8),
               if (bits.isNotEmpty)
-                Text(bits.join(' · '), style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+                Text(bits.join(' · '), style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               Icon(Icons.chevron_right_rounded, size: 16, color: ZT.inkSoft),
             ],
           ),
@@ -248,7 +248,7 @@ class _SubagentsPanelState extends State<SubagentsPanel> {
                     model.isNotEmpty ? '实际模型:$model' : '实际模型:跟随本会话${_sessionModel.isEmpty ? '' : '($_sessionModel)'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 10.5, fontFamily: ZT.mono, color: ZT.inkSoft)),
+                    style: TextStyle(fontSize: 12, fontFamily: ZT.mono, color: ZT.inkSoft)),
               ),
             ]),
           ),
@@ -397,7 +397,7 @@ class _BackgroundsPanelState extends State<BackgroundsPanel> {
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Text('还有 ${trimmed.hidden} 个更早的后台任务已折叠',
-                style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+                style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
           );
         }
         final b = rows[i];
@@ -445,7 +445,7 @@ class _BackgroundsPanelState extends State<BackgroundsPanel> {
                   Text(
                     style.label,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w700,
                       color: style.main,
                     ),
@@ -454,7 +454,7 @@ class _BackgroundsPanelState extends State<BackgroundsPanel> {
                     const SizedBox(width: 8),
                     Text(
                       _durationOf(b),
-                      style: TextStyle(fontSize: 10.5, color: ZT.inkFaint),
+                      style: TextStyle(fontSize: 12, color: ZT.inkFaint),
                     ),
                   ],
                 ],
@@ -466,7 +466,7 @@ class _BackgroundsPanelState extends State<BackgroundsPanel> {
                     summary,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: ZT.inkSoft),
+                    style: TextStyle(fontSize: 12, color: ZT.inkSoft),
                   ),
                 ),
               if (outputTail.trim().isNotEmpty)
@@ -480,7 +480,7 @@ class _BackgroundsPanelState extends State<BackgroundsPanel> {
                       child: SelectableText(
                         outputTail,
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 12,
                           fontFamily: ZT.mono,
                           color: ZT.inkFaint,
                           height: 1.5,

@@ -1,5 +1,5 @@
-// 聊天页:reversed 列表 + 六枚图标快捷条 + 权限面板 + 输入条。
-// 布局参考 zremote chat_page(quick chips/选项弹层/计划弹层/SendOrStop),状态走 ZApp。
+// 聊天页:reversed 列表 + 顶栏(搜索/模型/溢出菜单/任务) + 审批条 + 输入条。
+// 布局参考 zremote chat_page(quick chips/选项弹层/SendOrStop),状态走 ZApp。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
@@ -94,13 +94,11 @@ class _ChatPageState extends State<ChatPage> {
   bool _dragging = false; // 用户手指拖动中(补偿跳过,防 jumpTo 杀手势)
   bool _compensateQueued = false; // 本帧已排过补偿(同帧多次 notify 只补一次)
   bool _animatingToBottom = false; // 回到底部动画进行中(此时禁止补偿,防互相打断)
-  int _planRowCount = -1; // 上次算计划时的行数(derivePlanSteps 全量扫描的缓存键)
   bool _thinkingExpanded = false; // 流式思考区:展开看全文(默认一行摘要)
   int _animatedUpTo = 0; // 行入场动画水位:已播过入场动画的行数(按行只播一次)
   bool _searching = false; // 聊天内搜索模式(读态:隐藏输入区,结果面板替代消息列表)
   String _searchQuery = '';
   final TextEditingController _searchCtrl = TextEditingController();
-  List<PlanStep>? _stickyPlan; // 计划弹层的粘性缓存:工具行被翻篇也不闪没
   bool _cronsOn = false; // 会话里有活跃定时任务时点亮
   bool _stopping = false; // 已点停止、在等 CLI 落定的窗口期(乐观反馈)
   String? _thinking; // 思考等级:low/medium/high/off;null = 模型默认(on)
@@ -120,8 +118,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => TasksSheet(
         app: app,
@@ -139,7 +137,6 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     app.addListener(_onApp);
-    _planRowCount = -1; // 新会话:计划缓存作废(行数可能恰好相同)
     _anchorSample = null; // 新会话:锚行基线作废(内容整体更换)
     _followLocked = false;
     app.openSession(widget.sessionId);
@@ -162,22 +159,6 @@ class _ChatPageState extends State<ChatPage> {
 
   void _onApp() {
     if (!mounted) return;
-    // 计划粘性缓存:新一轮计划(或 TaskList 快照)会覆盖。derivePlanSteps 返回 null
-    // 有两种情形——整段历史都没计划(粘性缓存留给翻页抖动),或本轮计划被清空;
-    // 后者要靠「有工具行但推不出计划」区分,避免旧计划一直粘在面板上。
-    //
-    // ⚠️ 按行数缓存:derivePlanSteps 是全量 O(n) 扫描,而 _onApp 会被每个事件触发
-    // (流式高频时每秒几十次)。长会话几千行时,每帧扫一遍正是"大量输出就卡住"的来源。
-    // 计划只由 tool_use 行决定,行数没变就不必重算。
-    if (chat.rows.length != _planRowCount) {
-      _planRowCount = chat.rows.length;
-      final derived = derivePlanSteps(chat.rows);
-      if (derived != null) {
-        _stickyPlan = derived;
-      } else if (chat.rows.isEmpty && app.historyLoading) {
-        _stickyPlan = null;
-      }
-    }
     _queueAnchorCheck();
     setState(() {});
   }
@@ -408,17 +389,19 @@ class _ChatPageState extends State<ChatPage> {
       _showRunConflictDialog(text, images); // 正在回复:排队 / 打断立即发送
       return;
     }
-    _consumeComposer(() {
-      _stopping = false; // 新回合开跑,停止盲区状态作废
-      // 显式带上当前 model/权限模式/思考等级:热切换双保险(服务端本来也会读 DB 最新值)
-      final ok = app.sendChat(text, model: _model, permissionMode: _mode, thinking: _thinking, images: images);
-      if (!ok) showToast(context, '发送失败:原文已留在输入框');
-    });
+    _stopping = false; // 新回合开跑,停止盲区状态作废
+    // 显式带上当前 model/权限模式/思考等级:热切换双保险(服务端本来也会读 DB 最新值)
+    // 只在发送成功后清空:失败时原文与附件都留在输入区,toast 已说明。
+    final ok = app.sendChat(text, model: _model, permissionMode: _mode, thinking: _thinking, images: images);
+    if (ok) {
+      _clearComposer();
+    } else {
+      showToast(context, '发送失败:原文已留在输入框');
+    }
   }
 
   /// 清空输入区(发出去或已入队后调用)。
-  void _consumeComposer(VoidCallback action) {
-    action();
+  void _clearComposer() {
     _input.clear();
     _pendingImages.value = const [];
     _pendingFiles.value = const [];
@@ -426,35 +409,27 @@ class _ChatPageState extends State<ChatPage> {
     FocusScope.of(context).unfocus(); // 收起键盘,别压着半屏看回复
   }
 
+  /// 先执行 [action],再清空输入区(发出去或已入队后调用)。
+  void _consumeComposer(VoidCallback action) {
+    action();
+    _clearComposer();
+  }
+
   /// 正在回复时点发送:中央弹窗二选一——排队(等回复结束自动推)或立即发送(打断当前)。
   Future<void> _showRunConflictDialog(String text, List<String> images) async {
     final choice = await showDialog<String>(
       context: context,
       barrierDismissible: true,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: ZT.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ZT.radius),
-          side: BorderSide(color: ZT.edge, width: 1.4),
-        ),
-        title: Row(children: [
-          Icon(Icons.hourglass_top_rounded, size: 18, color: ZT.primaryText),
-          const SizedBox(width: 8),
-          Text('会话正在回复', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ZT.ink)),
-        ]),
+      builder: (dialogContext) => zDialog(
+        title: '会话正在回复',
+        icon: Icons.hourglass_top_rounded,
         content: Text(
           '这条消息要排队等回复结束,还是打断当前回复立即发送?',
           style: TextStyle(fontSize: 13.5, height: 1.5, color: ZT.inkSoft),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, 'queue'),
-            child: Text('排队', style: TextStyle(fontWeight: FontWeight.w800, color: ZT.inkSoft)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, 'now'),
-            child: Text('立即发送', style: TextStyle(fontWeight: FontWeight.w800, color: ZT.primaryText)),
-          ),
+          dialogAction('排队', onPressed: () => Navigator.pop(dialogContext, 'queue')),
+          dialogAction('立即发送', primary: true, onPressed: () => Navigator.pop(dialogContext, 'now')),
         ],
       ),
     );
@@ -468,10 +443,16 @@ class _ChatPageState extends State<ChatPage> {
       _consumeComposer(() {});
       showToast(context, '已排队,回复结束后自动发送');
     } else if (choice == 'now') {
-      _consumeComposer(() {});
-      unawaited(app.interruptAndSend(text,
-          model: _model, permissionMode: _mode, thinking: _thinking, images: images));
-      showToast(context, '正在打断当前回复…');
+      // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
+      final ok = await app.interruptAndSend(text,
+          model: _model, permissionMode: _mode, thinking: _thinking, images: images);
+      if (!mounted) return;
+      if (ok) {
+        _consumeComposer(() {});
+        showToast(context, '正在打断当前回复…');
+      } else {
+        showToast(context, '发送失败:原文已留在输入框');
+      }
     }
   }
 
@@ -481,11 +462,26 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (sheetContext) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          sheetHandle(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 10, 6),
+            child: Row(children: [
+              Icon(Icons.attach_file_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              const Text('添加附件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Spacer(),
+              IconButton(
+                tooltip: '关闭',
+                icon: const Icon(Icons.close_rounded, size: 20),
+                onPressed: () => Navigator.pop(sheetContext),
+              ),
+            ]),
+          ),
           ListTile(
             leading: const Icon(Icons.photo_camera_outlined),
             title: const Text('拍照', style: TextStyle(fontSize: 14)),
@@ -547,9 +543,10 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  /// 相册选图(支持多选)→ 读字节 → base64 data URI(最多 9 张,单张 ≤ 5MB)。
+  /// 相册选图(支持多选)→ 读字节 → base64 data URI(最多 4 张,单张 ≤ 5MB)。
+  /// 上限与服务端一致(gateway 只转发前 4 张):选超了当场提示,不静默丢图。
   Future<void> _pickImagesFromGallery({bool camera = false}) async {
-    const maxImages = 9;
+    const maxImages = 4;
     final remaining = maxImages - _pendingImages.value.length;
     if (remaining <= 0) {
       if (mounted) showToast(context, '一次最多 $maxImages 张');
@@ -606,18 +603,23 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: Container(
           constraints: BoxConstraints(maxHeight: sheetHeight),
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-          child: _ModelThinkingSheet(
-            groups: app.modelGroups,
-            currentModel: current,
-            currentThinking: _thinking,
-          ),
+          child: Column(children: [
+            sheetHandle(),
+            Expanded(
+              child: _ModelThinkingSheet(
+                groups: app.modelGroups,
+                currentModel: current,
+                currentThinking: _thinking,
+              ),
+            ),
+          ]),
         ),
       ),
     );
@@ -635,18 +637,25 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: Container(
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            sheetHandle(),
             Row(children: [
               Icon(Icons.shield_rounded, size: 18, color: ZT.lemon),
               SizedBox(width: 8),
               Text('权限模式',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Spacer(),
+              IconButton(
+                tooltip: '关闭',
+                icon: const Icon(Icons.close_rounded, size: 20),
+                onPressed: () => Navigator.pop(ctx),
+              ),
             ]),
             const SizedBox(height: 10),
             for (final (value, label, desc) in modes)
@@ -670,94 +679,262 @@ class _ChatPageState extends State<ChatPage> {
     await app.rememberPermissionMode(picked);
   }
 
-  /// 计划弹层:AnimatedBuilder 跟着事件流走,粘性缓存防止推导源翻篇闪没。
-  Future<void> _openPlanSheet() async {
+  // ---------------------------------------------------------------- 顶栏
+
+  /// 标题旁的状态点颜色:断连红 / 待审批黄 / 运行中主色 / 空闲青。
+  Color _statusDotColor() {
+    if (app.socket.state != ZSocketState.open) return ZT.rose;
+    if (chat.pendingPermission != null) return ZT.lemon;
+    if (chat.running) return ZT.primary;
+    return ZT.aqua;
+  }
+
+  /// 溢出菜单(原底部快捷条的其余磁贴都收进这里):权限模式首项,带当前模式小字。
+  Widget _overflowMenu() {
+    return PopupMenuButton<String>(
+      tooltip: '更多',
+      icon: const Icon(Icons.more_vert_rounded, size: 22),
+      onSelected: (v) => unawaited(_onOverflowAction(v)),
+      itemBuilder: (ctx) => [
+        PopupMenuItem<String>(
+          value: 'mode',
+          height: 56,
+          child: Row(children: [
+            Icon(Icons.shield_rounded, size: 20,
+                color: _mode == 'default' ? ZT.inkSoft : ZT.lemon),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('权限模式',
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.ink)),
+                    Text(_modeLabel(_mode), style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                  ]),
+            ),
+          ]),
+        ),
+        _overflowItem('refresh', Icons.refresh_rounded, '刷新(全量重载)'),
+        _overflowItem('export', Icons.ios_share_rounded, '导出会话'),
+        _overflowItem('compress', Icons.compress_rounded, '压缩上下文'),
+        _overflowItem('settings', Icons.settings_outlined, '会话设置'),
+        _overflowItem('usage', Icons.query_stats_rounded, '用量信息'),
+      ],
+    );
+  }
+
+  PopupMenuItem<String> _overflowItem(String value, IconData icon, String label) {
+    return PopupMenuItem<String>(
+      value: value,
+      child: Row(children: [
+        Icon(icon, size: 20, color: ZT.inkSoft),
+        const SizedBox(width: 10),
+        Text(label, style: TextStyle(fontSize: 14, color: ZT.ink)),
+      ]),
+    );
+  }
+
+  Future<void> _onOverflowAction(String value) async {
+    switch (value) {
+      case 'mode':
+        await _pickMode();
+      case 'refresh':
+        await _fullReload();
+      case 'export':
+        await _exportSession();
+      case 'compress':
+        await _confirmCompact();
+      case 'settings':
+        await _openSessionSettings();
+      case 'usage':
+        await _openUsageSheet();
+    }
+  }
+
+  /// 全量重载:从 Codex 转录补回丢失消息(原底部快捷条「刷新」磁贴)。
+  Future<void> _fullReload() async {
+    final merged = await app.fullReload(widget.sessionId);
+    if (!mounted) return;
+    showToast(context, switch (merged) {
+      > 0 => '完整重载:补回 $merged 条丢失消息',
+      == 0 => '已对齐 Codex 转录,没有缺失消息',
+      _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
+    });
+  }
+
+  /// 任务图标:有子代理/后台/定时活动时右上角亮紫点(原底部快捷条「任务」磁贴)。
+  Widget _tasksButton(bool active) {
+    return Stack(children: [
+      IconButton(
+        tooltip: '任务',
+        icon: const Icon(Icons.checklist_rounded, size: 22),
+        onPressed: _openTasks,
+      ),
+      if (active)
+        Positioned(
+          right: 9,
+          top: 9,
+          child: Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: ZT.grape,
+              shape: BoxShape.circle,
+              border: Border.all(color: ZT.surface, width: 1.5),
+            ),
+          ),
+        ),
+    ]);
+  }
+
+  /// 导出会话 markdown:全文可滚动查看 + 一键复制(与会话页导出同口径)。
+  Future<void> _exportSession() async {
+    final id = widget.sessionId;
+    final title = _title;
     await showModalBottomSheet(
       context: context,
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
-      builder: (ctx) => AnimatedBuilder(
-        animation: app,
-        builder: (ctx, _) {
-          final derived = derivePlanSteps(chat.rows);
-          if (derived != null) _stickyPlan = derived;
-          final steps = derived ?? _stickyPlan;
-          return SafeArea(
-            child: Container(
-              constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.65),
+      builder: (ctx) => SafeArea(
+        child: FutureBuilder<({String filename, String markdown})?>(
+          future: app.exportSession(id),
+          builder: (ctx, snap) {
+            final out = snap.data;
+            return Container(
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.65),
               padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                sheetHandle(),
                 Row(children: [
-                  Icon(Icons.account_tree_rounded, size: 18, color: ZT.primary),
+                  Icon(Icons.ios_share_rounded, size: 18, color: ZT.aqua),
                   const SizedBox(width: 8),
-                  const Text('执行计划',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
-                  const Spacer(),
-                  if (steps != null)
-                    Text('${steps.where((s) => s.completed).length}/${steps.length}',
-                        style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                            color: ZT.primary)),
-                ]),
-                const SizedBox(height: 12),
-                if (steps == null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 18),
-                    child: Text('还没有计划 —— 让它先用 update_plan 列个计划。',
-                        style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
-                  )
-                else
-                  Flexible(
-                    child: ListView(shrinkWrap: true, children: [
-                      for (final step in steps)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            SizedBox(
-                              width: 20,
-                              child: Icon(
-                                step.completed
-                                    ? Icons.check_box_rounded
-                                    : step.inProgress
-                                        ? Icons.indeterminate_check_box_rounded
-                                        : Icons.check_box_outline_blank_rounded,
-                                size: 16,
-                                color: step.completed
-                                    ? ZT.primary
-                                    : step.inProgress
-                                        ? ZT.lemon
-                                        : ZT.inkFaint,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                step.content,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  height: 1.4,
-                                  color: step.completed ? ZT.inkFaint : ZT.ink,
-                                  decoration: step.completed ? TextDecoration.lineThrough : null,
-                                  fontWeight:
-                                      step.inProgress ? FontWeight.w700 : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                          ]),
-                        ),
-                    ]),
+                  Expanded(
+                    child: Text('导出 · $title',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
                   ),
+                  if (out != null)
+                    IconButton(
+                      tooltip: '复制全文',
+                      icon: const Icon(Icons.content_copy_rounded, size: 20),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: out.markdown));
+                        showToast(ctx, '已复制到剪贴板');
+                      },
+                    ),
+                  IconButton(
+                    tooltip: '关闭',
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ]),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: out == null
+                      ? Text('导出失败,请稍后再试。', style: TextStyle(fontSize: 12.5, color: ZT.inkSoft))
+                      : SingleChildScrollView(
+                          child: SelectableText(out.markdown,
+                              style: TextStyle(fontSize: 12.5, height: 1.5, color: ZT.ink)),
+                        ),
+                ),
               ]),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
+    );
+  }
+
+  /// 会话设置:改名 + 只读信息(模型/权限模式/工作目录)。
+  Future<void> _openSessionSettings() async {
+    final s = _session;
+    final ctrl = TextEditingController(text: _title == '会话' ? '' : _title);
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: ZT.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+              18, 14, 18, 18 + MediaQuery.of(ctx).viewInsets.bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            sheetHandle(),
+            Row(children: [
+              Icon(Icons.settings_outlined, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              const Text('会话设置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Spacer(),
+              IconButton(
+                tooltip: '关闭',
+                icon: const Icon(Icons.close_rounded, size: 20),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ]),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              style: TextStyle(fontSize: 14, color: ZT.ink),
+              decoration: InputDecoration(
+                labelText: '会话名称',
+                hintText: '给会话起个名字',
+                border: const OutlineInputBorder(),
+                focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: ZT.primary, width: 1.4)),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _infoRow('模型', _modelLabel()),
+            _infoRow('权限模式', _modeLabel(_mode)),
+            _infoRow('工作目录', '${s?['cwd'] ?? '—'}'),
+            const SizedBox(height: 14),
+            BigButton(
+              label: '保存',
+              icon: Icons.check_rounded,
+              onPressed: () async {
+                final t = ctrl.text.trim();
+                if (t.isNotEmpty && t != _title) {
+                  try {
+                    await app.patchSession(widget.sessionId, title: t);
+                  } on Object catch (e) {
+                    if (mounted) showToast(context, '重命名失败: $e');
+                    return;
+                  }
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+            ),
+          ]),
+        ),
+      ),
+    );
+    ctrl.dispose();
+  }
+
+  Widget _infoRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(children: [
+        SizedBox(
+          width: 76,
+          child: Text(label, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+        ),
+        Expanded(
+          child: Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.ink)),
+        ),
+      ]),
     );
   }
 
@@ -769,8 +946,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
         child: AnimatedBuilder(
@@ -801,20 +978,25 @@ class _ChatPageState extends State<ChatPage> {
                     0, (s, c) => s + (((c as Map)['bytes'] as num?) ?? 0).toInt());
                 return Container(
                   constraints: BoxConstraints(
-                      maxHeight: MediaQuery.of(ctx).size.height * 0.78),
+                      maxHeight: MediaQuery.of(ctx).size.height * 0.65),
                   padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
                   child: SingleChildScrollView(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                      sheetHandle(),
                       Row(children: [
-                        Icon(Icons.query_stats_rounded, size: 17, color: ZT.aqua),
+                        Icon(Icons.query_stats_rounded, size: 18, color: ZT.aqua),
                         const SizedBox(width: 8),
                         Text('用量信息',
                             style: TextStyle(
-                                fontSize: 15.5, fontWeight: FontWeight.w900, color: ZT.ink)),
+                                fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink)),
                         const Spacer(),
-                        _compactButton(),
+                        IconButton(
+                          tooltip: '关闭',
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
                       ]),
                       const SizedBox(height: 12),
                       // —— 上下文:大环形窗口占用 + 三项指标(参考稿布局)——
@@ -849,7 +1031,7 @@ class _ChatPageState extends State<ChatPage> {
                                 '上次压缩 ${_fmtTokens(app.lastCompact!.pre)} → '
                                 '${_fmtTokens(app.lastCompact!.post)}'
                                 '(${app.lastCompact!.trigger == 'auto' ? '自动' : '手动'})',
-                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ZT.aqua)),
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.aqua)),
                           ),
                       ]),
                       // —— 最近一轮(WS 实时)——
@@ -919,12 +1101,19 @@ class _ChatPageState extends State<ChatPage> {
                                     ),
                                     child: Text('${t['toolName']} ×${t['count']}',
                                         style: TextStyle(
-                                            fontSize: 11, color: ZT.inkSoft,
+                                            fontSize: 12, color: ZT.inkSoft,
                                             fontFamily: ZT.mono)),
                                   ),
                             ],
                           ),
                         ]),
+                      // —— 压缩上下文:单独放底部,配说明 ——
+                      _usageSection('压缩上下文', [
+                        Text('压缩会把前面的对话总结成摘要,腾出空间继续干活。摘要会替代原文进入后续上下文,细节可能丢失。',
+                            style: TextStyle(fontSize: 12, height: 1.5, color: ZT.inkSoft)),
+                        const SizedBox(height: 8),
+                        _compactButton(),
+                      ]),
                     ]),
                   ),
                 );
@@ -972,7 +1161,7 @@ class _ChatPageState extends State<ChatPage> {
           const SizedBox(width: 5),
           Text(busy ? '压缩中…' : '压缩上下文',
               style: TextStyle(
-                  fontSize: 11.5, fontWeight: FontWeight.w800,
+                  fontSize: 12, fontWeight: FontWeight.w800,
                   color: busy ? ZT.inkSoft : ZT.onInk)),
         ]),
       ),
@@ -984,13 +1173,9 @@ class _ChatPageState extends State<ChatPage> {
     final win = chat.usage?.contextWindow ?? 0;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx2) => AlertDialog(
-        backgroundColor: ZT.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ZT.radius),
-          side: BorderSide(color: ZT.edge, width: 1.4),
-        ),
-        title: Text('压缩上下文', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ZT.ink)),
+      builder: (ctx2) => zDialog(
+        title: '压缩上下文',
+        icon: Icons.compress_rounded,
         content: Text(
           win > 0 && ctx > 0
               ? '当前占用约 ${_fmtTokens(ctx)} / ${_fmtTokens(win)}。\n\n'
@@ -999,14 +1184,8 @@ class _ChatPageState extends State<ChatPage> {
           style: TextStyle(fontSize: 13.5, height: 1.5, color: ZT.inkSoft),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx2, false),
-            child: Text('取消', style: TextStyle(fontWeight: FontWeight.w700, color: ZT.inkSoft)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx2, true),
-            child: Text('开始压缩', style: TextStyle(fontWeight: FontWeight.w800, color: ZT.primaryText)),
-          ),
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx2, false)),
+          dialogAction('开始压缩', primary: true, onPressed: () => Navigator.pop(ctx2, true)),
         ],
       ),
     );
@@ -1073,7 +1252,7 @@ class _ChatPageState extends State<ChatPage> {
                   fontWeight: FontWeight.w900,
                   color: stale ? ZT.inkFaint : ZT.ink)),
           Text(stale ? '跑一轮后变准' : '窗口占用',
-              style: TextStyle(fontSize: stale ? 8.5 : 10, color: ZT.inkFaint)),
+              style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
       ]),
     );
@@ -1086,7 +1265,7 @@ class _ChatPageState extends State<ChatPage> {
       child: Row(children: [
         Icon(icon, size: 13, color: color),
         const SizedBox(width: 6),
-        Text(label, style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+        Text(label, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         const Spacer(),
         Text(value,
             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ZT.ink)),
@@ -1127,7 +1306,7 @@ class _ChatPageState extends State<ChatPage> {
         Row(children: [
           Icon(icon, size: 11, color: color),
           const SizedBox(width: 4),
-          Text(label, style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          Text(label, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
         const SizedBox(height: 2),
         Text(value,
@@ -1138,7 +1317,7 @@ class _ChatPageState extends State<ChatPage> {
           Text(sub,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 9.5, color: ZT.inkFaint)),
+              style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
       ]),
     );
   }
@@ -1190,15 +1369,16 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 面板活跃态一次算好:右上角下拉与快捷条共用。
-    final planOn = _stickyPlan != null || derivePlanSteps(chat.rows) != null;
+    // 任务徽标一次算好:子代理/后台/定时任一有活动,顶栏任务图标亮紫点。
     final subsOn = deriveSubagents(chat.rows).isNotEmpty;
     final bgOn = deriveBackgrounds(chat.rows).isNotEmpty;
+    final taskOn = subsOn || bgOn || _cronsOn;
     return Scaffold(
       backgroundColor: ZT.bg,
       appBar: _picking
           ? _pickingAppBar()
           : AppBar(
+              // 标题左置:会话名 + 状态点(运行/待审批/断连一眼可辨)。
               title: Row(children: [
                 Expanded(
                   child: Text(_title,
@@ -1211,9 +1391,39 @@ class _ChatPageState extends State<ChatPage> {
                 ),
                 // Token 总量只在会话列表卡片上显示(用户要求聊天页不显示,避免标题拥挤)
                 const SizedBox(width: 8),
-                StatusChip(phase: _phase(), compact: true),
+                PulseDot(color: _statusDotColor(), animate: chat.running, size: 8),
               ]),
-              actions: const [],
+              actions: [
+                IconButton(
+                  tooltip: _searching ? '退出搜索' : '搜索聊天记录',
+                  icon: Icon(_searching ? Icons.close_rounded : Icons.search_rounded, size: 22),
+                  onPressed: () {
+                    if (_searching) {
+                      _exitSearch();
+                    } else {
+                      setState(() => _searching = true);
+                    }
+                  },
+                ),
+                // 模型名文字按钮:点开模型弹层(原底部快捷条「模型」磁贴上移)。
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: _pickModel,
+                    child: Text(_modelLabel(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700, color: ZT.primaryText)),
+                  ),
+                ),
+                _overflowMenu(),
+                _tasksButton(taskOn),
+              ],
             ),
       body: SafeArea(
         child: Column(children: [
@@ -1304,6 +1514,8 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
           if (!_searching && _showStreamingPanel) _streamingArea(compact: _listAway)!,
+          // 底部顺序:排队条 → 审批卡(独立条,紧贴输入框上方) → 输入框沉底。
+          if (!_searching && !_picking) _queueBar(),
           if (!_searching && chat.pendingPermission != null)
             PermissionCard(
               req: chat.pendingPermission!,
@@ -1318,20 +1530,12 @@ class _ChatPageState extends State<ChatPage> {
                 );
               },
             ),
-          if (!_searching && !_picking) _queueBar(),
           if (!_searching && !_picking) _composer(),
-          if (!_searching && !_picking) _quickBar(planOn, subsOn || bgOn),
           if (!_searching && _picking) _batchBar(),
         ]),
       ),
     );
   }
-
-  String _phase() => chatPhase(
-        running: chat.running,
-        hasPermission: chat.pendingPermission != null,
-        socketOpen: app.socket.state == ZSocketState.open,
-      );
 
   Widget _reconnectStrip() {
     return Material(
@@ -1343,7 +1547,7 @@ class _ChatPageState extends State<ChatPage> {
           PulseDot(color: ZT.rose, animate: true, size: 7),
           const SizedBox(width: 8),
           Text('连接不稳(${app.linkFailure ?? '重连中'})……事件会自动补齐',
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ZT.onInk)),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.onInk)),
         ]),
       ),
     );
@@ -1365,7 +1569,7 @@ class _ChatPageState extends State<ChatPage> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: 11.5, fontWeight: FontWeight.w700, color: ZT.rose)),
+                      fontSize: 12, fontWeight: FontWeight.w700, color: ZT.rose)),
             ),
             Icon(Icons.close_rounded, size: 14, color: ZT.rose),
           ]),
@@ -1384,65 +1588,6 @@ class _ChatPageState extends State<ChatPage> {
       }
     }
     return id;
-  }
-
-  /// 底部快捷条:模型 + 安全/思考/计划/任务/刷新 共 6 个等宽磁贴。
-  /// 子代理/后台/定时合并进「任务」磁贴(三 Tab 弹窗);引用在右上角直达。
-  /// 模型贴直显当前模型名(超宽省略号,长按 Tooltip 看完整 id);有状态时点亮。
-  Widget _quickBar(bool planOn, bool taskOn) {
-    final tiles = <(IconData, String, String, Color?, bool, VoidCallback)>[
-      (Icons.shield_rounded, '安全', '权限模式:${_modeLabel(_mode)}', _mode == 'default' ? null : ZT.lemon, false, _pickMode),
-      (Icons.query_stats_rounded, '思考', '用量统计', chat.usage == null ? null : ZT.aqua, false, _openUsageSheet),
-      (Icons.account_tree_rounded, '计划', '执行计划', planOn ? ZT.primary : null, false, _openPlanSheet),
-      // 任务中心:子代理/后台/定时 三 Tab;任一有活动点亮紫色
-      (
-        Icons.checklist_rounded,
-        '任务',
-        '子代理 · 后台任务 · 定时任务',
-        (taskOn || _cronsOn) ? ZT.grape : null,
-        false,
-        _openTasks,
-      ),
-      (Icons.refresh_rounded, '刷新', '全量重载:从 Codex 转录补回丢失消息', null, app.historyLoading, () async {
-        final merged = await app.fullReload(widget.sessionId);
-        if (mounted) {
-          showToast(context, switch (merged) {
-            > 0 => '完整重载:补回 $merged 条丢失消息',
-            == 0 => '已对齐 Codex 转录,没有缺失消息',
-            _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
-          });
-        }
-      }),
-    ];
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 7, 10, 2),
-      child: Row(
-        children: [
-          Expanded(
-            child: _QuickTile(
-              icon: Icons.bolt_rounded,
-              label: _modelLabel(),
-              tooltip: '模型:$_model',
-              accent: _model == 'default' ? null : ZT.aqua,
-              onTap: _pickModel,
-            ),
-          ),
-          for (final (icon, label, tooltip, accent, busy, onTap) in tiles) ...[
-            const SizedBox(width: 8),
-            Expanded(
-              child: _QuickTile(
-                icon: icon,
-                label: label,
-                tooltip: tooltip,
-                accent: accent,
-                busy: busy,
-                onTap: onTap,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
   }
 
   // ------------------------------------------------- 行级长按菜单 / 多选
@@ -1501,13 +1646,14 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (_) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          sheetHandle(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+            padding: const EdgeInsets.fromLTRB(18, 8, 10, 6),
             child: Row(children: [
               Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1517,7 +1663,7 @@ class _ChatPageState extends State<ChatPage> {
                   ),
                   child: Text(rowRoleLabel(data),
                       style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: ZT.inkSoft))),
               const SizedBox(width: 8),
@@ -1529,6 +1675,11 @@ class _ChatPageState extends State<ChatPage> {
                           fontSize: 12.5,
                           color: ZT.inkFaint,
                           fontFamily: ZT.mono))),
+              IconButton(
+                tooltip: '关闭',
+                icon: const Icon(Icons.close_rounded, size: 20),
+                onPressed: () => Navigator.pop(context),
+              ),
             ]),
           ),
           const Divider(height: 1),
@@ -1750,7 +1901,7 @@ class _ChatPageState extends State<ChatPage> {
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Center(
                         child: Text('滑到顶会自动加载更早的消息',
-                            style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+                            style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
                       ),
                     )
                   : const SizedBox.shrink();
@@ -1838,7 +1989,7 @@ class _ChatPageState extends State<ChatPage> {
                   shape: StadiumBorder(side: ZT.inkSide(w: 1)),
                 ),
                 child: Text(h.roleLabel,
-                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
               ),
               const Spacer(),
               InkWell(
@@ -1874,7 +2025,7 @@ class _ChatPageState extends State<ChatPage> {
                     shape: StadiumBorder(side: BorderSide(width: 1.2, color: ZT.primary)),
                   ),
                   child: Text('引用发送',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.primaryText)),
                 ),
               ),
             ),
@@ -1926,7 +2077,7 @@ class _ChatPageState extends State<ChatPage> {
           const SizedBox(width: 6),
           Text(busy ? '深度思考中……(回到底部看全文)' : '正在回复……(回到底部看全文)',
               style: TextStyle(
-                  fontSize: 11.5, fontWeight: FontWeight.w800,
+                  fontSize: 12, fontWeight: FontWeight.w800,
                   color: busy ? ZT.grapeText : ZT.primaryText)),
         ]),
       );
@@ -1943,7 +2094,7 @@ class _ChatPageState extends State<ChatPage> {
                 const SizedBox(width: 6),
                 Text('正在回复',
                     style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: ZT.primaryText,
                         letterSpacing: 0.5)),
@@ -1991,7 +2142,7 @@ class _ChatPageState extends State<ChatPage> {
                       const SizedBox(width: 6),
                       Text('深度思考中',
                           style: TextStyle(
-                              fontSize: 11, fontWeight: FontWeight.w800, color: ZT.grape)),
+                              fontSize: 12, fontWeight: FontWeight.w800, color: ZT.grape)),
                       const Spacer(),
                       if (!_thinkingExpanded)
                         Flexible(
@@ -1999,7 +2150,7 @@ class _ChatPageState extends State<ChatPage> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                  fontSize: 11, color: ZT.inkFaint, fontStyle: FontStyle.italic)),
+                                  fontSize: 12, color: ZT.inkFaint, fontStyle: FontStyle.italic)),
                         ),
                       const SizedBox(width: 4),
                       Icon(_thinkingExpanded ? Icons.expand_less : Icons.expand_more,
@@ -2015,7 +2166,7 @@ class _ChatPageState extends State<ChatPage> {
                             reverse: true, // 思考是持续追加的:锚定最新一行
                             child: SelectableText(thinking,
                                 style: TextStyle(
-                                    fontSize: 11.5, height: 1.45,
+                                    fontSize: 12, height: 1.45,
                                     color: ZT.inkSoft, fontStyle: FontStyle.italic)),
                           ),
                         ),
@@ -2030,7 +2181,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 发送排队面板:会话 running 时发的消息在这里排队,回复结束可自动消化(开关)。
-  /// 每条:📌置顶 / ✏️修改 / ⚡打断立即发送 / 🗑️删除;默认折叠只显示第一条。
+  /// 每条只留「修改」「删除」两个文字按钮;置顶/打断立即发送收进长按菜单。
+  /// 柠檬底配墨字(白字对比不够)。
   Widget _queueBar() {
     final sid = widget.sessionId;
     final q = app.queueOf(sid);
@@ -2065,7 +2217,7 @@ class _ChatPageState extends State<ChatPage> {
             ),
           ),
           const Spacer(),
-          Text('自动消化', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
+          Text('自动消化', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
           SizedBox(
             height: 30,
             child: Switch(
@@ -2076,21 +2228,43 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ]),
         for (var i = 0; i < shown.length; i++)
-          Row(children: [
-            Expanded(
-              child: Text(
-                shown[i].text,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, height: 1.35, color: ZT.ink),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onLongPress: () => _queueItemMenu(sid, i),
+            child: Row(children: [
+              Expanded(
+                child: Text(
+                  shown[i].text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, height: 1.35, color: ZT.ink),
+                ),
               ),
-            ),
-            if (i > 0)
-              _queueIcon(sid, i, Icons.push_pin_outlined, '置顶', ZT.inkSoft),
-            _queueIcon(sid, i, Icons.edit_outlined, '修改', ZT.inkSoft),
-            _queueIcon(sid, i, Icons.bolt_rounded, '打断并立即发送', ZT.primaryText),
-            _queueIcon(sid, i, Icons.delete_outline_rounded, '删除', ZT.rose),
-          ]),
+              TextButton(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _editQueuedDialog(sid, i, shown[i]),
+                child: Text('修改',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.ink)),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => app.removeQueued(sid, i),
+                child: Text('删除',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.rose)),
+              ),
+              IconButton(
+                tooltip: '更多操作(置顶/打断发送)',
+                icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => _queueItemMenu(sid, i),
+              ),
+            ]),
+          ),
         if (!_queueExpanded && q.length > 1)
           InkWell(
             borderRadius: BorderRadius.circular(8),
@@ -2098,36 +2272,63 @@ class _ChatPageState extends State<ChatPage> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
               child: Text('… 还有 ${q.length - 1} 条,点开展开',
-                  style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
             ),
           ),
       ]),
     );
   }
 
-  Widget _queueIcon(String sid, int index, IconData icon, String tip, Color color) {
-    return IconButton(
-      tooltip: tip,
-      icon: Icon(icon, size: 17, color: color),
-      onPressed: () => _onQueueAction(sid, index, tip),
+  /// 排队条长按菜单:置顶 / 打断并立即发送(不常用,不占常驻按钮位)。
+  Future<void> _queueItemMenu(String sid, int index) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: ZT.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          sheetHandle(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 10, 6),
+            child: Row(children: [
+              Icon(Icons.low_priority_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              const Text('排队消息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Spacer(),
+              IconButton(
+                tooltip: '关闭',
+                icon: const Icon(Icons.close_rounded, size: 20),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ]),
+          ),
+          ListTile(
+            leading: Icon(Icons.push_pin_outlined, size: 20, color: ZT.inkSoft),
+            title: Text('置顶',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.ink)),
+            onTap: () => Navigator.pop(ctx, 'pin'),
+          ),
+          ListTile(
+            leading: Icon(Icons.bolt_rounded, size: 20, color: ZT.primary),
+            title: Text('打断并立即发送',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.ink)),
+            onTap: () => Navigator.pop(ctx, 'now'),
+          ),
+        ]),
+      ),
     );
-  }
-
-  Future<void> _onQueueAction(String sid, int index, String tip) async {
+    if (action == null || !mounted) return;
     final q = app.queueOf(sid);
     if (index >= q.length) return;
-    final m = q[index];
-    switch (tip) {
-      case '置顶':
-        app.promoteQueued(sid, index);
-      case '修改':
-        await _editQueuedDialog(sid, index, m);
-      case '打断并立即发送':
-        unawaited(app.sendQueuedNow(sid, index,
-            model: _model, permissionMode: _mode, thinking: _thinking));
-        showToast(context, '正在打断当前回复…');
-      case '删除':
-        app.removeQueued(sid, index);
+    if (action == 'pin') {
+      app.promoteQueued(sid, index);
+    } else if (action == 'now') {
+      unawaited(app.sendQueuedNow(sid, index,
+          model: _model, permissionMode: _mode, thinking: _thinking));
+      showToast(context, '正在打断当前回复…');
     }
   }
 
@@ -2136,13 +2337,9 @@ class _ChatPageState extends State<ChatPage> {
     final ctrl = TextEditingController(text: m.text);
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: ZT.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ZT.radius),
-          side: BorderSide(color: ZT.edge, width: 1.4),
-        ),
-        title: Text('修改排队消息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ZT.ink)),
+      builder: (dialogContext) => zDialog(
+        title: '修改排队消息',
+        icon: Icons.edit_outlined,
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -2156,14 +2353,8 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text('取消', style: TextStyle(fontWeight: FontWeight.w700, color: ZT.inkSoft)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text('保存', style: TextStyle(fontWeight: FontWeight.w800, color: ZT.primaryText)),
-          ),
+          dialogAction('取消', onPressed: () => Navigator.pop(dialogContext, false)),
+          dialogAction('保存', primary: true, onPressed: () => Navigator.pop(dialogContext, true)),
         ],
       ),
     );
@@ -2191,7 +2382,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Text(
             '${_modelLabel()} · ${_modeLabel(_mode)}',
             style: TextStyle(
-                fontSize: 10.5, fontWeight: FontWeight.w700, color: ZT.inkFaint),
+                fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkFaint),
           ),
         ),
       ]),
@@ -2289,7 +2480,7 @@ class _ChatPageState extends State<ChatPage> {
                             color: ZT.ink.withValues(alpha: 0.6),
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(Icons.close_rounded, size: 13, color: Colors.white),
+                          child: Icon(Icons.close_rounded, size: 13, color: ZT.onInk),
                         ),
                       ),
                     ),
@@ -2300,11 +2491,11 @@ class _ChatPageState extends State<ChatPage> {
           },
         ),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          // 添加图片按钮
+          // + 附件按钮(图片/拍照/文件)
           IconButton(
             tooltip: '添加附件(图片/拍照/文件)',
             onPressed: _showAttachSheet,
-            icon: Icon(Icons.add_circle_outline_rounded, size: 24, color: ZT.inkSoft),
+            icon: Icon(Icons.add_rounded, size: 24, color: ZT.inkSoft),
           ),
           Expanded(
             child: TextField(
@@ -2312,7 +2503,7 @@ class _ChatPageState extends State<ChatPage> {
               minLines: 1,
               maxLines: 5,
               textInputAction: TextInputAction.newline,
-              style: TextStyle(fontSize: 14, fontFamily: ZT.mono, color: ZT.ink),
+              style: TextStyle(fontSize: 16, fontFamily: ZT.sans, color: ZT.ink),
               decoration: const InputDecoration(
                 hintText: '让它干活…',
                 contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -2409,7 +2600,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
           const Text('思考等级', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
           const SizedBox(width: 6),
           Text(selected == null ? '· 默认' : '',
-              style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
+              style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
         const SizedBox(height: 6),
         Wrap(
@@ -2491,6 +2682,13 @@ class _ModelGroupPickerState extends State<_ModelGroupPicker> {
         Icon(Icons.dns_rounded, size: 18, color: ZT.primary),
         const SizedBox(width: 8),
         Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+        const Spacer(),
+        // 关闭 X:取消选择(只靠滑动关闭/点「完成」不够直观)。
+        IconButton(
+          tooltip: '关闭',
+          icon: const Icon(Icons.close_rounded, size: 20),
+          onPressed: () => Navigator.pop(context),
+        ),
       ]),
     );
   }
@@ -2585,82 +2783,10 @@ class _GroupRow extends StatelessWidget {
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: accent)),
               ),
               Text('$count 个模型',
-                  style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               const SizedBox(width: 6),
               Icon(Icons.chevron_right_rounded, size: 18, color: ZT.inkFaint),
             ]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String tooltip;
-  final Color? accent;
-
-  /// true = 用小转圈代替图标(如刷新历史拉取中)。
-  final bool busy;
-  final VoidCallback onTap;
-
-  const _QuickTile({
-    required this.icon,
-    required this.label,
-    required this.tooltip,
-    required this.onTap,
-    this.accent,
-    this.busy = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = accent ?? ZT.inkSoft;
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        child: Ink(
-          height: 54,
-          decoration: ShapeDecoration(
-            color: ZT.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ZT.radius),
-              side: ZT.inkSide(w: 1.2),
-            ),
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(ZT.radius),
-            onTap: onTap,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                busy
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: c),
-                      )
-                    : Icon(icon, size: 20, color: c),
-                const SizedBox(height: 3),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: ZT.inkSoft,
-                        fontFamily: ZT.mono),
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ),
@@ -2715,7 +2841,7 @@ class _OptionRow extends StatelessWidget {
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(desc!,
                           style: TextStyle(
-                              fontSize: 11, color: ZT.inkFaint)),
+                              fontSize: 12, color: ZT.inkFaint)),
                     ),
                 ]),
               ),
@@ -2747,6 +2873,7 @@ class PermissionCard extends StatefulWidget {
 class _PermissionCardState extends State<PermissionCard> {
   final _message = TextEditingController();
   String? _pretty;
+  bool _remember = false; // 本会话总是允许:勾上后点「允许」即记名,同工具后续免弹。
   // AskUserQuestion 的选择:问题文本 → 已选 option label 集合
   final _picked = <String, Set<String>>{};
 
@@ -2817,7 +2944,7 @@ class _PermissionCardState extends State<PermissionCard> {
                 borderRadius: BorderRadius.circular(5),
               ),
               child: Text(header,
-                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.primaryText)),
             ),
           Expanded(
             child: Text(question,
@@ -2827,7 +2954,7 @@ class _PermissionCardState extends State<PermissionCard> {
           Padding(
             padding: const EdgeInsets.only(left: 6, top: 1),
             child: Text(multi ? '可多选' : '单选',
-                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
           ),
         ]),
       ),
@@ -2905,7 +3032,7 @@ class _PermissionCardState extends State<PermissionCard> {
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(description,
-                          style: TextStyle(fontSize: 11.5, height: 1.35, color: ZT.inkSoft)),
+                          style: TextStyle(fontSize: 12, height: 1.35, color: ZT.inkSoft)),
                     ),
                 ]),
               ),
@@ -2962,7 +3089,7 @@ class _PermissionCardState extends State<PermissionCard> {
               child: SingleChildScrollView(
                 child: SelectableText(_prettyInput,
                     style: TextStyle(
-                        fontSize: 11.5, height: 1.45, fontFamily: ZT.mono, color: ZT.inkSoft)),
+                        fontSize: 12, height: 1.45, fontFamily: ZT.mono, color: ZT.inkSoft)),
               ),
             ),
           ),
@@ -2981,7 +3108,8 @@ class _PermissionCardState extends State<PermissionCard> {
       decoration: BoxDecoration(
         color: ZT.surface,
         // 问询卡用主色(是"问你话"),审批卡用琥珀(是"要你授权") —— 颜色分流语义。
-        border: Border(top: BorderSide(width: 1.4, color: isAsk ? ZT.primary : ZT.lemon)),
+        // 独立条:整圈描边,固定在输入框上方,不随消息流滚动。
+        border: Border.all(width: 1.2, color: isAsk ? ZT.primary : ZT.lemon),
       ),
       padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
       // 高度封顶 + 正文滚动:本卡挂在聊天页 Column 里不可滚,3 问 × 4 选项曾把
@@ -3005,6 +3133,16 @@ class _PermissionCardState extends State<PermissionCard> {
                     : Text('权限请求 · ${widget.req.toolName}',
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
               ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: ShapeDecoration(
+                  color: ZT.lemon,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                child: Text('待确认',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.ink)),
+              ),
             ]),
             Flexible(
               child: SingleChildScrollView(
@@ -3027,7 +3165,7 @@ class _PermissionCardState extends State<PermissionCard> {
                       : BigButton(
                           label: '拒绝',
                           color: ZT.rose,
-                          textColor: Colors.white,
+                          textColor: ZT.onInk,
                           onPressed: () => widget.onAnswer(false, _message.text.trim(), null),
                         ),
                 ),
@@ -3040,27 +3178,39 @@ class _PermissionCardState extends State<PermissionCard> {
                         )
                       : BigButton(
                           label: '允许',
-                          onPressed: () => widget.onAnswer(true, _message.text.trim(), null),
+                          onPressed: () => widget.onAnswer(
+                              true, _message.text.trim(), null, _remember),
                         ),
                 ),
               ]),
             ),
             // 审批疲劳的解法:连续干活时同一工具不用一遍遍点。Ask 卡不适用(每次问题不同)。
+            // 勾选框只记意向,真正生效在点「允许」时随 rememberTool 一起回传。
             if (!isAsk)
               Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: ZT.lemon,
-                      padding: const EdgeInsets.symmetric(vertical: 2),
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(children: [
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Checkbox(
+                      value: _remember,
+                      activeColor: ZT.lemon,
+                      checkColor: ZT.ink,
+                      side: BorderSide(color: ZT.inkFaint, width: 1.2),
+                      onChanged: (v) => setState(() => _remember = v ?? false),
                     ),
-                    onPressed: () => widget.onAnswer(true, _message.text.trim(), null, true),
-                    child: Text('本会话总是允许 ${widget.req.toolName}',
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
                   ),
-                ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _remember = !_remember),
+                      child: Text('本会话总是允许 ${widget.req.toolName}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ]),
               ),
           ],
         ),
@@ -3129,7 +3279,7 @@ class _SilenceHintState extends State<_SilenceHint> {
       const SizedBox(width: 6),
       Expanded(
         child: Text('$label $hint',
-            style: TextStyle(fontSize: 11, color: ZT.inkSoft, fontFamily: ZT.sans)),
+            style: TextStyle(fontSize: 12, color: ZT.inkSoft, fontFamily: ZT.sans)),
       ),
     ]);
   }
@@ -3220,12 +3370,12 @@ class _SendOrStopState extends State<_SendOrStop> {
           shadows: _pressed ? const [] : ZT.hard(dx: 2.5, dy: 2.5, color: ZT.rose),
         ),
         child: stopping
-            ? const SizedBox(
+            ? SizedBox(
                 width: 18,
                 height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                child: CircularProgressIndicator(strokeWidth: 2.2, color: ZT.onInk),
               )
-            : const Icon(Icons.stop_rounded, color: Colors.white, size: 26),
+            : Icon(Icons.stop_rounded, color: ZT.onInk, size: 26),
       ),
     );
   }
@@ -3251,8 +3401,13 @@ class _SendOrStopState extends State<_SendOrStop> {
           ),
           shadows: enabled && !_pressed ? ZT.hard(dx: 2.5, dy: 2.5) : null,
         ),
+        // 发送键:品牌底 + 对比安全的图标色(与 BigButton 同规则:鲜橘底配墨字,
+        // 深底配白字,白字对鲜橘只有 2.66:1 不可用)。
         child: Icon(Icons.arrow_upward_rounded,
-            color: enabled ? ZT.onInk : ZT.inkFaint, size: 24),
+            color: enabled
+                ? (ZT.palette.neoShadow ? ZT.ink : ZT.onInk)
+                : ZT.inkFaint,
+            size: 24),
       ),
     );
   }

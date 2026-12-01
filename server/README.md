@@ -77,7 +77,7 @@ npm run dev        # tsx watch
 | GET | /api/sessions/:id/messages | 分页历史 |
 | POST | /api/sessions/:id/reload · /fork · /ask | 从 rollout 重载 / 复制会话 / 问询应答 |
 | GET | /api/sessions/:id/export · /usage · /subagents · /backgrounds | 导出 Markdown / 会话用量 / 子代理 / 后台任务 |
-| POST | /api/sessions/:id/files · /upload/* | 文件上传（整包 / 分块续传） |
+| POST | /api/sessions/:id/files | 文件上传（整包 base64 单次上传，≤50MB；无分块续传接口） |
 | POST | /api/sessions/import-local · /api/sessions/batch-delete | 导入本机会话 / 批量删除 |
 | GET/POST | /api/projects · PATCH/DELETE /api/projects/:name | 项目目录 |
 | GET/POST/PATCH/DELETE | /api/crons… | 定时任务（含立即运行、运行记录） |

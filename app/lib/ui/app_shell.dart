@@ -1,11 +1,15 @@
 // 底部导航壳:会话 / 项目 / 我的(参考稿三 tab)。
 // 项目 tab 点某个项目 → 切到会话 tab 并按该项目过滤(SessionsPage 以 Key 重挂载带初始过滤)。
+// 「我的」Tab 即设置页:连接卡片 + 设置分组(深色模式/通知/诊断日志) + 底部登出。
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
+import '../notify.dart';
 import '../session_utils.dart';
 import '../state/zapp.dart';
 import '../theme.dart';
 import 'sessions_page.dart';
+import 'toast.dart';
 
 class AppShell extends StatefulWidget {
   final ZApp app;
@@ -43,6 +47,7 @@ class _AppShellState extends State<AppShell> {
             app: app,
             onLogout: widget.onLogout,
             initialProject: _projectFilter,
+            onOpenMine: () => setState(() => _tab = 2),
           ),
           _projectsTab(projectNames, projects),
           _mineTab(),
@@ -87,6 +92,14 @@ class _AppShellState extends State<AppShell> {
       backgroundColor: ZT.bg,
       appBar: AppBar(
         title: const Text('项目', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+        actions: [
+          TextButton(
+            onPressed: _newProjectFromTab,
+            child: Text('+ 新建项目',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+          ),
+          const SizedBox(width: 4),
+        ],
       ),
       body: ListView(padding: const EdgeInsets.all(14), children: [
         for (final p in projectNames)
@@ -102,8 +115,13 @@ class _AppShellState extends State<AppShell> {
                 const SizedBox(width: 10),
                 Expanded(child: Text(p, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700))),
                 Text('${counts[p]} 个会话', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-                const SizedBox(width: 6),
-                Icon(Icons.chevron_right_rounded, size: 18, color: ZT.inkFaint),
+                const SizedBox(width: 2),
+                IconButton(
+                  tooltip: '项目菜单',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
+                  onPressed: () => _projectMenuSheet(p),
+                ),
               ]),
             ),
           ),
@@ -134,8 +152,162 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  /// 项目 tab 顶部「+ 新建项目」:现场输名创建,成功后留在本页(列表即刷新)。
+  Future<void> _newProjectFromTab() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => zDialog(
+        title: '新建项目',
+        icon: Icons.create_new_folder_outlined,
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '项目名,如 商城后端'),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx)),
+          dialogAction('创建', primary: true, onPressed: () => Navigator.pop(ctx, ctrl.text.trim())),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    try {
+      await app.createProject(name);
+    } on Object catch (e) {
+      if (!mounted) return;
+      showToast(context, '新建失败: $e');
+      return;
+    }
+    if (!mounted) return;
+    showToast(context, '已新建项目「$name」');
+    setState(() {});
+  }
+
+  /// 项目卡片 ⋮ 菜单:重命名 / 删除(与会话卡片菜单同款底部弹层)。
+  Future<void> _projectMenuSheet(String name) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: ZT.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          sheetHandle(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 2),
+            child: Row(children: [
+              Icon(Icons.folder_open_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              ),
+              IconButton(
+                tooltip: '关闭',
+                icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ]),
+          ),
+          ListTile(
+            leading: Icon(Icons.edit_outlined, size: 19, color: ZT.inkSoft),
+            title: const Text('重命名', style: TextStyle(fontSize: 14)),
+            onTap: () => Navigator.pop(ctx, 'rename'),
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, size: 19, color: ZT.rose),
+            title: Text('删除项目(连同其下会话)', style: TextStyle(fontSize: 14, color: ZT.rose)),
+            onTap: () => Navigator.pop(ctx, 'delete'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'rename') await _renameProjectFlow(name);
+    if (action == 'delete') await _deleteProjectFlow(name);
+  }
+
+  /// 重命名项目:文件夹改名 + 其下会话 cwd 迁移(server 完成);当前筛选跟随新名。
+  Future<void> _renameProjectFlow(String oldName) async {
+    final ctrl = TextEditingController(text: oldName);
+    ctrl.selection = TextSelection.fromPosition(TextPosition(offset: oldName.length));
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => zDialog(
+        title: '重命名项目',
+        icon: Icons.edit_outlined,
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '新的项目名'),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx)),
+          dialogAction('重命名', primary: true, onPressed: () => Navigator.pop(ctx, ctrl.text.trim())),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (newName == null || newName.isEmpty || newName == oldName || !mounted) return;
+    try {
+      await app.renameProject(oldName, newName);
+    } on Object catch (e) {
+      if (!mounted) return;
+      showToast(context, '重命名失败: $e');
+      return;
+    }
+    await app.refreshSessions();
+    if (!mounted) return;
+    showToast(context, '已重命名为「$newName」');
+    setState(() {
+      if (_projectFilter == oldName) _projectFilter = newName;
+    });
+  }
+
+  /// 删除项目:递归删文件夹(含文件)+ 级联删其下会话;当前筛选若是它则回「全部」。
+  Future<void> _deleteProjectFlow(String name) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => zDialog(
+        title: '删除项目',
+        icon: Icons.delete_forever_outlined,
+        accent: ZT.rose,
+        content: Text('将删除项目「$name」的文件夹(含其中文件)及其下全部会话,不可恢复!',
+            style: TextStyle(fontSize: 13, height: 1.5, color: ZT.ink)),
+        actions: [
+          dialogAction('取消', onPressed: () => Navigator.pop(ctx, false)),
+          dialogAction('删除', color: ZT.rose, primary: true, onPressed: () => Navigator.pop(ctx, true)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await app.deleteProject(name);
+    } on Object catch (e) {
+      if (!mounted) return;
+      showToast(context, '删除失败: $e');
+      return;
+    }
+    await app.refreshSessions();
+    if (!mounted) return;
+    showToast(context, '项目已删除');
+    setState(() {
+      if (_projectFilter == name) _projectFilter = null;
+    });
+  }
+
   // ---------------------------------------------------------------- 我的 tab
 
+  /// 「我的」Tab = 设置页:连接卡片 + 设置分组(深色模式/通知/诊断日志) + 底部登出。
+  /// 登出按钮与连接信息只在这里出现(会话页独立设置弹层已删除)。
   Widget _mineTab() {
     final link = app.linked ? '已连接' : (app.linkFailure ?? '连接中…');
     return Scaffold(
@@ -143,32 +315,186 @@ class _AppShellState extends State<AppShell> {
       appBar: AppBar(
         title: const Text('我的', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
       ),
-      body: ListView(padding: const EdgeInsets.all(14), children: [
+      body: ListView(padding: const EdgeInsets.fromLTRB(20, 12, 20, 24), children: [
         HardCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Icon(Icons.terminal_rounded, size: 18, color: ZT.primary),
-              SizedBox(width: 8),
-              Text('连接', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+              const SizedBox(width: 8),
+              const Text('连接', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
             ]),
             const SizedBox(height: 10),
             _row('状态', link),
             _row('会话数', '${app.sessions.length}'),
             _row('模型数', '${app.models.length}'),
+            FutureBuilder<PackageInfo>(
+              future: PackageInfo.fromPlatform(),
+              builder: (context, snap) => _row(
+                  '版本', 'v${snap.data?.version ?? '…'} (build ${snap.data?.buildNumber ?? '…'})'),
+            ),
           ]),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 24),
+        _sectionHeader('外观', Icons.palette_outlined),
+        const SizedBox(height: 8),
+        HardCard(
+          child: ValueListenableBuilder<ZDarkMode>(
+            valueListenable: ZThemeController.darkModeNotifier,
+            builder: (context, mode, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('深色模式', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                Text('跟随系统设置,或手动指定浅色/深色',
+                    style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(child: _modeChip('系统', ZDarkMode.system, mode)),
+                  const SizedBox(width: 6),
+                  Expanded(child: _modeChip('浅色', ZDarkMode.light, mode)),
+                  const SizedBox(width: 6),
+                  Expanded(child: _modeChip('深色', ZDarkMode.dark, mode)),
+                ]),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader('通知', Icons.notifications_outlined),
+        const SizedBox(height: 8),
+        HardCard(
+          child: Column(children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('状态变化通知', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+              subtitle: Text('完成/出错/等审批 时弹系统通知',
+                  style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
+              value: NotifyPrefs.enabled,
+              activeThumbColor: ZT.primary,
+              onChanged: (v) async {
+                await NotifyPrefs.setEnabled(v);
+                if (mounted) setState(() {});
+              },
+            ),
+            if (NotifyPrefs.enabled) ...[
+              Row(children: [
+                Expanded(child: _notifyModeChip('铃声+震动', 'sound')),
+                const SizedBox(width: 6),
+                Expanded(child: _notifyModeChip('仅震动', 'vibrate')),
+                const SizedBox(width: 6),
+                Expanded(child: _notifyModeChip('静音', 'silent')),
+              ]),
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: () {
+                  final ok = Notify.test();
+                  showToast(context, ok
+                      ? '已发测试通知——听到/感到震动了吗?没反应请看系统通知设置'
+                      : '发不出去:通知未初始化或被总开关关掉');
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
+                    Icon(Icons.notifications_active_outlined, size: 16, color: ZT.primary),
+                    const SizedBox(width: 8),
+                    Text('发一条测试通知',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.primaryText)),
+                    const Spacer(),
+                    Text('验证铃声/震动', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                  ]),
+                ),
+              ),
+            ],
+          ]),
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader('诊断', Icons.bug_report_outlined),
+        const SizedBox(height: 8),
+        HardCard(
+          child: InkWell(
+            onTap: () => showDiagnosticLogDialog(context),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(children: [
+                Icon(Icons.bug_report_outlined, size: 16, color: ZT.aqua),
+                const SizedBox(width: 8),
+                const Text('诊断日志', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                const Spacer(),
+                Text('卡死/白屏时点这里复制',
+                    style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+              ]),
+            ),
+          ),
+        ),
+        const SizedBox(height: 32),
         SizedBox(
           width: double.infinity,
           child: BigButton(
             label: '切换服务器(登出)',
             icon: Icons.swap_horiz_rounded,
             color: ZT.rose,
-            textColor: Colors.white,
+            textColor: ZT.onInk,
             onPressed: widget.onLogout,
           ),
         ),
       ]),
+    );
+  }
+
+  Widget _sectionHeader(String label, IconData icon) {
+    return Row(children: [
+      Icon(icon, size: 16, color: ZT.primary),
+      const SizedBox(width: 6),
+      Text(label,
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+    ]);
+  }
+
+  /// 深色模式三档:系统/浅色/深色(走 ZThemeController.darkModeNotifier)。
+  Widget _modeChip(String label, ZDarkMode value, ZDarkMode current) {
+    final selected = value == current;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: () => ZThemeController.setDarkMode(value),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        alignment: Alignment.center,
+        decoration: ShapeDecoration(
+          color: selected ? ZT.primary.withValues(alpha: 0.12) : ZT.surface,
+          shape: StadiumBorder(
+              side: BorderSide(width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge)),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected ? ZT.primaryText : ZT.inkSoft)),
+      ),
+    );
+  }
+
+  Widget _notifyModeChip(String label, String mode) {
+    final selected = NotifyPrefs.mode == mode;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: () async {
+        await NotifyPrefs.setMode(mode);
+        if (mounted) setState(() {});
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        alignment: Alignment.center,
+        decoration: ShapeDecoration(
+          color: selected ? ZT.primary.withValues(alpha: 0.12) : ZT.surface,
+          shape: StadiumBorder(
+              side: BorderSide(width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge)),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected ? ZT.primaryText : ZT.inkSoft)),
+      ),
     );
   }
 

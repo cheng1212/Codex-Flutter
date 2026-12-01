@@ -24,8 +24,8 @@ Future<void> showTextSelectSheet(
     backgroundColor: ZT.bg,
     isScrollControlled: true,
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-      side: BorderSide(color: ZT.edge),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+      side: BorderSide(color: ZT.edge, width: 1.2),
     ),
     builder: (_) => _TextSelectSheet(title: title, text: text),
   );
@@ -39,26 +39,25 @@ class _TextSelectSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maxH = MediaQuery.of(context).size.height * 0.66;
+    final maxH = MediaQuery.of(context).size.height * 0.65;
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            sheetHandle(),
+            const SizedBox(height: 10),
             Row(children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: ShapeDecoration(
-                  color: ZT.surfaceHi,
-                  shape: StadiumBorder(side: ZT.inkSide(w: 1)),
-                ),
+              Icon(Icons.text_fields_rounded, size: 18, color: ZT.primary),
+              const SizedBox(width: 8),
+              Expanded(
                 child: Text(title,
-                    style: TextStyle(
-                        fontSize: 10.5, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
               ),
-              const Spacer(),
               _CopyAllButton(text: text),
               const SizedBox(width: 4),
               IconButton(
@@ -69,7 +68,7 @@ class _TextSelectSheet extends StatelessWidget {
             ]),
             const SizedBox(height: 2),
             Text('长按文字拖选,或点右上角复制全部',
-                style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
+                style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
             const SizedBox(height: 8),
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: maxH),

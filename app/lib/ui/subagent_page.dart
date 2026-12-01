@@ -49,36 +49,54 @@ class _SubagentTranscriptPageState extends State<SubagentTranscriptPage> {
         ]),
       ),
       body: SafeArea(
-        child: FutureBuilder<List<Map<String, dynamic>>>(
-          future: _future,
-          builder: (ctx, snap) {
-            if (snap.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-            }
-            if (snap.hasError) {
-              // 拉取失败不能和"转录为空"混同:一个是没数据,一个是网络/服务出错
-              return Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('转录拉取失败: ${snap.error}',
-                    style: TextStyle(fontSize: 12.5, color: ZT.rose, height: 1.6)),
-              );
-            }
-            final events = snap.data ?? const <Map<String, dynamic>>[];
-            if (events.isEmpty) {
-              return Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('转录为空(子代理尚未产出内容,或转录已被清理)。',
-                    style: TextStyle(fontSize: 12.5, color: ZT.inkFaint, height: 1.6)),
-              );
-            }
-            return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(14, 14, 14, 20),
-              itemCount: events.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, i) => _bubble(events[i]),
-            );
-          },
-        ),
+        child: Column(children: [
+          // 常驻只读提示条:消息由父会话派发,不能在这里输入。
+          Container(
+            width: double.infinity,
+            color: ZT.grape.withValues(alpha: 0.12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(children: [
+              Icon(Icons.visibility_outlined, size: 16, color: ZT.grapeText),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('只读视图:消息由父会话派发,不能在这里输入',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.grapeText)),
+              ),
+            ]),
+          ),
+          Expanded(
+            child: FutureBuilder<List<Map<String, dynamic>>>(
+              future: _future,
+              builder: (ctx, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+                }
+                if (snap.hasError) {
+                  // 拉取失败不能和"转录为空"混同:一个是没数据,一个是网络/服务出错
+                  return Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('转录拉取失败: ${snap.error}',
+                        style: TextStyle(fontSize: 12.5, color: ZT.rose, height: 1.6)),
+                  );
+                }
+                final events = snap.data ?? const <Map<String, dynamic>>[];
+                if (events.isEmpty) {
+                  return Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('转录为空(子代理尚未产出内容,或转录已被清理)。',
+                        style: TextStyle(fontSize: 12.5, color: ZT.inkFaint, height: 1.6)),
+                  );
+                }
+                return ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 20),
+                  itemCount: events.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, i) => _bubble(events[i]),
+                );
+              },
+            ),
+          ),
+        ]),
       ),
     );
   }
@@ -96,7 +114,7 @@ class _SubagentTranscriptPageState extends State<SubagentTranscriptPage> {
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
           child: Text('${ev['content'] ?? ''}',
-              style: TextStyle(fontSize: 11.5, fontStyle: FontStyle.italic, color: ZT.grape, height: 1.5)),
+              style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: ZT.grape, height: 1.5)),
         ),
       );
     }
@@ -112,7 +130,7 @@ class _SubagentTranscriptPageState extends State<SubagentTranscriptPage> {
                 borderRadius: BorderRadius.circular(8), side: ZT.inkSide(w: 1, color: ZT.edge)),
           ),
           child: Text('⚙ ${ev['toolName'] ?? ''}',
-              style: TextStyle(fontSize: 11, fontFamily: ZT.mono, color: ZT.inkSoft)),
+              style: TextStyle(fontSize: 12, fontFamily: ZT.mono, color: ZT.inkSoft)),
         ),
       );
     }

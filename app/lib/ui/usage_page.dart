@@ -105,6 +105,8 @@ class _UsagePageState extends State<UsagePage> {
               child: ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
                 _rangeCard(),
                 const SizedBox(height: 12),
+                _modelFilterCard(),
+                const SizedBox(height: 12),
                 _overviewCard(view),
                 const SizedBox(height: 12),
                 _dailyCard(view),
@@ -146,7 +148,7 @@ class _UsagePageState extends State<UsagePage> {
               const SizedBox(width: 7),
               const Text('时间范围', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
               const Spacer(),
-              Text(_rangeTitle, style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+              Text(_rangeTitle, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               AnimatedRotation(
                 turns: _rangeExpanded ? 0 : -0.25,
                 duration: const Duration(milliseconds: 150),
@@ -171,9 +173,14 @@ class _UsagePageState extends State<UsagePage> {
             ]),
           ),
         ),
-        Divider(height: 18, thickness: 1, color: ZT.line),
-        _modelFilterRow(),
       ]),
+    );
+  }
+
+  /// 模型筛选独立成卡:与时间范围卡拆开,标题行即「模型」。
+  Widget _modelFilterCard() {
+    return HardCard(
+      child: _modelFilterRow(),
     );
   }
 
@@ -254,7 +261,7 @@ class _UsagePageState extends State<UsagePage> {
         child: Row(children: [
           Icon(Icons.category_rounded, size: 15, color: ZT.aqua),
           const SizedBox(width: 7),
-          const Text('模型类型', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+          const Text('模型', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
           const Spacer(),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -278,31 +285,49 @@ class _UsagePageState extends State<UsagePage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
-        side: BorderSide(color: ZT.edge),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
       ),
       builder: (ctx) => SafeArea(
-        child: ListView(shrinkWrap: true, children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(18, 12, 18, 4),
-            child: Text('模型类型', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
-          ),
-          ListTile(
-            dense: true,
-            title: const Text('全部模型', style: TextStyle(fontSize: 13.5)),
-            trailing: _modelFilter == null ? Icon(Icons.check_rounded, size: 18, color: ZT.primary) : null,
-            onTap: () => Navigator.pop(ctx, '__all__'),
-          ),
-          if (view != null)
-            for (final m in view.models)
-              ListTile(
-                dense: true,
-                title: Text(m.modelId, style: const TextStyle(fontSize: 13, fontFamily: ZT.mono)),
-                trailing: _modelFilter == m.modelId ? Icon(Icons.check_rounded, size: 18, color: ZT.primary) : null,
-                onTap: () => Navigator.pop(ctx, m.modelId),
+        child: Container(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            sheetHandle(),
+            const SizedBox(height: 10),
+            Row(children: [
+              Icon(Icons.category_rounded, size: 18, color: ZT.aqua),
+              const SizedBox(width: 8),
+              const Expanded(
+                  child: Text('模型类型', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+              IconButton(
+                tooltip: '关闭',
+                icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
+                onPressed: () => Navigator.pop(ctx),
               ),
-          const SizedBox(height: 6),
-        ]),
+            ]),
+            const SizedBox(height: 6),
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                ListTile(
+                  dense: true,
+                  title: const Text('全部模型', style: TextStyle(fontSize: 13.5)),
+                  trailing: _modelFilter == null ? Icon(Icons.check_rounded, size: 18, color: ZT.primary) : null,
+                  onTap: () => Navigator.pop(ctx, '__all__'),
+                ),
+                if (view != null)
+                  for (final m in view.models)
+                    ListTile(
+                      dense: true,
+                      title: Text(m.modelId, style: const TextStyle(fontSize: 13, fontFamily: ZT.mono)),
+                      trailing: _modelFilter == m.modelId ? Icon(Icons.check_rounded, size: 18, color: ZT.primary) : null,
+                      onTap: () => Navigator.pop(ctx, m.modelId),
+                    ),
+              ]),
+            ),
+            const SizedBox(height: 6),
+          ]),
+        ),
       ),
     );
     if (picked == null || !mounted) return; // 点外部关闭 = 维持
@@ -335,26 +360,26 @@ class _UsagePageState extends State<UsagePage> {
           const SizedBox(width: 7),
           const Text('总览', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
           const Spacer(),
-          Text('$_rangeTitle · 更新于 $updated', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          Text('$_rangeTitle · 更新于 $updated', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
         const SizedBox(height: 10),
         Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
-          Text(formatTokens(total), style: TextStyle(fontSize: 34, fontWeight: FontWeight.w900, color: ZT.primary)),
+          Text(formatTokens(total), style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: ZT.ink)),
           const SizedBox(width: 8),
           Text('tokens', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
         ]),
         const SizedBox(height: 10),
         Row(children: [
-          Expanded(child: _statBox('输入', formatTokens(input), ZT.primary)),
+          Expanded(child: _statBox('输入', formatTokens(input), ZT.primaryText)),
           const SizedBox(width: 8),
-          Expanded(child: _statBox('输出', formatTokens(output), ZT.primary)),
+          Expanded(child: _statBox('输出', formatTokens(output), ZT.primaryText)),
           const SizedBox(width: 8),
-          Expanded(child: _statBox('缓存命中率', '${(s.cacheHitRate * 100).toStringAsFixed(1)}%', ZT.aqua)),
+          Expanded(child: _statBox('缓存命中率', '${(s.cacheHitRate * 100).toStringAsFixed(1)}%', ZT.inkFaint)),
         ]),
         const SizedBox(height: 9),
         // Codex 只回报缓存命中(cached_input_tokens),没有缓存写入
         Text('缓存读取 ${formatTokens(s.cacheReadTokens)}(命中越高越省)',
-            style: TextStyle(fontSize: 11, color: ZT.inkSoft)),
+            style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
         const SizedBox(height: 9),
         Wrap(spacing: 6, runSpacing: 4, children: [
           if (unfiltered) ...[
@@ -369,19 +394,20 @@ class _UsagePageState extends State<UsagePage> {
         const SizedBox(height: 8),
         if (s.favoriteModel.isNotEmpty && unfiltered)
           Row(children: [
-            Text('常用模型 ', style: TextStyle(fontSize: 11, color: ZT.inkFaint)),
+            Text('常用模型 ', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
             Expanded(
               child: Text(s.favoriteModel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ZT.ink, fontFamily: ZT.mono)),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.ink, fontFamily: ZT.mono)),
             ),
           ]),
       ]),
     );
   }
 
-  Widget _statBox(String label, String value, Color color) {
+  /// 小统计格:品牌色只用在「输入/输出」小标签上,数值一律墨色。
+  Widget _statBox(String label, String value, Color labelColor) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: ShapeDecoration(
@@ -389,12 +415,12 @@ class _UsagePageState extends State<UsagePage> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: ZT.inkSide()),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label, style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+        Text(label, style: TextStyle(fontSize: 12, color: labelColor)),
         const SizedBox(height: 3),
         Text(value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: color)),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink)),
       ]),
     );
   }
@@ -406,7 +432,7 @@ class _UsagePageState extends State<UsagePage> {
         color: ZT.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999), side: ZT.inkSide(w: 1.1)),
       ),
-      child: Text(label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
+      child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
     );
   }
 
@@ -427,22 +453,23 @@ class _UsagePageState extends State<UsagePage> {
     return HardCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _dailyHeader(),
-        const SizedBox(height: 8),
-        Wrap(spacing: 10, runSpacing: 4, children: [
-          for (var i = 0; i < chart.modelIds.length; i++)
-            Row(mainAxisSize: MainAxisSize.min, children: [
-              Container(width: 8, height: 8, decoration: BoxDecoration(color: colors[i], shape: BoxShape.circle)),
-              const SizedBox(width: 4),
-              Text(chart.modelIds[i] == '__other__' ? '其他' : chart.modelIds[i],
-                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: ZT.ink, fontFamily: ZT.mono)),
-            ]),
-        ]),
         const SizedBox(height: 10),
         SizedBox(
           height: 190,
           width: double.infinity,
           child: CustomPaint(painter: _StackedBarsPainter(chart: chart, colors: colors, labelColor: ZT.inkFaint, gridColor: ZT.line)),
         ),
+        const SizedBox(height: 10),
+        // 图例放图表下方
+        Wrap(spacing: 10, runSpacing: 4, children: [
+          for (var i = 0; i < chart.modelIds.length; i++)
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: colors[i], shape: BoxShape.circle)),
+              const SizedBox(width: 4),
+              Text(chart.modelIds[i] == '__other__' ? '其他' : chart.modelIds[i],
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.ink, fontFamily: ZT.mono)),
+            ]),
+        ]),
       ]),
     );
   }
@@ -484,7 +511,7 @@ class _UsagePageState extends State<UsagePage> {
           const SizedBox(width: 7),
           const Text('模型明细', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
           const Spacer(),
-          Text('${models.length} 个模型', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          Text('${models.length} 个模型', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
         const SizedBox(height: 10),
         if (models.isEmpty)
@@ -556,14 +583,14 @@ class _UsagePageState extends State<UsagePage> {
         SizedBox(
           width: 42,
           child: Text('${(m.share * 100).toStringAsFixed(1)}%',
-              textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
+              textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
         ),
       ]),
       const SizedBox(height: 4),
       Text(
           '输入 ${formatTokens(m.inputTokens)} · 输出 ${formatTokens(m.outputTokens)} · '
           '${formatTokens(m.requestCount.toDouble())} 次请求 · 缓存命中 ${(m.cacheHitRate * 100).toStringAsFixed(1)}%',
-          style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
+          style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
       const SizedBox(height: 5),
       Container(
         height: 5,
@@ -607,7 +634,7 @@ class _StackedBarsPainter extends CustomPainter {
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 1;
-    final labelStyle = TextStyle(fontSize: 9.5, color: labelColor);
+    final labelStyle = TextStyle(fontSize: 12, color: labelColor);
 
     for (var i = 0; i <= 3; i++) {
       final y = padTop + plotH - plotH * i / 3;

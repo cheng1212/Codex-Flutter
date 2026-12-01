@@ -28,10 +28,9 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  // 默认地址 = 家里局域网的实际地址,开箱少打一截;令牌不硬编码进安装包
+  // 默认地址为空:占位提示给示例,不再写死家里局域网 IP;令牌不硬编码进安装包
   // (服务器首启已是随机令牌,预填只回填上次成功登录存下来的值)。
-  static const _defaultBase = 'http://192.168.31.194:3005';
-  late final _base = TextEditingController(text: widget.initialBaseUrl ?? _defaultBase);
+  late final _base = TextEditingController(text: widget.initialBaseUrl ?? '');
   late final _token = TextEditingController(text: widget.initialToken);
   bool _hideToken = true;
   String? _localError;
@@ -72,32 +71,36 @@ class _LoginPageState extends State<LoginPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 标识:磷光方块 + 标题
-                Container(
-                  width: 56,
-                  height: 56,
-                  alignment: Alignment.center,
-                  decoration: ShapeDecoration(
-                    color: ZT.primary.withValues(alpha: 0.12),
-                    shadows: ZT.hard(dx: 3, dy: 3),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(ZT.radius),
-                      side: ZT.inkSide(w: 1.6, color: ZT.primary),
+                // 品牌区居中:56px logo + 32px 标题 + 13px 副标题
+                Center(
+                  child: Container(
+                    width: 56,
+                    height: 56,
+                    alignment: Alignment.center,
+                    decoration: ShapeDecoration(
+                      color: ZT.primary.withValues(alpha: 0.12),
+                      shadows: ZT.hard(dx: 3, dy: 3),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(ZT.radius),
+                        side: ZT.inkSide(w: 1.6, color: ZT.primary),
+                      ),
                     ),
+                    child: Icon(Icons.terminal_rounded,
+                        size: 30, color: ZT.primary),
                   ),
-                  child: Icon(Icons.terminal_rounded,
-                      size: 30, color: ZT.primary),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 const Text('Codex 终端',
+                    textAlign: TextAlign.center,
                     style: TextStyle(
-                        fontSize: 40,
+                        fontSize: 32,
                         fontWeight: FontWeight.w900,
                         letterSpacing: -1.5)),
-                const SizedBox(height: 5),
+                const SizedBox(height: 8),
                 Text('连上你电脑上的 Codex',
-                    style: TextStyle(fontSize: 12.5, color: ZT.inkSoft)),
-                const SizedBox(height: 26),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: ZT.inkSoft)),
+                const SizedBox(height: 24),
                 TextField(
                   controller: _base,
                   keyboardType: TextInputType.url,
@@ -105,7 +108,7 @@ class _LoginPageState extends State<LoginPage> {
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     labelText: '服务器地址',
-                    hintText: 'http://192.168.1.5:3005',
+                    hintText: '例如 192.168.1.5:3005',
                     prefixIcon: Icon(Icons.dns_rounded, size: 19),
                   ),
                   style: TextStyle(fontFamily: ZT.mono, fontSize: 13.5),
@@ -131,7 +134,11 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   style: TextStyle(fontFamily: ZT.mono, fontSize: 13.5),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 12),
+                Text('服务器地址见 codex-flutter server 启动日志(电脑局域网 IP:3005),令牌在电脑上的 ~/.codex-flutter-server/config.json。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: ZT.inkFaint, height: 1.6)),
+                const SizedBox(height: 12),
                 BigButton(
                   label: widget.busy ? '连接中…' : '连接',
                   icon: widget.busy ? Icons.hourglass_top_rounded : Icons.bolt_rounded,
@@ -139,7 +146,7 @@ class _LoginPageState extends State<LoginPage> {
                   expand: true,
                 ),
                 if (_localError != null || widget.error != null) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: ShapeDecoration(
@@ -154,10 +161,6 @@ class _LoginPageState extends State<LoginPage> {
                             fontSize: 12, color: ZT.rose, fontFamily: ZT.mono)),
                   ),
                 ],
-                const SizedBox(height: 26),
-                Text('服务器地址见 codex-flutter server 启动日志(电脑局域网 IP:3005),令牌在电脑上的 ~/.codex-flutter-server/config.json。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11, color: ZT.inkFaint, height: 1.6)),
               ],
             ),
           ),

@@ -23,8 +23,10 @@ export function startCronScheduler(db: Db, trigger: CronTrigger, tickMs = 30_000
         if (Number.isNaN(fire) || fire > now) continue;
         const last = firedUntil.get(r.id) ?? 0;
         if (last >= fire) continue; // 这一分钟已触发过
-        firedUntil.set(r.id, fire);
         if (trigger(r.session_id, r.prompt)) {
+          // 成功后才记 firedUntil:会话在跑 trigger() 返回 false 时不记,
+          // 下轮 30s 扫描重试(一次性任务也不会因此永久丢失)。
+          firedUntil.set(r.id, fire);
           recordCronRun(db, r.id, r.session_id, 'success');
           console.log(`[codex-flutter-server] cron fired: session=${r.session_id.slice(0, 8)} ${r.cron}`);
           if (r.recurring === 0) markCronDeleted(db, r.id); // 一次性任务触发即完成
