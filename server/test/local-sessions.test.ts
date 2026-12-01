@@ -1,222 +1,193 @@
+// 本地 Codex 会话导入 / 重载 / 子代理 / 活跃度。rollout 行形状取自 codex-cli 0.146.1 实测文件。
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDb, listSessions, listMessages, getSessionByProviderSessionId, deleteSession } from '../src/db.js';
-import { importLocalSessions, isTranscriptActive } from '../src/local-sessions.js';
+import { randomUUID } from 'node:crypto';
+import { openDb, listSessions, listMessages, getSessionByProviderSessionId, deleteSession, createSession, updateSession, appendOutbound } from '../src/db.js';
+import {
+  importLocalSessions, isTranscriptActive, reloadSessionTranscript, normalizeRollout,
+  listSubagents, readSubagentTranscript, subagentCounts,
+} from '../src/local-sessions.js';
+import { clearRolloutPathCache } from '../src/protocol/rollout.js';
+import { PLAN_PREFIX, ESCALATED_PROMPT } from '../src/protocol/codex-options.js';
+import { appendRollout, line } from './helpers/fake-codex.js';
 
-let tempDir: string;
-
-const line = (obj: unknown): string => JSON.stringify(obj);
-
-/** 写一个项目转写文件到 temp/projects/<encoded-cwd>/<sessionId>.jsonl。 */
-function writeTranscript(sessionId: string, encodedCwd: string, rows: unknown[]): string {
-  const dir = path.join(tempDir, 'projects', encodedCwd);
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${sessionId}.jsonl`);
-  fs.writeFileSync(file, `${rows.map(line).join('\n')}\n`, 'utf8');
-  return file;
-}
+let home: string;
+let sessions: string;
 
 beforeEach(() => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-localsess-'));
-  process.env.ZCODE_CLAUDE_HOME = tempDir;
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'codexf-local-'));
+  sessions = path.join(home, 'sessions');
+  process.env.CODEX_HOME = home;
+  clearRolloutPathCache();
 });
 
 afterEach(() => {
-  delete process.env.ZCODE_CLAUDE_HOME;
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  delete process.env.CODEX_HOME;
+  fs.rmSync(home, { recursive: true, force: true });
 });
 
-describe('local-sessions', () => {
-  it('导入 ~/.claude/projects 转写 → sessions(source=local)+messages,幂等', () => {
+const user = (message: string, extra: Record<string, unknown> = {}) => line('event_msg', { type: 'user_message', message, images: [], local_images: [], ...extra });
+const assistant = (text: string) => line('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });
+
+/** 一段典型 rollout:提问 → 思考 → exec_command(失败)→ apply_patch → update_plan → 回答。 */
+function typicalTurn(): string[] {
+  return [
+    line('response_item', { type: 'message', role: 'developer', content: [{ type: 'input_text', text: '<permissions instructions>…' }] }),
+    line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>…' }] }),
+    user('做点事\n'),
+    line('response_item', { type: 'reasoning', summary: [{ type: 'summary_text', text: '**Plan** 先跑命令' }], content: null }),
+    line('response_item', { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"ls /nonexist"}', call_id: 'c1' }),
+    line('response_item', { type: 'function_call_output', call_id: 'c1', output: "Chunk ID: 1\nWall time: 0.8 seconds\nProcess exited with code 2\nOriginal token count: 15\nOutput:\nls: cannot access '/nonexist'\n" }),
+    line('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'p1', input: '*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch\n' }),
+    line('response_item', { type: 'custom_tool_call_output', call_id: 'p1', output: 'Exit code: 0\nWall time: 0.1 seconds\nOutput:\nSuccess. Updated the following files:\nA a.txt\n' }),
+    line('response_item', { type: 'function_call', name: 'update_plan', arguments: '{"plan":[{"step":"a","status":"completed"}]}', call_id: 'u1' }),
+    line('response_item', { type: 'function_call_output', call_id: 'u1', output: 'Plan updated' }),
+    line('event_msg', { type: 'agent_message', message: '完成' }),
+    assistant('完成'),
+    line('event_msg', { type: 'token_count', info: null }),
+  ];
+}
+
+describe('normalizeRollout', () => {
+  it('rollout 行 → 与实时映射同口径的事件(developer/环境消息、token_count 不出行)', () => {
+    const tid = randomUUID();
+    const file = appendRollout(sessions, tid, typicalTurn());
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(normalizeRollout(lines)).toEqual([
+      { kind: 'text', role: 'user', content: '做点事' },
+      { kind: 'thinking', content: '**Plan** 先跑命令' },
+      { kind: 'tool_use', toolId: 'c1', toolName: 'Bash', toolInput: { command: 'ls /nonexist' } },
+      { kind: 'tool_result', toolId: 'c1', content: "ls: cannot access '/nonexist'\n[exit code 2]", isError: true },
+      { kind: 'tool_use', toolId: 'p1', toolName: 'apply_patch', toolInput: { file_path: 'A a.txt', changes: [{ path: 'a.txt', kind: 'add' }] } },
+      { kind: 'tool_result', toolId: 'p1', content: '*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch\n', isError: false },
+      { kind: 'tool_use', toolId: 'u1', toolName: 'update_plan', toolInput: { plan: [{ step: 'a', status: 'completed' }] } },
+      { kind: 'tool_result', toolId: 'u1', content: 'Plan updated', isError: false },
+      { kind: 'text', role: 'assistant', content: '完成' },
+    ]);
+  });
+
+  it('剥计划模式前缀;服务端注入的续跑提示不出用户气泡;spawn_agent → Task;MCP 命名空间;失败回合出错误行', () => {
+    const out = normalizeRollout([
+      { type: 'event_msg', payload: { type: 'user_message', message: PLAN_PREFIX + '重构' } },
+      { type: 'event_msg', payload: { type: 'user_message', message: ESCALATED_PROMPT } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'spawn_agent', namespace: 'multi_agent_v1', arguments: '{"message":"查文档"}', call_id: 's1' } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'CronCreate', namespace: 'mcp__codex_flutter', arguments: '{"cron":"0 9 * * *","prompt":"x"}', call_id: 'm1' } },
+      { type: 'response_item', payload: { type: 'tool_search_call', call_id: 'ts' } },
+      { type: 'event_msg', payload: { type: 'task_complete', error: { message: '401 Unauthorized' } } },
+    ]);
+    expect(out).toEqual([
+      { kind: 'text', role: 'user', content: '重构' },
+      { kind: 'tool_use', toolId: 's1', toolName: 'Task', toolInput: { description: '查文档', subagent_type: 'Codex' } },
+      { kind: 'tool_use', toolId: 'm1', toolName: 'mcp__codex_flutter__CronCreate', toolInput: { cron: '0 9 * * *', prompt: 'x' } },
+      { kind: 'error', content: '401 Unauthorized' },
+    ]);
+  });
+
+  it('用户图片:data URL 直接用;local_images 读文件转 data URI', () => {
+    const img = path.join(home, 'x.png');
+    fs.writeFileSync(img, Buffer.from('89504e47', 'hex'));
+    const out = normalizeRollout([{ type: 'event_msg', payload: { type: 'user_message', message: '看图', images: ['data:image/png;base64,AAA='], local_images: [img, '/nope.png'] } }]);
+    expect(out).toEqual([{ kind: 'text', role: 'user', content: '看图', images: ['data:image/png;base64,AAA=', 'data:image/png;base64,iVBORw=='] }]);
+  });
+});
+
+describe('importLocalSessions', () => {
+  it('导入顶层会话(source=local),标题取 session_index 的 thread_name,子代理线程跳过;幂等', () => {
     const db = openDb(':memory:');
-    // history.jsonl 提供 A 的 display 标题
-    fs.writeFileSync(
-      path.join(tempDir, 'history.jsonl'),
-      `${line({ sessionId: 'sess-a', display: '我的聊天' })}\n`,
-      'utf8',
-    );
-    // session A: 用户文本 + assistant(text+thinking+tool_use) + tool_result + 收尾文本
-    writeTranscript('sess-a', 'D--cheng-zcode', [
-      { sessionId: 'sess-a', cwd: 'D:\\cheng\\zcode', type: 'user', message: { role: 'user', content: 'Hello' } },
-      {
-        sessionId: 'sess-a', cwd: 'D:\\cheng\\zcode', type: 'assistant',
-        message: {
-          role: 'assistant',
-          content: [
-            { type: 'text', text: 'Hi there' },
-            { type: 'thinking', thinking: 'step 1...' },
-            { type: 'tool_use', id: 't1', name: 'Read', input: { file: 'a.md' } },
-          ],
-        },
-      },
-      {
-        sessionId: 'sess-a', cwd: 'D:\\cheng\\zcode', type: 'user',
-        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'file content', is_error: false }] },
-      },
-      { sessionId: 'sess-a', cwd: 'D:\\cheng\\zcode', type: 'assistant', message: { role: 'assistant', content: 'Done' } },
-    ]);
-    // session B: 无 history,靠末尾 last-prompt 定标题
-    writeTranscript('sess-b', 'D--somewhere', [
-      { sessionId: 'sess-b', cwd: 'D:\\somewhere', type: 'user', message: { role: 'user', content: 'question' } },
-      { sessionId: 'sess-b', type: 'last-prompt', lastPrompt: 'Where is the water?' },
-    ]);
-    // subagent 转写必须跳过(路径含 subagents,且内容无 sessionId/cwd)
-    const subagentDir = path.join(tempDir, 'projects', 'D--somewhere', `sess-b${path.sep}subagents`);
-    fs.mkdirSync(subagentDir, { recursive: true });
-    fs.writeFileSync(path.join(subagentDir, 'agent-1.jsonl'), `${line({ type: 'user' })}\n`, 'utf8');
+    const a = randomUUID();
+    const b = randomUUID();
+    const sub = randomUUID();
+    appendRollout(sessions, a, typicalTurn(), { cwd: 'D:\\work\\app' });
+    appendRollout(sessions, b, [user('第二个会话的问题')], { cwd: '/home/u/proj' });
+    appendRollout(sessions, sub, [user('子任务')], { thread_source: 'subagent', parent_thread_id: a, source: { subagent: { thread_spawn: { parent_thread_id: a, depth: 1, agent_nickname: 'Carver' } } } });
+    fs.writeFileSync(path.join(home, 'session_index.jsonl'), JSON.stringify({ id: a, thread_name: '修复构建' }) + '\n');
 
     const first = importLocalSessions(db);
-    expect(first.imported).toBe(2); // sess-a + sess-b; subagent 文件跳过
-    expect(first.skipped).toBe(1); // subagents/agent-1.jsonl
+    expect(first).toEqual({ imported: 2, skipped: 1 });
+    const rows = listSessions(db);
+    const ra = rows.find((r) => r.provider_session_id === a)!;
+    const rb = rows.find((r) => r.provider_session_id === b)!;
+    expect(ra).toMatchObject({ source: 'local', title: '修复构建', cwd: 'D:\\work\\app' });
+    expect(rb.title).toBe('第二个会话的问题'); // 无索引名 → 首条用户消息
+    expect(listMessages(db, ra.id).total).toBe(9);
 
-    const sessions = listSessions(db);
-    expect(sessions.length).toBe(2);
-    const a = sessions.find((s) => s.provider_session_id === 'sess-a')!;
-    const b = sessions.find((s) => s.provider_session_id === 'sess-b')!;
-    expect(a.source).toBe('local');
-    expect(a.title).toBe('我的聊天'); // 来自 history.jsonl display
-    expect(a.cwd).toBe('D:\\cheng\\zcode');
-    expect(b.source).toBe('local');
-    expect(b.title).toBe('Where is the water?'); // 来自末尾 last-prompt
-
-    // A 的消息按 seq 铺开,meta 是完整出站事件
-    const msgs = listMessages(db, a.id, { limit: 200, offset: 0 });
-    expect(msgs.total).toBe(6);
-    const seq4 = msgs.messages.find((m) => m.seq === 4)!;
-    const meta4 = JSON.parse(seq4.meta!) as Record<string, unknown>;
-    expect(meta4.kind).toBe('tool_use');
-    expect(meta4.toolId).toBe('t1');
-    expect(meta4.toolName).toBe('Read');
-    const seq5 = msgs.messages.find((m) => m.seq === 5)!;
-    const meta5 = JSON.parse(seq5.meta!) as Record<string, unknown>;
-    expect(meta5.kind).toBe('tool_result');
-    expect(meta5.isError).toBe(false);
-
-    // 主键判重,二次导入不重复、不覆盖
     const second = importLocalSessions(db);
-    expect(second.imported).toBe(0);
-    expect(second.skipped).toBe(3); // sess-a + sess-b + subagents 文件
-    expect(listSessions(db).length).toBe(2);
-
-    expect(getSessionByProviderSessionId(db, 'sess-a')?.id).toBe(a.id);
+    expect(second).toEqual({ imported: 0, skipped: 3 });
   });
 
-  it('标题兜底:无 history、无末尾标题行时用 cwd 目录名', () => {
+  it('删除过的会话不复活(墓碑)', () => {
     const db = openDb(':memory:');
-    writeTranscript('sess-c', 'my-project', [
-      { sessionId: 'sess-c', cwd: 'D:\\proj\\my-project', type: 'user', message: { role: 'user', content: 'hi' } },
-    ]);
-    const res = importLocalSessions(db);
-    expect(res.imported).toBe(1);
-    const c = listSessions(db)[0];
-    expect(c.title).toBe('my-project');
+    const e = randomUUID();
+    appendRollout(sessions, e, [user('to be deleted')]);
+    expect(importLocalSessions(db).imported).toBe(1);
+    deleteSession(db, getSessionByProviderSessionId(db, e)!.id);
+    expect(importLocalSessions(db).imported).toBe(0);
+    expect(getSessionByProviderSessionId(db, e)).toBeUndefined();
   });
 
-  it('过滤内部内容 / 系统提示,不渲染成用户气泡', () => {
+  it('空转录(没有可显示的消息)不导入', () => {
     const db = openDb(':memory:');
-    writeTranscript('sess-d', 'proj', [
-      { sessionId: 'sess-d', cwd: 'D:\\proj', type: 'user', message: { role: 'user', content: '<system-reminder>x</system-reminder>' } },
-      { sessionId: 'sess-d', cwd: 'D:\\proj', type: 'user', message: { role: 'user', content: 'real question' } },
-    ]);
-    importLocalSessions(db);
-    const d = listSessions(db)[0];
-    const msgs = listMessages(db, d.id, { limit: 200, offset: 0 });
-    expect(msgs.total).toBe(1);
-  });
-
-  it('删除过的会话不复活(墓碑):重跑导入不会再导回来', () => {
-    const db = openDb(':memory:');
-    writeTranscript('sess-e', 'proj-e', [
-      { sessionId: 'sess-e', cwd: 'D:\\proj-e', type: 'user', message: { role: 'user', content: 'to be deleted' } },
-    ]);
-    writeTranscript('sess-f', 'proj-e', [
-      { sessionId: 'sess-f', cwd: 'D:\\proj-e', type: 'user', message: { role: 'user', content: 'keep me' } },
-    ]);
-    expect(importLocalSessions(db).imported).toBe(2);
-
-    const e = getSessionByProviderSessionId(db, 'sess-e')!;
-    expect(deleteSession(db, e.id)).toBe(true);
-    expect(listSessions(db).length).toBe(1);
-
-    // 转录文件还在磁盘上,但墓碑挡住重新导入
-    const again = importLocalSessions(db);
-    expect(again.imported).toBe(0);
-    expect(listSessions(db).length).toBe(1);
-    expect(getSessionByProviderSessionId(db, 'sess-e')).toBeUndefined();
+    appendRollout(sessions, randomUUID(), [line('event_msg', { type: 'task_started' })]);
+    expect(importLocalSessions(db).imported).toBe(0);
   });
 });
 
 describe('reloadSessionTranscript · 完整重载', () => {
-  it('从磁盘转录补回缺失消息,幂等,无转录返回 merged:0', async () => {
-    const { openDb, createSession, updateSession, listMessages } = await import('../src/db.js');
-    const { reloadSessionTranscript } = await import('../src/local-sessions.js');
-    const fs = await import('node:fs');
-    const os = await import('node:os');
-    const path = await import('node:path');
+  it('按 rollout 整体重建:同文消息不吞、顺序正确、幂等;在跑时跳过;无 provider 0', () => {
+    const db = openDb(':memory:');
+    const tid = randomUUID();
+    appendRollout(sessions, tid, [user('继续'), assistant('回答A'), user('继续'), assistant('回答B')]);
+    const s = createSession(db, { title: '断线' });
+    updateSession(db, s.id, { providerSessionId: tid });
+    appendOutbound(db, s.id, { seq: 1, kind: 'text', role: 'user', content: '继续' });
+    appendOutbound(db, s.id, { seq: 2, kind: 'text', role: 'assistant', content: '回答B' }); // 中段缺失
 
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-reload-'));
-    const projDir = path.join(home, 'projects', 'D--work-app');
-    fs.mkdirSync(projDir, { recursive: true });
-    const provId = 'prov-reload-1';
-    fs.writeFileSync(path.join(projDir, provId + '.jsonl'), [
-      JSON.stringify({ type: 'user', sessionId: provId, cwd: 'D:\work\app', message: { role: 'user', content: '丢失的提问' } }),
-      JSON.stringify({ type: 'assistant', sessionId: provId, message: { role: 'assistant', content: [{ type: 'text', text: '丢失的回答' }] } }),
-      '',
-    ].join('\n'));
-
-    process.env.ZCODE_CLAUDE_HOME = home;
-    try {
-      const db = openDb(':memory:');
-      const s = createSession(db, { title: '断了' });
-      updateSession(db, s.id, { providerSessionId: provId });
-
-      const r1 = reloadSessionTranscript(db, s.id);
-      expect(r1.merged).toBe(2);
-      const page = listMessages(db, s.id, { limit: 10 });
-      expect(page.total).toBe(2);
-      expect(page.messages.map((m) => JSON.parse(m.meta ?? '{}').content ?? m.content)).toContain('丢失的提问');
-
-      const r2 = reloadSessionTranscript(db, s.id);
-      expect(r2.merged).toBe(0); // 幂等
-      expect(listMessages(db, s.id, { limit: 10 }).total).toBe(2);
-
-      const none = reloadSessionTranscript(db, 'no-provider');
-      expect(none.merged).toBe(0);
-    } finally {
-      delete process.env.ZCODE_CLAUDE_HOME;
-      fs.rmSync(home, { recursive: true, force: true });
-    }
+    expect(reloadSessionTranscript(db, s.id, { isRunning: true })).toEqual({ merged: 0 });
+    expect(reloadSessionTranscript(db, s.id)).toEqual({ merged: 2 });
+    const contents = listMessages(db, s.id, { limit: 10 }).messages.reverse().map((m) => m.content);
+    expect(contents).toEqual(['继续', '回答A', '继续', '回答B']);
+    expect(reloadSessionTranscript(db, s.id)).toEqual({ merged: 0 });
+    expect(reloadSessionTranscript(db, 'nope')).toEqual({ merged: 0 });
   });
 });
 
-describe('isTranscriptActive · 转录活跃度(本地会话"是否在跑"的判据)', () => {
-  it('刚写过 → true;久未更新 → false;查不到文件/无 providerId → false', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-active-'));
-    try {
-      const dir = path.join(root, 'proj');
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, 'sid-1.jsonl');
-      fs.writeFileSync(file, '{}\n');
+describe('子代理虚拟会话', () => {
+  it('listSubagents / readSubagentTranscript / subagentCounts:按 parent_thread_id 关联,别人的线程读不到', () => {
+    const db = openDb(':memory:');
+    const parent = randomUUID();
+    const sub = randomUUID();
+    const stranger = randomUUID();
+    appendRollout(sessions, parent, [user('主')]);
+    appendRollout(sessions, sub, [
+      line('turn_context', { cwd: '/w', model: 'gpt-5.5' }),
+      user('查一下文档'),
+      assistant('查到了'),
+    ], { thread_source: 'subagent', parent_thread_id: parent, agent_nickname: 'Carver', source: { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1, agent_nickname: 'Carver', agent_role: null } } } });
+    appendRollout(sessions, stranger, [user('别人的')]);
+    const s = createSession(db, { title: 'p' });
+    updateSession(db, s.id, { providerSessionId: parent });
 
-      // 刚写过:电脑端正在生成
-      expect(isTranscriptActive('sid-1', { projectsDir: root })).toBe(true);
+    const list = listSubagents(db, s.id);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ agentId: sub, agentType: 'Carver', description: '查一下文档', spawnDepth: 1, model: 'gpt-5.5' });
+    expect(readSubagentTranscript(db, s.id, sub).map((e) => e.kind)).toEqual(['text', 'text']);
+    expect(readSubagentTranscript(db, s.id, stranger)).toEqual([]); // 不是本会话的子代理
+    expect(readSubagentTranscript(db, s.id, '../etc')).toEqual([]);
+    expect(subagentCounts().get(parent)).toBe(1);
+  });
+});
 
-      // 10 分钟没动:认为已停(默认窗口 120s)
-      const old = (Date.now() - 600_000) / 1000;
-      fs.utimesSync(file, old, old);
-      expect(isTranscriptActive('sid-1', { projectsDir: root })).toBe(false);
-
-      // 边界:窗口内算活跃(now 传固定值,避免用例间抖动)
-      fs.utimesSync(file, (Date.now() - 60_000) / 1000, (Date.now() - 60_000) / 1000);
-      expect(isTranscriptActive('sid-1', { projectsDir: root })).toBe(true);
-
-      expect(isTranscriptActive('不存在的会话', { projectsDir: root })).toBe(false);
-      expect(isTranscriptActive(null, { projectsDir: root })).toBe(false);
-      expect(isTranscriptActive(undefined, { projectsDir: root })).toBe(false);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
+describe('isTranscriptActive · rollout 活跃度', () => {
+  it('刚写过 → true;久未更新 → false;找不到/无 id → false', () => {
+    const tid = randomUUID();
+    const file = appendRollout(sessions, tid, [user('x')]);
+    expect(isTranscriptActive(tid, { sessionsDir: sessions })).toBe(true);
+    const old = (Date.now() - 600_000) / 1000;
+    fs.utimesSync(file, old, old);
+    expect(isTranscriptActive(tid, { sessionsDir: sessions })).toBe(false);
+    expect(isTranscriptActive(randomUUID(), { sessionsDir: sessions })).toBe(false);
+    expect(isTranscriptActive(null)).toBe(false);
   });
 });
