@@ -47,11 +47,16 @@ function extractCodexTokenBudget(event) {
   const outputTokens = readUsageNumber(usage.output_tokens);
   const used = readUsageNumber(usage.total_tokens) || inputTokens + outputTokens;
 
+  const cachedTokens = readUsageNumber(usage.cached_input_tokens);
+  const reasoningTokens = readUsageNumber(usage.reasoning_output_tokens);
+
   return {
     used,
     total: readUsageNumber(info?.model_context_window || event?.usage?.model_context_window) || 200000,
     inputTokens,
     outputTokens,
+    cachedTokens,
+    reasoningTokens,
     breakdown: {
       input: inputTokens,
       output: outputTokens,
@@ -517,6 +522,7 @@ export async function queryCodex(command, options = {}, ws, context) {
     });
 
     const streamedTexts = new Map();
+    const turnStartedAt = Date.now();
     for await (const event of streamedTurn.events) {
       // Capture thread/session id lazily from the stream (Codex emits this asynchronously).
       if (event.type === 'thread.started') {
@@ -585,6 +591,8 @@ export async function queryCodex(command, options = {}, ws, context) {
       if (event.type === 'turn.completed') {
         const tokenBudget = extractCodexTokenBudget(event);
         if (tokenBudget) {
+          // 本轮用时，手机端在回复下方显示“输入 · 输出 · 缓存 · 用时”
+          tokenBudget.durationMs = Date.now() - turnStartedAt;
           sendMessage(ws, createNormalizedMessage({ kind: 'status', text: 'token_budget', tokenBudget, sessionId: capturedSessionId || sessionId || null, provider: 'codex' }));
         }
       }

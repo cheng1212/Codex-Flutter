@@ -241,6 +241,36 @@ class CloudClient extends ChangeNotifier {
     projects = _maps(results[0]);
     sessions = _maps((results[1] as Map?)?['conversations']);
     notifyListeners();
+    unawaited(refreshOverview());
+  }
+
+  /// 会话卡片上的 Token / 状态 / 摘要（旧服务端没有这个接口时静默跳过）
+  Map<String, Map<String, dynamic>> overview = {};
+  Future<void> refreshOverview() async {
+    try {
+      final data = await request('GET', '/api/usage/sessions');
+      final raw = (data as Map?)?['sessions'];
+      if (raw is Map) {
+        overview = raw.map((k, v) => MapEntry(k.toString(), v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{}));
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// 用量页：range = today | 7d | 30d
+  Future<Map<String, dynamic>> usageSummary(String range) async {
+    final offset = DateTime.now().timeZoneOffset.inMinutes;
+    final data = await request('GET', '/api/usage/summary?range=$range&utcOffset=$offset');
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  /// 会话状态：running / completed / failed / aborted / interrupted / idle / queued
+  String sessionStatus(String id) {
+    if (id == currentSession) {
+      if (outbox.isNotEmpty && running) return 'queued';
+      if (running) return 'running';
+    }
+    return overview[id]?['status']?.toString() ?? 'idle';
   }
 
   static List<Map<String, dynamic>> _maps(dynamic value) => value is List
@@ -639,6 +669,7 @@ class CloudClient extends ChangeNotifier {
           if (phase == RunPhase.accepted) _setPhase(RunPhase.working);
         } else if (event['text'] == 'token_budget' && event['tokenBudget'] is Map) {
           tokenBudget = Map<String, dynamic>.from(event['tokenBudget'] as Map);
+          timeline.addUsage(tokenBudget!);
         }
       case 'chat_subscribed':
         permissions = _maps(event['pendingPermissions']);
@@ -740,6 +771,7 @@ class CloudClient extends ChangeNotifier {
     if (id != null) timeline.setUserState(id, SendState.delivered);
     _inflightId = null;
     timeline.flushStreaming();
+    unawaited(refreshOverview());
     // 工具卡不会再更新了：仍显示运行中的统一收尾
     for (var i = 0; i < timeline.items.length; i++) {
       final t = timeline.items[i];

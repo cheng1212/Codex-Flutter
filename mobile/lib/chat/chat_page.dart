@@ -220,7 +220,7 @@ class _ChatPageState extends State<ChatPage> {
         showDragHandle: true,
         builder: (ctx) => SafeArea(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Padding(
+            Padding(
               padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
@@ -228,13 +228,13 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.schedule_rounded, color: teal),
+              leading: Icon(Icons.schedule_rounded, color: teal),
               title: const Text('排队发送'),
               subtitle: const Text('等这一轮结束后自动发出'),
               onTap: () => Navigator.pop(ctx, 'queue'),
             ),
             ListTile(
-              leading: const Icon(Icons.bolt_rounded, color: rose),
+              leading: Icon(Icons.bolt_rounded, color: rose),
               title: const Text('打断并立即发送'),
               subtitle: const Text('停止当前回复，马上发这条'),
               onTap: () => Navigator.pop(ctx, 'now'),
@@ -273,6 +273,7 @@ class _ChatPageState extends State<ChatPage> {
   Widget build(BuildContext context) {
     final match = c.sessions.where((e) => e['sessionId'] == c.currentSession);
     final title = match.isEmpty ? 'Codex 会话' : match.first['sessionTitle']?.toString() ?? 'Codex 会话';
+    final project = match.isEmpty ? '' : match.first['projectDisplayName']?.toString() ?? '';
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -280,8 +281,8 @@ class _ChatPageState extends State<ChatPage> {
           Text(title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-          _statusLine(),
+              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: ink)),
+          _statusLine(project),
         ]),
         actions: [
           IconButton(
@@ -320,15 +321,14 @@ class _ChatPageState extends State<ChatPage> {
           ),
         if (c.outbox.isNotEmpty) _queueHint(),
         if (uploads.isNotEmpty) _uploadStrip(),
-        ComposerOptionsBar(client: c),
         _composer(),
       ]),
     );
   }
 
-  Widget _statusLine() {
+  Widget _statusLine(String project) {
     final (Color color, String text) = !c.connected
-        ? (Colors.orange, '连接中断 · 正在重连')
+        ? (amber, '连接中断 · 正在重连')
         : switch (c.phase) {
             RunPhase.idle => (teal, '已连接'),
             RunPhase.sending => (teal, '正在发送…'),
@@ -344,7 +344,15 @@ class _ChatPageState extends State<ChatPage> {
         Icon(Icons.circle, size: 6, color: color),
       const SizedBox(width: 5),
       Flexible(
-        child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: color)),
+        child: Text.rich(
+          TextSpan(children: [
+            if (project.isNotEmpty) TextSpan(text: '$project · ', style: TextStyle(color: muted)),
+            TextSpan(text: text, style: TextStyle(color: color)),
+          ]),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 11.5),
+        ),
       ),
     ]);
   }
@@ -354,7 +362,7 @@ class _ChatPageState extends State<ChatPage> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
           child: Row(children: [
-            const Icon(Icons.wifi_off_rounded, size: 16, color: amber),
+            Icon(Icons.wifi_off_rounded, size: 16, color: amber),
             const SizedBox(width: 8),
             Expanded(
               child: Ticker(builder: (_) {
@@ -362,7 +370,7 @@ class _ChatPageState extends State<ChatPage> {
                 final left = at == null ? 0 : at.difference(DateTime.now()).inSeconds.clamp(0, 99);
                 return Text(
                   at == null || left == 0 ? '连接已断开，正在重连…' : '连接已断开，$left 秒后重连。发出的消息会在恢复后自动送达',
-                  style: const TextStyle(fontSize: 12, color: amber),
+                  style: TextStyle(fontSize: 12, color: amber),
                 );
               }),
             ),
@@ -378,7 +386,7 @@ class _ChatPageState extends State<ChatPage> {
   Widget _jumpButton() {
     final unseen = (c.timeline.items.length - _seenCount).clamp(0, 999);
     return Material(
-      color: ink,
+      color: teal,
       elevation: 3,
       shape: const StadiumBorder(),
       child: InkWell(
@@ -436,6 +444,7 @@ class _ChatPageState extends State<ChatPage> {
         ThinkingItem t => ThinkingCard(text: t.text),
         ToolItem t => ToolCard(item: t),
         NoticeItem n => NoticeCard(item: n, onRetry: c.running ? null : resendLast),
+        UsageItem u => UsageLine(item: u),
       };
 
   Widget _messageList() {
@@ -456,7 +465,7 @@ class _ChatPageState extends State<ChatPage> {
   /// 列表最顶端：加载中 / 加载失败 / 空会话引导。
   Widget _listHead(bool empty) {
     if (c.historyLoading && empty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 60),
         child: Column(children: [
           SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -469,16 +478,16 @@ class _ChatPageState extends State<ChatPage> {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 16),
         child: Column(children: [
-          Text(c.historyError!, textAlign: TextAlign.center, style: const TextStyle(color: rose, fontSize: 12.5)),
+          Text(c.historyError!, textAlign: TextAlign.center, style: TextStyle(color: rose, fontSize: 12.5)),
           TextButton(onPressed: () => c.loadHistory().catchError((_) {}), child: const Text('重新加载')),
         ]),
       );
     }
     if (empty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 70, horizontal: 20),
         child: Column(children: [
-          Icon(Icons.forum_outlined, size: 42, color: Color(0xFFB3C3C0)),
+          Icon(Icons.forum_outlined, size: 42, color: faint),
           SizedBox(height: 12),
           Text('开始和 Codex 对话', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ink)),
           SizedBox(height: 4),
@@ -494,14 +503,14 @@ class _ChatPageState extends State<ChatPage> {
         color: amberBg,
         padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
         child: Row(children: [
-          const Icon(Icons.schedule_rounded, size: 15, color: amber),
+          Icon(Icons.schedule_rounded, size: 15, color: amber),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
               c.connected
                   ? '${c.outbox.length} 条消息排队中，当前回复结束后按顺序发送 · 长按气泡可删除或立即发送'
                   : '${c.outbox.length} 条消息等待连接恢复后发送',
-              style: const TextStyle(fontSize: 11.5, color: amber),
+              style: TextStyle(fontSize: 11.5, color: amber),
             ),
           ),
         ]),
@@ -509,7 +518,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _uploadStrip() => Container(
         height: 64,
-        color: Colors.white,
+        color: surface,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -548,7 +557,7 @@ class _ChatPageState extends State<ChatPage> {
                               child: Image.file(item.file,
                                   fit: BoxFit.cover,
                                   cacheWidth: 120,
-                                  errorBuilder: (_, _, _) => const Icon(Icons.image_outlined, color: teal)),
+                                  errorBuilder: (_, _, _) => Icon(Icons.image_outlined, color: teal)),
                             )
                           : Icon(item.mime.startsWith('video/') ? Icons.movie_outlined : Icons.insert_drive_file_outlined,
                               color: teal),
@@ -556,12 +565,12 @@ class _ChatPageState extends State<ChatPage> {
                     const SizedBox(width: 7),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
-                        Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: ink)),
+                        Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: ink)),
                         const SizedBox(height: 3),
                         if (failed)
-                          const Text('上传失败 · 点我重试', style: TextStyle(fontSize: 10.5, color: rose))
+                          Text('上传失败 · 点我重试', style: TextStyle(fontSize: 10.5, color: rose))
                         else if (done)
-                          const Text('已就绪', style: TextStyle(fontSize: 10.5, color: teal))
+                          Text('已就绪', style: TextStyle(fontSize: 10.5, color: teal))
                         else
                           LinearProgressIndicator(value: item.progress, minHeight: 3, color: teal, backgroundColor: border),
                       ]),
@@ -573,7 +582,7 @@ class _ChatPageState extends State<ChatPage> {
                         uploads.remove(item);
                         saveQueue();
                       }),
-                      child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.close_rounded, size: 16, color: muted)),
+                      child: Padding(padding: EdgeInsets.all(4), child: Icon(Icons.close_rounded, size: 16, color: muted)),
                     ),
                   ]),
                 ),
@@ -589,36 +598,55 @@ class _ChatPageState extends State<ChatPage> {
         : c.running
             ? '补充说明（会排队或打断当前回复）…'
             : '发送给 Codex…';
+    final pill = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(Radii.input),
+      borderSide: BorderSide(color: border),
+    );
     return Container(
-      color: Colors.white,
-      padding: EdgeInsets.fromLTRB(10, 6, 10, MediaQuery.paddingOf(context).bottom + 8),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-        IconButton(
-          onPressed: attachmentSheet,
-          icon: const Icon(Icons.add_circle_outline_rounded, color: teal, size: 26),
-          tooltip: '添加图片、视频或文件',
-        ),
-        Expanded(
-          child: TextField(
-            controller: input,
-            focusNode: focus,
-            minLines: 1,
-            maxLines: 6,
-            textInputAction: TextInputAction.newline,
-            decoration: InputDecoration(
-              hintText: hint,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: surface,
+        border: Border(top: BorderSide(color: border)),
+      ),
+      padding: EdgeInsets.fromLTRB(0, 0, 0, MediaQuery.paddingOf(context).bottom + 8),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ComposerOptionsBar(client: c),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Expanded(
+              child: TextField(
+                controller: input,
+                focusNode: focus,
+                minLines: 1,
+                maxLines: 6,
+                style: TextStyle(fontSize: 15, color: ink),
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  hintText: hint,
+                  isDense: true,
+                  filled: true,
+                  fillColor: surfaceAlt,
+                  border: pill,
+                  enabledBorder: pill,
+                  focusedBorder: pill.copyWith(borderSide: BorderSide(color: teal)),
+                  prefixIcon: IconButton(
+                    onPressed: attachmentSheet,
+                    icon: Icon(Icons.attach_file_rounded, color: muted, size: 21),
+                    tooltip: '添加图片、视频或文件',
+                  ),
+                  contentPadding: const EdgeInsets.fromLTRB(4, 12, 14, 12),
+                ),
+              ),
             ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        SendStopButtons(
-          running: c.running,
-          stopping: c.phase == RunPhase.stopping,
-          hasContent: hasContent,
-          onSend: send,
-          onStop: c.abort,
+            const SizedBox(width: 8),
+            SendStopButtons(
+              running: c.running,
+              stopping: c.phase == RunPhase.stopping,
+              hasContent: hasContent,
+              onSend: send,
+              onStop: c.abort,
+            ),
+          ]),
         ),
       ]),
     );
@@ -637,7 +665,7 @@ class _ChatPageState extends State<ChatPage> {
               ),
               const SizedBox(height: 12),
               ListTile(
-                leading: const Icon(Icons.photo_library_outlined, color: teal),
+                leading: Icon(Icons.photo_library_outlined, color: teal),
                 title: const Text('图片'),
                 subtitle: const Text('一次可选 30 张'),
                 onTap: () {
@@ -646,7 +674,7 @@ class _ChatPageState extends State<ChatPage> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.videocam_outlined, color: teal),
+                leading: Icon(Icons.videocam_outlined, color: teal),
                 title: const Text('视频'),
                 subtitle: const Text('上传到电脑供 Codex 读取'),
                 onTap: () {
@@ -655,7 +683,7 @@ class _ChatPageState extends State<ChatPage> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.upload_file_outlined, color: teal),
+                leading: Icon(Icons.upload_file_outlined, color: teal),
                 title: const Text('文件'),
                 subtitle: const Text('单个文件最大 1 GB，断点续传'),
                 onTap: () {
@@ -679,11 +707,11 @@ class _ChatPageState extends State<ChatPage> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('工具调用 · ${tools.length}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
+            Text('工具调用 · ${tools.length}', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
             const SizedBox(height: 8),
             Expanded(
               child: tools.isEmpty
-                  ? const Center(child: Text('这个会话还没有调用工具', style: TextStyle(color: muted)))
+                  ? Center(child: Text('这个会话还没有调用工具', style: TextStyle(color: muted)))
                   : ListView(children: [for (final t in tools) ToolCard(item: t)]),
             ),
           ]),

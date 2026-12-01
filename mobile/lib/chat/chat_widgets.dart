@@ -10,6 +10,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../cloud_client.dart';
 import '../palette.dart';
+import '../ui/common.dart';
 import 'chat_state.dart';
 
 void showToast(BuildContext context, String text) {
@@ -73,9 +74,9 @@ class _TickerState extends State<Ticker> {
 
 /// 呼吸圆点：表示“活着”。
 class PulseDot extends StatefulWidget {
-  final Color color;
+  final Color? color;
   final double size;
-  const PulseDot({super.key, this.color = teal, this.size = 7});
+  const PulseDot({super.key, this.color, this.size = 7});
   @override
   State<PulseDot> createState() => _PulseDotState();
 }
@@ -95,7 +96,7 @@ class _PulseDotState extends State<PulseDot> with SingleTickerProviderStateMixin
         child: Container(
           width: widget.size,
           height: widget.size,
-          decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
+          decoration: BoxDecoration(color: widget.color ?? teal, shape: BoxShape.circle),
         ),
       );
 }
@@ -146,12 +147,12 @@ class DaySeparator extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(children: [
-          const Expanded(child: Divider(color: border)),
+          Expanded(child: Divider(color: border)),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Text(dayLabel(day), style: const TextStyle(fontSize: 11, color: muted)),
+            child: Text(dayLabel(day), style: TextStyle(fontSize: 11, color: muted)),
           ),
-          const Expanded(child: Divider(color: border)),
+          Expanded(child: Divider(color: border)),
         ]),
       );
 }
@@ -183,7 +184,7 @@ class UserBubble extends StatelessWidget {
     };
     return Row(mainAxisSize: MainAxisSize.min, children: [
       if (spin)
-        const SizedBox(width: 9, height: 9, child: CircularProgressIndicator(strokeWidth: 1.5, color: muted))
+        SizedBox(width: 9, height: 9, child: CircularProgressIndicator(strokeWidth: 1.5, color: muted))
       else if (icon != null)
         Icon(icon, size: 12, color: color),
       const SizedBox(width: 4),
@@ -224,7 +225,7 @@ class UserBubble extends StatelessWidget {
           ),
           if (item.state == SendState.failed)
             ListTile(
-              leading: const Icon(Icons.refresh_rounded, color: teal),
+              leading: Icon(Icons.refresh_rounded, color: teal),
               title: const Text('重新发送'),
               onTap: () {
                 Navigator.pop(ctx);
@@ -233,7 +234,7 @@ class UserBubble extends StatelessWidget {
             ),
           if (item.state == SendState.queued)
             ListTile(
-              leading: const Icon(Icons.bolt_rounded, color: teal),
+              leading: Icon(Icons.bolt_rounded, color: teal),
               title: const Text('打断当前回复，立即发送'),
               onTap: () {
                 Navigator.pop(ctx);
@@ -244,8 +245,8 @@ class UserBubble extends StatelessWidget {
               item.state == SendState.failed ||
               item.state == SendState.waitingConnection)
             ListTile(
-              leading: const Icon(Icons.delete_outline_rounded, color: rose),
-              title: const Text('删除这条消息', style: TextStyle(color: rose)),
+              leading: Icon(Icons.delete_outline_rounded, color: rose),
+              title: Text('删除这条消息', style: TextStyle(color: rose)),
               onTap: () {
                 Navigator.pop(ctx);
                 onDiscard();
@@ -259,10 +260,12 @@ class UserBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final failed = item.state == SendState.failed;
-    final pending = item.state != SendState.delivered && !failed;
+    final delivered = item.state == SendState.delivered;
+    final pending = !delivered && !failed;
     final width = MediaQuery.sizeOf(context).width;
+    final fg = failed ? ink : pal.userBubbleText;
     return Padding(
-      padding: const EdgeInsets.only(top: 10, left: 48),
+      padding: const EdgeInsets.only(top: 12, left: 44),
       child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
         GestureDetector(
           onLongPress: () {
@@ -272,18 +275,18 @@ class UserBubble extends StatelessWidget {
           onTap: failed ? () => _menu(context) : null,
           child: AnimatedOpacity(
             duration: const Duration(milliseconds: 200),
-            opacity: pending ? 0.7 : 1,
+            opacity: pending ? 0.72 : 1,
             child: Container(
               constraints: BoxConstraints(maxWidth: width * 0.8),
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+              padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
               decoration: BoxDecoration(
-                color: failed ? roseBg : ink,
+                color: failed ? roseBg : pal.userBubble,
                 border: failed ? Border.all(color: rose.withValues(alpha: 0.5)) : null,
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(18),
-                  topRight: Radius.circular(5),
-                  bottomLeft: Radius.circular(18),
-                  bottomRight: Radius.circular(18),
+                  topLeft: Radius.circular(Radii.bubble),
+                  topRight: Radius.circular(6),
+                  bottomLeft: Radius.circular(Radii.bubble),
+                  bottomRight: Radius.circular(Radii.bubble),
                 ),
               ),
               child: Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
@@ -294,37 +297,48 @@ class UserBubble extends StatelessWidget {
                       alignment: WrapAlignment.end,
                       spacing: 6,
                       runSpacing: 6,
-                      children: [
-                        for (final a in item.attachments) _AttachmentChip(a, onDark: !failed),
-                      ],
+                      children: [for (final a in item.attachments) _AttachmentChip(a)],
                     ),
                   ),
                 if (item.text.isNotEmpty)
-                  Text(item.text,
-                      style: TextStyle(fontSize: 15, height: 1.45, color: failed ? ink : Colors.white)),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: 1,
+                    child: Text(item.text, style: TextStyle(fontSize: 15, height: 1.5, color: fg)),
+                  ),
+                if (delivered)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text(timeLabel(item.time), style: TextStyle(fontSize: 10.5, color: fg.withValues(alpha: 0.55))),
+                      const SizedBox(width: 3),
+                      Icon(Icons.done_all_rounded, size: 13, color: teal),
+                    ]),
+                  ),
               ]),
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.only(top: 3, right: 2),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (failed) ...[
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  foregroundColor: teal,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+        if (!delivered)
+          Padding(
+            padding: const EdgeInsets.only(top: 3, right: 2),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (failed) ...[
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: teal,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: const Text('重发', style: TextStyle(fontSize: 12)),
                 ),
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh_rounded, size: 15),
-                label: const Text('重发', style: TextStyle(fontSize: 12)),
-              ),
-              const SizedBox(width: 2),
-            ],
-            Flexible(child: _status()),
-          ]),
-        ),
+                const SizedBox(width: 2),
+              ],
+              Flexible(child: _status()),
+            ]),
+          ),
       ]),
     );
   }
@@ -332,8 +346,7 @@ class UserBubble extends StatelessWidget {
 
 class _AttachmentChip extends StatelessWidget {
   final Map<String, dynamic> a;
-  final bool onDark;
-  const _AttachmentChip(this.a, {required this.onDark});
+  const _AttachmentChip(this.a);
   @override
   Widget build(BuildContext context) {
     final name = (a['name'] ?? a['originalName'] ?? a['path'] ?? '附件').toString().split(RegExp(r'[/\\]')).last;
@@ -343,19 +356,15 @@ class _AttachmentChip extends StatelessWidget {
         : mime.startsWith('video/')
             ? Icons.movie_outlined
             : Icons.insert_drive_file_outlined;
-    final fg = onDark ? Colors.white : ink;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(
-        color: onDark ? Colors.white.withValues(alpha: 0.12) : Colors.white,
-        borderRadius: BorderRadius.circular(9),
-      ),
+      decoration: BoxDecoration(color: surface.withValues(alpha: 0.7), borderRadius: BorderRadius.circular(9)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 14, color: fg),
+        Icon(icon, size: 14, color: teal),
         const SizedBox(width: 5),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 150),
-          child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: fg)),
+          child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: ink)),
         ),
       ]),
     );
@@ -365,25 +374,29 @@ class _AttachmentChip extends StatelessWidget {
 // ------------------------------------------------------------------ 助手消息
 
 MarkdownStyleSheet chatMarkdownStyle(BuildContext context) {
+  final body = TextStyle(fontSize: 15, height: 1.6, color: ink);
   return MarkdownStyleSheet(
-    p: const TextStyle(fontSize: 15, height: 1.6, color: ink),
-    listBullet: const TextStyle(fontSize: 15, height: 1.6, color: ink),
-    h1: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink, height: 1.4),
-    h2: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: ink, height: 1.4),
-    h3: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ink, height: 1.4),
-    code: const TextStyle(fontFamily: 'monospace', fontSize: 13, color: Color(0xFF0B5E58), backgroundColor: codeBg),
+    p: body,
+    listBullet: body,
+    a: TextStyle(color: teal, decoration: TextDecoration.underline, decorationColor: teal),
+    strong: TextStyle(fontWeight: FontWeight.w800, color: ink),
+    h1: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink, height: 1.4),
+    h2: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: ink, height: 1.4),
+    h3: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ink, height: 1.4),
+    code: TextStyle(fontFamily: monoFont, fontSize: 13, color: pal.codeText, backgroundColor: codeBg),
     codeblockPadding: const EdgeInsets.all(12),
     codeblockDecoration: BoxDecoration(
       color: codeBg,
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: border),
     ),
-    blockquoteDecoration: const BoxDecoration(
-      border: Border(left: BorderSide(color: teal, width: 3)),
-    ),
+    blockquote: TextStyle(color: muted),
+    blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: teal, width: 3))),
     blockquotePadding: const EdgeInsets.only(left: 12),
     tableBorder: TableBorder.all(color: border),
-    horizontalRuleDecoration: const BoxDecoration(border: Border(top: BorderSide(color: border))),
+    tableBody: TextStyle(color: ink, fontSize: 13.5),
+    tableHead: TextStyle(color: ink, fontSize: 13.5, fontWeight: FontWeight.w800),
+    horizontalRuleDecoration: BoxDecoration(border: Border(top: BorderSide(color: border))),
   );
 }
 
@@ -394,6 +407,19 @@ String markdownToPlain(String md) => md
     .replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => m[1]!)
     .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '');
 
+/// 助手头像（Codex 的 </>）
+class CodexAvatar extends StatelessWidget {
+  final double size;
+  const CodexAvatar({super.key, this.size = 26});
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(color: primarySoft, borderRadius: BorderRadius.circular(size * 0.32)),
+        child: Icon(Icons.code_rounded, size: size * 0.62, color: teal),
+      );
+}
+
 class AssistantMessage extends StatelessWidget {
   final String text;
   final DateTime? time;
@@ -401,25 +427,27 @@ class AssistantMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 12, right: 8),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          MarkdownBody(data: text, selectable: true, styleSheet: chatMarkdownStyle(context)),
-          Row(children: [
-            MiniCopyButton(text: markdownToPlain(text), tooltip: '复制回复'),
-            InkResponse(
-              radius: 18,
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: text));
-                showToast(context, '已复制 Markdown 原文');
-              },
-              child: const Padding(
-                padding: EdgeInsets.all(6),
-                child: Icon(Icons.code_rounded, size: 15, color: muted),
-              ),
-            ),
-            if (time != null)
-              Text(timeLabel(time), style: const TextStyle(fontSize: 10.5, color: muted)),
-          ]),
+        padding: const EdgeInsets.only(top: 14, right: 4),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Padding(padding: EdgeInsets.only(top: 2), child: CodexAvatar()),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              MarkdownBody(data: text, selectable: true, styleSheet: chatMarkdownStyle(context)),
+              Row(children: [
+                MiniCopyButton(text: markdownToPlain(text), tooltip: '复制回复'),
+                InkResponse(
+                  radius: 18,
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: text));
+                    showToast(context, '已复制 Markdown 原文');
+                  },
+                  child: Padding(padding: const EdgeInsets.all(6), child: Icon(Icons.data_object_rounded, size: 15, color: faint)),
+                ),
+                if (time != null) Text(timeLabel(time), style: TextStyle(fontSize: 10.5, color: faint)),
+              ]),
+            ]),
+          ),
         ]),
       );
 }
@@ -430,15 +458,21 @@ class StreamingMessage extends StatelessWidget {
   const StreamingMessage({super.key, required this.text});
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 12, right: 8),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          MarkdownBody(data: _closeFence(text), styleSheet: chatMarkdownStyle(context)),
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Row(children: [
-              PulseDot(size: 6),
-              SizedBox(width: 6),
-              Text('正在回复…', style: TextStyle(fontSize: 11, color: teal, fontWeight: FontWeight.w700)),
+        padding: const EdgeInsets.only(top: 14, right: 4),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Padding(padding: EdgeInsets.only(top: 2), child: CodexAvatar()),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              MarkdownBody(data: _closeFence(text), styleSheet: chatMarkdownStyle(context)),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(children: [
+                  PulseDot(size: 6, color: teal),
+                  const SizedBox(width: 6),
+                  Text('正在回复…', style: TextStyle(fontSize: 11, color: teal, fontWeight: FontWeight.w700)),
+                ]),
+              ),
             ]),
           ),
         ]),
@@ -446,6 +480,32 @@ class StreamingMessage extends StatelessWidget {
 
   /// 流式中代码块还没闭合时补上结尾，避免整段被当成代码渲染后又跳回。
   static String _closeFence(String s) => '```'.allMatches(s).length.isOdd ? '$s\n```' : s;
+}
+
+/// 一轮结束后的小字：用量：输入 3.2k | 输出 4.8k | 缓存 1.1k | 用时 18.6 s
+class UsageLine extends StatelessWidget {
+  final UsageItem item;
+  const UsageLine({super.key, required this.item});
+  @override
+  Widget build(BuildContext context) {
+    final parts = [
+      '输入 ${formatTokens(item.input)}',
+      '输出 ${formatTokens(item.output)}',
+      if (item.cached > 0) '缓存 ${formatTokens(item.cached)}',
+      if (item.durationMs != null) '用时 ${formatDuration(item.durationMs!)}',
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, left: 36),
+      child: Row(children: [
+        Icon(Icons.data_usage_rounded, size: 12, color: faint),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text('用量：${parts.join('  |  ')}',
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: faint)),
+        ),
+      ]),
+    );
+  }
 }
 
 // ------------------------------------------------------------------ 思考
@@ -466,33 +526,38 @@ class _ThinkingCardState extends State<ThinkingCard> {
   Widget build(BuildContext context) {
     final text = widget.text.trim();
     return Container(
-      margin: const EdgeInsets.only(top: 10, right: 28),
+      margin: const EdgeInsets.only(top: 10, left: 36),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: grape.withValues(alpha: 0.35)),
+        border: Border.all(color: border),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => setState(() => open ? _open.remove(widget.text.hashCode) : _open.add(widget.text.hashCode)),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 10, 9),
+          padding: const EdgeInsets.fromLTRB(12, 9, 10, 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              const Icon(Icons.psychology_alt_outlined, size: 16, color: grape),
-              const SizedBox(width: 6),
-              const Text('思考过程', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: grape)),
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(color: grapeBg, borderRadius: BorderRadius.circular(6)),
+                child: Icon(Icons.psychology_rounded, size: 15, color: grape),
+              ),
+              const SizedBox(width: 8),
+              Text('思考过程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ink)),
               const Spacer(),
-              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: muted),
+              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 20, color: muted),
             ]),
             Padding(
-              padding: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.only(top: 6, left: 2),
               child: open
-                  ? SelectableText(text, style: const TextStyle(fontSize: 13, height: 1.5, color: muted))
+                  ? SelectableText(text, style: TextStyle(fontSize: 13, height: 1.55, color: muted))
                   : Text(text.replaceAll('\n', ' '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12.5, color: muted, fontStyle: FontStyle.italic)),
+                      style: TextStyle(fontSize: 12.5, color: faint, fontStyle: FontStyle.italic)),
             ),
           ]),
         ),
@@ -569,6 +634,16 @@ class ToolCard extends StatefulWidget {
   State<ToolCard> createState() => _ToolCardState();
 }
 
+/// 统计 diff 里的增删行数（修改文件卡上的 +172 -4）
+(int, int) diffStats(String text) {
+  var add = 0, del = 0;
+  for (final line in text.split('\n')) {
+    if (line.startsWith('+') && !line.startsWith('+++')) add++;
+    if (line.startsWith('-') && !line.startsWith('---')) del++;
+  }
+  return (add, del);
+}
+
 class _ToolCardState extends State<ToolCard> {
   static final Set<String> _open = {};
   bool get open => _open.contains(widget.item.toolId);
@@ -578,62 +653,79 @@ class _ToolCardState extends State<ToolCard> {
     final t = widget.item;
     final d = describeTool(t);
     final running = t.state == ToolState.running;
-    final failed = t.state == ToolState.failed;
-    final accent = failed ? rose : (running ? teal : const Color(0xFF3E8E5E));
+    final failed = t.state == ToolState.failed || (t.exitCode != null && t.exitCode != 0);
     final isPlan = t.name == 'TodoList' || t.name == 'update_plan';
+    final isShell = d.icon == Icons.terminal_rounded;
+    final isEdit = d.icon == Icons.edit_note_rounded;
     final inputText = t.input == null ? '' : stringify(t.input);
+    final (add, del) = isEdit ? diffStats(t.output) : (0, 0);
+    final (BadgeKind kind, String label) = running
+        ? (BadgeKind.running, '运行中')
+        : failed
+            ? (BadgeKind.failed, t.exitCode != null && t.exitCode != 0 ? '退出码 ${t.exitCode}' : '失败')
+            : (BadgeKind.success, '已完成');
     return Container(
-      margin: const EdgeInsets.only(top: 8, right: 20),
+      margin: const EdgeInsets.only(top: 8, left: 36),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: failed ? rose.withValues(alpha: 0.5) : border),
+        border: Border.all(color: failed ? rose.withValues(alpha: 0.45) : border),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => setState(() => open ? _open.remove(t.toolId) : _open.add(t.toolId)),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 9, 10, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              if (running)
-                const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: teal))
-              else
-                Icon(failed ? Icons.error_outline_rounded : d.icon, size: 16, color: accent),
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(color: surfaceAlt, borderRadius: BorderRadius.circular(6)),
+                child: running
+                    ? Padding(padding: const EdgeInsets.all(4), child: CircularProgressIndicator(strokeWidth: 2, color: teal))
+                    : Icon(d.icon, size: 15, color: failed ? rose : ink),
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(d.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ink)),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: ink)),
               ),
-              if (t.exitCode != null && t.exitCode != 0)
+              if (isEdit && (add > 0 || del > 0)) ...[
                 Container(
-                  margin: const EdgeInsets.only(right: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(color: roseBg, borderRadius: BorderRadius.circular(6)),
-                  child: Text('退出码 ${t.exitCode}', style: const TextStyle(fontSize: 10.5, color: rose)),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: greenBg, borderRadius: BorderRadius.circular(6)),
+                  child: Text.rich(TextSpan(children: [
+                    TextSpan(text: '+$add', style: TextStyle(color: pal.diffAdd)),
+                    TextSpan(text: '  -$del', style: TextStyle(color: pal.diffRemove)),
+                  ]), style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, fontFamily: monoFont)),
                 ),
-              Text(running ? '运行中' : (failed ? '失败' : '完成'),
-                  style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.w700)),
-              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: muted),
+                const SizedBox(width: 6),
+              ] else ...[
+                StatusBadge(kind, label),
+                const SizedBox(width: 2),
+              ],
+              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 20, color: muted),
             ]),
             if (isPlan)
               _PlanList(t.input)
             else if (!open && d.summary.trim().isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4, left: 24),
-                child: Text(d.summary.trim(),
-                    maxLines: 1,
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(color: codeBg, borderRadius: BorderRadius.circular(8)),
+                child: Text('${isShell ? '\$ ' : ''}${d.summary.trim()}',
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, fontFamily: 'monospace', color: muted)),
+                    style: TextStyle(fontSize: 12, height: 1.4, fontFamily: monoFont, color: ink)),
               ),
             if (open && !isPlan) ...[
               if (inputText.trim().isNotEmpty) _MonoBlock(title: '输入', body: inputText),
-              if (t.output.trim().isNotEmpty) _MonoBlock(title: '输出', body: t.output, diff: t.name == 'FileChanges'),
+              if (t.output.trim().isNotEmpty) _MonoBlock(title: '输出', body: t.output, diff: isEdit),
               if (t.output.trim().isEmpty && !running)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
                   child: Text('没有输出', style: TextStyle(fontSize: 12, color: muted)),
                 ),
             ],
@@ -690,7 +782,7 @@ class _MonoBlock extends StatelessWidget {
 
   Color? _fg(String line) {
     if (!diff) return null;
-    if (line.startsWith('+') && !line.startsWith('+++')) return const Color(0xFF2E7D4F);
+    if (line.startsWith('+') && !line.startsWith('+++')) return pal.diffAdd;
     if (line.startsWith('-') && !line.startsWith('---')) return rose;
     if (line.startsWith('@@')) return grape;
     return null;
@@ -703,7 +795,7 @@ class _MonoBlock extends StatelessWidget {
       padding: const EdgeInsets.only(top: 8),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Text(title, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: muted, letterSpacing: 1)),
+          Text(title, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: muted, letterSpacing: 1)),
           const Spacer(),
           MiniCopyButton(text: body),
         ]),
@@ -809,7 +901,7 @@ class WorkingIndicator extends StatelessWidget {
                 if (hint.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: Text(hint, style: const TextStyle(fontSize: 11.5, color: muted)),
+                    child: Text(hint, style: TextStyle(fontSize: 11.5, color: muted)),
                   ),
               ]),
             ),
@@ -837,11 +929,11 @@ class SendStopButtons extends StatelessWidget {
     this.enabled = true,
   });
 
-  Widget _btn({required Color color, required Widget child, VoidCallback? onTap, String? tip}) => Tooltip(
+  Widget _btn({required Color color, required Widget child, VoidCallback? onTap, String? tip, Color? side}) => Tooltip(
         message: tip ?? '',
         child: Material(
           color: color,
-          shape: const CircleBorder(),
+          shape: CircleBorder(side: side == null ? BorderSide.none : BorderSide(color: side)),
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: onTap == null
@@ -850,30 +942,31 @@ class SendStopButtons extends StatelessWidget {
                     HapticFeedback.lightImpact();
                     onTap();
                   },
-            child: SizedBox(width: 44, height: 44, child: Center(child: child)),
+            child: SizedBox(width: 42, height: 42, child: Center(child: child)),
           ),
         ),
       );
 
   @override
   Widget build(BuildContext context) {
+    final can = hasContent && enabled;
     final send = _btn(
-      color: hasContent && enabled ? ink : border,
+      color: can ? teal : surfaceAlt,
       tip: running ? '排队发送' : '发送',
-      onTap: hasContent && enabled ? onSend : null,
-      child: Icon(Icons.arrow_upward_rounded, color: hasContent && enabled ? Colors.white : muted, size: 22),
+      onTap: can ? onSend : null,
+      child: Icon(Icons.send_rounded, color: can ? pal.primaryText : faint, size: 20),
     );
     final stop = _btn(
-      color: rose,
+      color: surfaceAlt,
+      side: border,
       tip: '停止生成',
       onTap: stopping ? null : onStop,
       child: stopping
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Icon(Icons.stop_rounded, color: Colors.white, size: 24),
+          ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: muted))
+          : Icon(Icons.stop_rounded, color: ink, size: 22),
     );
     if (!running) return send;
-    if (!hasContent) return stop;
-    return Row(mainAxisSize: MainAxisSize.min, children: [send, const SizedBox(width: 6), stop]);
+    return Row(mainAxisSize: MainAxisSize.min, children: [stop, const SizedBox(width: 6), send]);
   }
 }
 
@@ -889,82 +982,138 @@ class PermissionCard extends StatefulWidget {
 
 class _PermissionCardState extends State<PermissionCard> {
   final _message = TextEditingController();
+  bool _note = false;
   @override
   void dispose() {
     _message.dispose();
     super.dispose();
   }
 
+  /// 命令类请求只显示命令本身；其他工具显示格式化后的参数。
+  (String, bool) _body(dynamic input) {
+    if (input is Map) {
+      final cmd = input['command'];
+      if (cmd is String && cmd.trim().isNotEmpty) return (cmd, true);
+      if (cmd is List && cmd.isNotEmpty) return (cmd.join(' '), true);
+    }
+    try {
+      return (input is String ? input : const JsonEncoder.withIndent('  ').convert(input), false);
+    } catch (_) {
+      return ('$input', false);
+    }
+  }
+
+  static final _risky = RegExp(r'\brm\s+-[a-z]*r|\bsudo\b|\bchmod\b|\bchown\b|\bmkfs\b|\bdd\s|git\s+push\s+.*--force|git\s+reset\s+--hard|curl\s.*\|\s*(sh|bash)');
+
   @override
   Widget build(BuildContext context) {
     final r = widget.request;
     final tool = r['toolName']?.toString() ?? '工具操作';
-    final input = r['input'] ?? r['toolInput'];
-    String pretty;
-    try {
-      pretty = input is String ? input : const JsonEncoder.withIndent('  ').convert(input);
-    } catch (_) {
-      pretty = '$input';
-    }
+    final (body, isCommand) = _body(r['input'] ?? r['toolInput']);
+    final risky = isCommand && _risky.hasMatch(body);
+    final reason = r['reason']?.toString() ?? '';
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        color: amberBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: amberLine),
+        color: surface,
+        borderRadius: BorderRadius.circular(Radii.card),
+        border: Border.all(color: risky ? rose.withValues(alpha: 0.5) : amberLine),
+        boxShadow: [BoxShadow(color: pal.shadow, blurRadius: 16, offset: const Offset(0, -2))],
       ),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
           Row(children: [
-            const Icon(Icons.verified_user_outlined, size: 18, color: amber),
+            Icon(Icons.gpp_maybe_rounded, size: 20, color: risky ? rose : amber),
             const SizedBox(width: 7),
-            Expanded(
-              child: Text('Codex 请求授权 · $tool',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: ink)),
-            ),
+            Expanded(child: Text('需要权限审批', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: ink))),
+            Text(tool, style: TextStyle(fontSize: 11.5, color: faint)),
           ]),
-          const Padding(
-            padding: EdgeInsets.only(top: 3),
-            child: Text('确认后它才会继续这一步。', style: TextStyle(fontSize: 12, color: muted)),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(reason.isNotEmpty ? reason : (isCommand ? 'Codex 请求执行以下命令：' : 'Codex 请求执行以下操作：'),
+                style: TextStyle(fontSize: 12.5, color: muted)),
           ),
-          if (pretty.trim().isNotEmpty && pretty != 'null')
+          if (body.trim().isNotEmpty && body != 'null')
             Flexible(
               child: Container(
+                width: double.infinity,
                 margin: const EdgeInsets.only(top: 8),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(9)),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: codeBg, borderRadius: BorderRadius.circular(10), border: Border.all(color: border)),
                 child: SingleChildScrollView(
-                  child: SelectableText(pretty,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12, height: 1.4, color: ink)),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    if (isCommand) ...[
+                      Icon(Icons.terminal_rounded, size: 15, color: muted),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: SelectableText(body,
+                          style: TextStyle(fontFamily: monoFont, fontSize: 12.5, height: 1.45, color: ink)),
+                    ),
+                  ]),
                 ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: TextField(
-              controller: _message,
-              style: const TextStyle(fontSize: 13),
-              decoration: const InputDecoration(isDense: true, hintText: '给 Codex 的留言（可空，例如拒绝原因）'),
+          if (risky)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(color: roseBg, borderRadius: BorderRadius.circular(10)),
+              child: Row(children: [
+                Icon(Icons.warning_amber_rounded, size: 16, color: rose),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text('这条命令可能删除文件或改动系统，风险较高，确认后再允许。',
+                      style: TextStyle(fontSize: 12, color: rose, fontWeight: FontWeight.w600)),
+                ),
+              ]),
             ),
-          ),
+          if (_note)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: TextField(
+                controller: _message,
+                autofocus: true,
+                style: TextStyle(fontSize: 13, color: ink),
+                decoration: const InputDecoration(isDense: true, hintText: '给 Codex 的留言（例如拒绝原因）'),
+              ),
+            )
+          else
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: muted, visualDensity: VisualDensity.compact, padding: EdgeInsets.zero),
+                onPressed: () => setState(() => _note = true),
+                icon: const Icon(Icons.edit_note_rounded, size: 16),
+                label: const Text('加一句留言', style: TextStyle(fontSize: 12)),
+              ),
+            ),
           Padding(
-            padding: const EdgeInsets.only(top: 10),
+            padding: const EdgeInsets.only(top: 6),
             child: Row(children: [
               Expanded(
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(foregroundColor: rose, side: const BorderSide(color: rose)),
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: surfaceAlt,
+                    foregroundColor: ink,
+                    minimumSize: const Size.fromHeight(46),
+                  ),
                   onPressed: () => widget.onAnswer(false, _message.text.trim()),
-                  child: const Text('拒绝'),
+                  child: const Text('拒绝', style: TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: FilledButton(
-                  style: FilledButton.styleFrom(backgroundColor: teal),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: risky ? rose : teal,
+                    minimumSize: const Size.fromHeight(46),
+                  ),
                   onPressed: () => widget.onAnswer(true, _message.text.trim()),
-                  child: const Text('允许'),
+                  child: const Text('允许', style: TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ),
             ]),
@@ -977,36 +1126,49 @@ class _PermissionCardState extends State<PermissionCard> {
 
 // ------------------------------------------------------------------ 模型 / 权限选择
 
-/// 输入框上方的一行小药丸：模型·推理强度、权限模式、上下文用量。
+/// 输入框上方一行：模型、推理强度、权限三个药丸，右侧是上下文占用环。
 class ComposerOptionsBar extends StatelessWidget {
   final CloudClient client;
   final bool showUsage;
-  const ComposerOptionsBar({super.key, required this.client, this.showUsage = true});
+  final EdgeInsets padding;
+  const ComposerOptionsBar({
+    super.key,
+    required this.client,
+    this.showUsage = true,
+    this.padding = const EdgeInsets.fromLTRB(12, 8, 12, 4),
+  });
 
-  Widget _pill({required IconData icon, required String text, required VoidCallback onTap, Color color = ink, Color? bg}) =>
-      Material(
-        color: bg ?? Colors.white,
-        shape: StadiumBorder(side: BorderSide(color: color == ink ? border : color.withValues(alpha: 0.5))),
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 14, color: color),
-              const SizedBox(width: 5),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 170),
-                child: Text(text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
-              ),
-              Icon(Icons.expand_more_rounded, size: 14, color: color),
-            ]),
-          ),
+  Widget _pill({
+    required IconData icon,
+    required String text,
+    required VoidCallback onTap,
+    Color? color,
+    Color? bg,
+    bool chevron = false,
+  }) {
+    final fg = color ?? ink;
+    return Material(
+      color: bg ?? surface,
+      shape: StadiumBorder(side: BorderSide(color: color == null ? border : fg.withValues(alpha: 0.45))),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 14, color: fg),
+            const SizedBox(width: 4),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 130),
+              child: Text(text,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: fg)),
+            ),
+            if (chevron) Icon(Icons.expand_more_rounded, size: 15, color: fg),
+          ]),
         ),
-      );
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1015,37 +1177,48 @@ class ComposerOptionsBar extends StatelessWidget {
     final budget = c.tokenBudget;
     final used = budget?['used'] is num ? (budget!['used'] as num).toDouble() : 0.0;
     final total = budget?['total'] is num ? (budget!['total'] as num).toDouble() : 0.0;
-    final pct = total > 0 ? (used / total * 100).clamp(0, 100).round() : null;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+    final pct = total > 0 ? (used / total * 100).clamp(0.0, 100.0) : null;
+    final (Color mColor, Color mBg) = mode.dangerous
+        ? (rose, roseBg)
+        : mode.value == 'acceptEdits'
+            ? (amber, amberBg)
+            : (green, greenBg);
+    return Padding(
+      padding: padding,
       child: Row(children: [
-        _pill(
-          icon: Icons.auto_awesome_rounded,
-          text: '${c.modelLabel()} · ${effortLabel(c.effort)}',
-          onTap: () => showModelSheet(context, c),
-        ),
-        const SizedBox(width: 8),
-        _pill(
-          icon: mode.dangerous ? Icons.lock_open_rounded : Icons.shield_outlined,
-          text: mode.label,
-          color: mode.dangerous ? rose : ink,
-          bg: mode.dangerous ? roseBg : null,
-          onTap: () => showPermissionSheet(context, c),
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              _pill(
+                icon: Icons.auto_awesome_rounded,
+                text: c.modelLabel(),
+                chevron: true,
+                onTap: () => showModelSheet(context, c),
+              ),
+              const SizedBox(width: 6),
+              _pill(
+                icon: Icons.bolt_rounded,
+                text: '推理·${effortLabel(c.effort)}',
+                onTap: () => showModelSheet(context, c),
+              ),
+              const SizedBox(width: 6),
+              _pill(
+                icon: mode.dangerous ? Icons.gpp_maybe_rounded : Icons.shield_outlined,
+                text: mode.short,
+                color: mColor,
+                bg: mBg,
+                onTap: () => showPermissionSheet(context, c),
+              ),
+            ]),
+          ),
         ),
         if (showUsage && pct != null) ...[
           const SizedBox(width: 8),
           Tooltip(
-            message: '上一轮上下文占用 ${used.round()} / ${total.round()} tokens',
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-              decoration: ShapeDecoration(
-                color: pct >= 80 ? amberBg : Colors.white,
-                shape: StadiumBorder(side: BorderSide(color: pct >= 80 ? amberLine : border)),
-              ),
-              child: Text('上下文 $pct%',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: pct >= 80 ? amber : muted)),
-            ),
+            message: '上下文占用 ${formatTokens(used)} / ${formatTokens(total)} tokens',
+            triggerMode: TooltipTriggerMode.tap,
+            child: ContextRing(percent: pct, size: 36),
           ),
         ],
       ]),
@@ -1089,30 +1262,30 @@ class _ModelSheetState extends State<_ModelSheet> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('模型', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
+        Text('模型', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
         if (c.running)
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(top: 4),
             child: Text('当前回复不受影响，从下一条消息开始生效。', style: TextStyle(fontSize: 12, color: amber)),
           ),
         const SizedBox(height: 10),
         Expanded(
           child: c.models.isEmpty
-              ? const Center(child: Text('服务器没有返回模型列表，将使用默认模型', style: TextStyle(color: muted)))
+              ? Center(child: Text('服务器没有返回模型列表，将使用默认模型', style: TextStyle(color: muted)))
               : ListView(children: [
                   for (final entry in groups.entries) ...[
                     Padding(
                       padding: const EdgeInsets.only(top: 6, bottom: 6),
                       child: Text(entry.key,
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: muted, letterSpacing: 0.5)),
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: muted, letterSpacing: 0.5)),
                     ),
                     for (final m in entry.value) _modelRow(m),
                   ],
                 ]),
         ),
         const SizedBox(height: 10),
-        const Text('推理强度', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ink)),
-        const Padding(
+        Text('推理强度', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ink)),
+        Padding(
           padding: EdgeInsets.only(top: 2, bottom: 8),
           child: Text('越高想得越久、越仔细，也越慢。', style: TextStyle(fontSize: 11.5, color: muted)),
         ),
@@ -1145,7 +1318,7 @@ class _ModelSheetState extends State<_ModelSheet> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
-        color: selected ? teal.withValues(alpha: 0.08) : Colors.white,
+        color: selected ? teal.withValues(alpha: 0.08) : surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
           side: BorderSide(color: selected ? teal : border, width: selected ? 1.4 : 1),
@@ -1163,11 +1336,11 @@ class _ModelSheetState extends State<_ModelSheet> {
                   if (desc.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
-                      child: Text(desc, style: const TextStyle(fontSize: 11.5, color: muted)),
+                      child: Text(desc, style: TextStyle(fontSize: 11.5, color: muted)),
                     ),
                 ]),
               ),
-              if (selected) const Icon(Icons.check_rounded, color: teal, size: 18),
+              if (selected) Icon(Icons.check_rounded, color: teal, size: 18),
             ]),
           ),
         ),
@@ -1185,8 +1358,8 @@ Future<void> showPermissionSheet(BuildContext context, CloudClient c) async {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('权限', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
-          const Padding(
+          Text('权限', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: ink)),
+          Padding(
             padding: EdgeInsets.only(top: 3, bottom: 12),
             child: Text('决定 Codex 能动哪些文件、能不能联网。只对这个会话生效。',
                 style: TextStyle(fontSize: 12, color: muted)),
@@ -1197,7 +1370,7 @@ Future<void> showPermissionSheet(BuildContext context, CloudClient c) async {
               child: Material(
                 color: m.value == c.permissionMode
                     ? (m.dangerous ? roseBg : teal.withValues(alpha: 0.08))
-                    : Colors.white,
+                    : surface,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                   side: BorderSide(
@@ -1220,7 +1393,7 @@ Future<void> showPermissionSheet(BuildContext context, CloudClient c) async {
                               style: TextStyle(
                                   fontSize: 14, fontWeight: FontWeight.w800, color: m.dangerous ? rose : ink)),
                           const SizedBox(height: 3),
-                          Text(m.detail, style: const TextStyle(fontSize: 12, height: 1.4, color: muted)),
+                          Text(m.detail, style: TextStyle(fontSize: 12, height: 1.4, color: muted)),
                         ]),
                       ),
                       if (m.value == c.permissionMode)

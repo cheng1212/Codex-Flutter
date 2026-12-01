@@ -130,6 +130,25 @@ class NoticeItem extends ChatItem {
   const NoticeItem(super.id, super.time, this.text, {this.neutral = false, this.retryable = false});
 }
 
+/// 一轮回复结束后的用量小字：输入（不含缓存）· 输出 · 缓存 · 用时。
+class UsageItem extends ChatItem {
+  final int input, output, cached;
+  final int? durationMs;
+  const UsageItem(super.id, super.time, {required this.input, required this.output, required this.cached, this.durationMs});
+
+  /// 服务端字段：inputTokens 含缓存命中，cachedTokens 是其中命中缓存的部分。
+  static UsageItem? fromBudget(String id, DateTime? time, Map budget) {
+    int n(dynamic v) => v is num ? v.round() : int.tryParse('${v ?? ''}') ?? 0;
+    final input = n(budget['inputTokens']);
+    final cached = n(budget['cachedTokens']);
+    final output = n(budget['outputTokens']);
+    if (input + output <= 0) return null;
+    final d = budget['durationMs'];
+    return UsageItem(id, time,
+        input: (input - cached).clamp(0, input), output: output, cached: cached, durationMs: d is num ? d.round() : null);
+  }
+}
+
 DateTime? parseTime(dynamic v) {
   if (v is String && v.isNotEmpty) return DateTime.tryParse(v)?.toLocal();
   if (v is int) return DateTime.fromMillisecondsSinceEpoch(v);
@@ -245,6 +264,10 @@ ChatItem? itemFromMessage(Map<String, dynamic> e, {required String fallbackId}) 
     case 'error':
       final text = e['content']?.toString() ?? e['error']?.toString() ?? '未知错误';
       return NoticeItem(id, time, text, retryable: true);
+    case 'status':
+      if (e['text'] == 'turn_usage' && e['tokenBudget'] is Map) {
+        return UsageItem.fromBudget(id, time, e['tokenBudget'] as Map);
+      }
   }
   return null;
 }
@@ -376,6 +399,14 @@ class ChatTimeline {
     items.add(item);
   }
 
+  /// 实时回合结束时的用量（status/token_budget）
+  void addUsage(Map budget) {
+    final item = UsageItem.fromBudget(nextId('u'), DateTime.now(), budget);
+    if (item == null) return;
+    if (streaming.isNotEmpty) flushStreaming();
+    items.add(item);
+  }
+
   void addNotice(String text, {bool neutral = false, bool retryable = false}) {
     items.add(NoticeItem(nextId('n'), DateTime.now(), text, neutral: neutral, retryable: retryable));
   }
@@ -411,7 +442,10 @@ class PermissionModeInfo {
   final String label;
   final String detail;
   final bool dangerous;
-  const PermissionModeInfo(this.value, this.label, this.detail, {this.dangerous = false});
+
+  /// 输入框上方药丸里的短名
+  final String short;
+  const PermissionModeInfo(this.value, this.label, this.detail, {this.dangerous = false, required this.short});
 }
 
 const kPermissionModes = [
@@ -419,17 +453,20 @@ const kPermissionModes = [
     'default',
     '工作区 · 越权拦截',
     '只能读写项目目录；需要越出工作区（装依赖、联网、改系统文件）的操作会被拦下并告诉你。',
+    short: '读写权限',
   ),
   PermissionModeInfo(
     'acceptEdits',
     '工作区 · 自动执行',
     '同样只在项目目录内工作，但不再申请提权，适合放手让它连续改代码。',
+    short: '自动执行',
   ),
   PermissionModeInfo(
     'bypassPermissions',
     '完全访问',
     '关闭沙箱，可访问整台电脑和网络。只在你信任这次任务时使用。',
     dangerous: true,
+    short: '完全访问',
   ),
 ];
 

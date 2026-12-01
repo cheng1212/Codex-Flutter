@@ -254,6 +254,10 @@ async function getCodexSessionMessages(
     const completedExecCalls = new Set<string>();
     const subagentsByCallId = new Map<string, CodexSubagentRecord>();
     const subagentsByPath = new Map<string, CodexSubagentRecord>();
+    // 每轮用量：累计值在两次 task_complete 之间的差，配上本轮用时
+    const usageTotals = { input: 0, cached: 0, output: 0, reasoning: 0 };
+    const usageAtTurnStart = { ...usageTotals };
+    let turnStartedAt: string | null = null;
     const fileStream = fsSync.createReadStream(sessionFilePath);
     const rl = readline.createInterface({
       input: fileStream,
@@ -271,11 +275,42 @@ async function getCodexSessionMessages(
           const info = entry.payload.info as AnyRecord;
           if (info.total_token_usage) {
             const usage = info.total_token_usage as AnyRecord;
+            usageTotals.input = Number(usage.input_tokens) || 0;
+            usageTotals.cached = Number(usage.cached_input_tokens) || 0;
+            usageTotals.output = Number(usage.output_tokens) || 0;
+            usageTotals.reasoning = Number(usage.reasoning_output_tokens) || 0;
             tokenUsage = {
               used: usage.total_tokens || 0,
               total: info.model_context_window || 200000,
             };
           }
+        }
+
+        if (entry.type === 'event_msg' && entry.payload?.type === 'task_started') {
+          turnStartedAt = entry.timestamp || null;
+          Object.assign(usageAtTurnStart, usageTotals);
+        }
+
+        if (entry.type === 'event_msg' && entry.payload?.type === 'task_complete') {
+          const inputTokens = Math.max(0, usageTotals.input - usageAtTurnStart.input);
+          const outputTokens = Math.max(0, usageTotals.output - usageAtTurnStart.output);
+          if (inputTokens + outputTokens > 0) {
+            const started = turnStartedAt ? new Date(turnStartedAt).getTime() : NaN;
+            const ended = entry.timestamp ? new Date(entry.timestamp).getTime() : NaN;
+            messages.push({
+              type: 'turn_usage',
+              timestamp: entry.timestamp,
+              usage: {
+                inputTokens,
+                outputTokens,
+                cachedTokens: Math.max(0, usageTotals.cached - usageAtTurnStart.cached),
+                reasoningTokens: Math.max(0, usageTotals.reasoning - usageAtTurnStart.reasoning),
+                durationMs: Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, ended - started) : null,
+              },
+            });
+          }
+          Object.assign(usageAtTurnStart, usageTotals);
+          turnStartedAt = null;
         }
 
         if (
@@ -852,6 +887,18 @@ export class CodexSessionsProvider implements IProviderSessions {
             toolId: baseId,
           })];
       }
+    }
+
+    if (raw.type === 'turn_usage') {
+      return [createNormalizedMessage({
+        id: baseId,
+        sessionId,
+        timestamp: ts,
+        provider: PROVIDER,
+        kind: 'status',
+        text: 'turn_usage',
+        tokenBudget: raw.usage,
+      })];
     }
 
     if (raw.type === 'turn_complete') {

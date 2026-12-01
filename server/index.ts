@@ -37,6 +37,7 @@ import {
     stopAllPlugins,
 } from './modules/plugins/index.js';
 import providerRoutes from './modules/providers/provider.routes.js';
+import usageRoutes from './modules/usage/usage.routes.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { initializeDatabase, sessionsDb } from './modules/database/index.js';
@@ -156,6 +157,9 @@ app.use('/api/plugins', authenticateToken, pluginsRoutes);
 
 // Unified provider MCP routes (protected)
 app.use('/api/providers', authenticateToken, providerRoutes);
+
+// Token 用量统计（读 Codex rollout）
+app.use('/api/usage', authenticateToken, usageRoutes);
 
 // Codex Flutter has no web frontend: the Android client talks to /api and /ws only.
 app.use((req, res) => {
