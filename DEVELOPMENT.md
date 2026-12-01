@@ -47,3 +47,13 @@ Another developer should run their own backend and log into Codex locally. Your 
 ## Validation and limits
 
 Recent backend build and regression run: 348 passed, 2 skipped. Later chat changes passed TypeScript checks and Codex history tests. Two sequential real WebSocket calls confirmed gpt-6.1-sol then gpt-5.6-sol routing and accepted/stream/end/complete events. Latest Android version is 1.5.0+7; no physical-device UI acceptance test has been completed. Development dependency audit still reports issues; production-only audit reported zero at review time.
+
+## Mobile chat (1.6.0)
+
+The chat screen lives in mobile/lib/chat/ and follows the interaction design of Claude-Flutter's chat page while talking only to this repository's own server API.
+
+- chat_state.dart: pure Dart timeline (no Flutter). Converts REST history and WebSocket events into rows: user bubbles with a delivery state (queued, waiting for connection, sending, delivered, failed), assistant Markdown, thinking, tool cards (same toolId updates in place), notices. Covered by test/chat_state_test.dart.
+- cloud_client.dart: run phase (idle, sending, accepted, working, replying, stopping), 15 s acknowledgement timeout that turns a bubble into "failed, retry", an outbox that queues messages while a run is active or the socket is down and flushes them on complete / reconnect, interrupt-and-send, exponential reconnect (1–10 s) with resubscribe, per-session model / effort / permissionMode saved in secure storage and sent with every chat.send.
+- chat_page.dart / chat_widgets.dart: reverse list anchored at the newest message, day separators, "n new messages" jump button, working indicator with elapsed time, connection banner with manual reconnect, permission card, model sheet (grouped, with descriptions and effort chips) and permission sheet (default / acceptEdits / bypassPermissions, the last one behind a confirmation).
+
+Run flutter analyze and flutter test in mobile/. If the test runner fails with a WebSocket 404 behind an HTTP proxy, set NO_PROXY=127.0.0.1,localhost.

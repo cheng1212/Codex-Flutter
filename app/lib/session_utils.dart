@@ -1,0 +1,219 @@
+// 会话列表状态徽章与筛选(Dart,与 Flutter 页面解耦,可单测)。
+
+/// 筛选维度(对应参考稿 chips:全部/置顶/归档/项目)。
+enum SessionFilter { all, pinned, archived, project }
+
+/// 「未分类」哨兵:项目 tab 点未分类卡片时作为 project 传入,
+/// filterSessions 据此只保留没有项目归属的会话(AppBar 显示为「未分类」)。
+const String kUncategorizedProject = '__uncategorized__';
+
+/// 兼容读取:服务端 snake_case / 部分客户端 camelCase。
+dynamic fieldOf(Map<String, dynamic> s, List<String> keys) {
+  for (final k in keys) {
+    final v = s[k];
+    if (v != null) return v;
+  }
+  return null;
+}
+
+/// Token 数按量级自适应单位(不是一律转兆):
+/// <1000 原数(`872`);百万内 K(`1.2K`/`482K`);十亿内 M 即兆(`12.3M`/`104.8M`);
+/// 再往上 G。数值 ≥100(该单位)取整,否则留一位小数。
+String fmtTokens(num n) {
+  if (n < 1000) return '$n';
+  String f(double v) => v >= 100 ? v.round().toString() : v.toStringAsFixed(1);
+  if (n < 1000000) return '${f(n / 1000)}K';
+  if (n < 1000000000) return '${f(n / 1000000)}M';
+  return '${f(n / 1000000000)}G';
+}
+
+List<String> tagsOf(Map<String, dynamic> s) {
+  final raw = fieldOf(s, ['tags']);
+  if (raw is List) return [for (final t in raw) '$t'];
+  if (raw is String && raw.isNotEmpty) {
+    try {
+      final decoded = raw.replaceAll('&#39;', "'").replaceAll('&quot;', '"');
+      if (decoded.startsWith('[')) {
+        final inner = decoded.substring(1, decoded.length - 1);
+        if (inner.trim().isEmpty) return const [];
+        return inner.split(',').map((e) => e.trim().replaceAll('"', '').replaceAll("'", '')).where((e) => e.isNotEmpty).toList();
+      }
+    } catch (_) {
+      return const [];
+    }
+  }
+  return const [];
+}
+
+/// 状态徽章:label + 语义色(kind 与 theme.dart 角色色对应)。
+({String label, String kind})? statusBadgeOf(Map<String, dynamic> s) {
+  if (fieldOf(s, ['isRunning']) == true) return (label: '进行中', kind: 'running');
+  switch ('${fieldOf(s, ['last_status', 'lastStatus']) ?? ''}') {
+    case 'success':
+      return (label: '已完成', kind: 'done');
+    case 'error':
+      return (label: '失败', kind: 'failed');
+    case 'aborted':
+    case 'interrupted':
+      return (label: '已暂停', kind: 'paused');
+    default:
+      return (label: '已结束', kind: 'ended');
+  }
+}
+
+bool _archivedOf(Map<String, dynamic> s) {
+  final v = fieldOf(s, ['archived']);
+  return v == 1 || v == true;
+}
+
+bool _pinnedOf(Map<String, dynamic> s) {
+  final v = fieldOf(s, ['isPinned', 'is_pinned']);
+  return v == 1 || v == true;
+}
+
+/// 按维度 + 关键词过滤(标题/预览/项目名/模型包含,大小写不敏感)。
+List<Map<String, dynamic>> filterSessions(
+  List<Map<String, dynamic>> sessions, {
+  required SessionFilter filter,
+  String? query,
+  String? project,
+}) {
+  final q = (query ?? '').trim().toLowerCase();
+  bool matchQuery(Map<String, dynamic> s) {
+    if (q.isEmpty) return true;
+    final preview = '${fieldOf(s, ['last_preview', 'lastMessage', 'last_message'])}';
+    final hay = '${s['title'] ?? ''} $preview ${s['project'] ?? ''} ${s['model'] ?? ''} ${tagsOf(s).join(' ')}'.toLowerCase();
+    return hay.contains(q);
+  }
+
+  return sessions.where((s) {
+    final archived = _archivedOf(s);
+    switch (filter) {
+      case SessionFilter.all:
+        if (archived) return false;
+      case SessionFilter.pinned:
+        if (archived || !_pinnedOf(s)) return false;
+      case SessionFilter.archived:
+        if (!archived) return false;
+      case SessionFilter.project:
+        if (archived) return false;
+        if (project == kUncategorizedProject) {
+          if ('${s['project'] ?? ''}'.isNotEmpty) return false; // 未分类 = 无项目归属
+        } else if (project != null && '${s['project'] ?? ''}' != project) {
+          return false;
+        }
+    }
+    return matchQuery(s);
+  }).toList();
+}
+
+/// 倒计时格式:1天2小时 / 2小时03分 / 5分12秒 / 8秒。
+String formatCountdown(Duration d) {
+  if (d.isNegative) return '已到点';
+  if (d.inDays > 0) return '${d.inDays}天${d.inHours % 24}小时';
+  if (d.inHours > 0) return '${d.inHours}小时${(d.inMinutes % 60).toString().padLeft(2, '0')}分';
+  if (d.inMinutes > 0) return '${d.inMinutes}分${(d.inSeconds % 60).toString().padLeft(2, '0')}秒';
+  return '${d.inSeconds}秒';
+}
+
+String _clock(DateTime t) =>
+    '${t.month}月${t.day}日 ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+/// 定时任务下次触发文案:本地钟表时刻 + 剩余倒计时;
+/// 已过点只给时刻(服务端调度器下次扫描时补触发);空/坏值给「无排期」。
+String cronNextLabel(String? nextFireIso, DateTime now) {
+  final t = DateTime.tryParse(nextFireIso ?? '')?.toLocal();
+  if (t == null) return '无排期';
+  final d = t.difference(now);
+  return d.isNegative ? _clock(t) : '${_clock(t)} · ${formatCountdown(d)}后';
+}
+
+/// 循环任务的 7 天自动过期文案;一次性任务/无创建时间不显示(返回 null)。
+String? cronExpiryLabel(String? createdAtIso, {required bool recurring}) {
+  if (!recurring) return null;
+  final t = DateTime.tryParse(createdAtIso ?? '')?.toLocal();
+  if (t == null) return null;
+  return '${_clock(t.add(const Duration(days: 7)))} 自动过期';
+}
+
+/// 会话相位:状态 chip 与发送/停止按钮的唯一判据。
+/// 连接不在位时一律「断线」——运行中状态在断网期间会冻结成假象
+/// (complete 事件永远到不了),此时停止无效、发送必败,UI 不许装作还在运行。
+String chatPhase({required bool running, required bool hasPermission, required bool socketOpen}) {
+  if (!socketOpen) return 'reconnecting';
+  if (hasPermission) return 'permission';
+  if (running) return 'running';
+  return 'idle';
+}
+
+/// 项目 cwd 拼接:分隔符认服务器的(总目录里带 \ 就是 Windows 路径),
+/// 手机端是 Android,不能用本机分隔符。
+String joinProjectCwd(String root, String name) {
+  if (root.isEmpty) return name;
+  if (root.endsWith('\\') || root.endsWith('/')) return '$root$name';
+  final sep = root.contains('\\') ? '\\' : '/';
+  return '$root$sep$name';
+}
+
+/// 推理强度中文标签(Codex model_reasoning_effort 取值)。
+const Map<String, String> kEffortLabels = {
+  'none': '关',
+  'minimal': '最低',
+  'low': '低',
+  'medium': '中',
+  'high': '高',
+  'xhigh': '极高',
+  'max': '最大',
+  'ultra': '超高',
+};
+
+/// 服务端 /api/models/grouped 里该模型声明的推理强度(efforts);找不到返回 null。
+List<String>? effortsOf(List<Map<String, dynamic>> groups, String modelId) {
+  for (final g in groups) {
+    final models = g['models'];
+    if (models is! List) continue;
+    for (final m in models) {
+      if (m is Map && '${m['id']}' == modelId) {
+        final e = m['efforts'];
+        if (e is List) return [for (final x in e) if (x is String && x.isNotEmpty) x];
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/// 「思考等级」= Codex 的推理强度(reasoning effort),选项随模型变:
+/// 优先用服务端给的该模型可选值(来自 ~/.codex/models_cache.json),拿不到退回 低/中/高/极高。
+/// value 原样随 chat.send 的 options.thinking 发给服务端;不选(null)= 模型默认强度。
+List<(String, String)> thinkingOptionsFor(String modelId, {List<String>? efforts}) {
+  final list = (efforts == null || efforts.isEmpty) ? const ['low', 'medium', 'high', 'xhigh'] : efforts;
+  return [for (final e in list) (kEffortLabels[e] ?? e, e)];
+}
+
+/// 权限模式(Codex 语义,服务端据此选沙箱):(取值, 短标签, 说明)。
+/// - default:workspace-write 沙箱自动跑,越界写/联网被拦 → 回合末弹「放开沙箱」卡,批准后以完全访问重试;
+/// - plan:read-only 沙箱只出计划,回合末弹「批准计划」卡,批准后切回 default 执行;
+/// - dontAsk:同样 workspace-write 沙箱,被拦就拦了,不弹提权卡;
+/// - bypassPermissions:danger-full-access,不设沙箱,MCP 工具自动批准。
+const List<(String, String, String)> kPermissionModes = [
+  ('default', '工作区沙箱', '工作区内读写自动跑;越界写或联网被拦时,回合结束弹「放开沙箱」卡,批准后重试'),
+  ('plan', '计划模式', '只读调研、先出计划,批准后再动手'),
+  ('dontAsk', '沙箱不提权', '同样在工作区沙箱里跑,被拦就算了,不弹「放开沙箱」卡'),
+  ('bypassPermissions', '完全访问', '不设沙箱,命令和 MCP 工具全部放行,慎用'),
+];
+
+/// 归一权限模式:四个有效值原样;旧版存下的 acceptEdits/auto、空值与未知值 → default。
+String normalizePermissionMode(Object? mode) {
+  final m = mode == null ? '' : '$mode';
+  for (final (value, _, _) in kPermissionModes) {
+    if (value == m) return m;
+  }
+  return 'default';
+}
+
+/// 权限模式短标签(先归一)。
+String permissionModeLabel(Object? mode) {
+  final m = normalizePermissionMode(mode);
+  return kPermissionModes.firstWhere((e) => e.$1 == m).$2;
+}
