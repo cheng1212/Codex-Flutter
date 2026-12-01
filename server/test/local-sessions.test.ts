@@ -127,6 +127,14 @@ describe('importLocalSessions', () => {
     expect(getSessionByProviderSessionId(db, e)).toBeUndefined();
   });
 
+  it('session_meta 首行超过 256KB(超长 base_instructions)照样识别导入', () => {
+    const db = openDb(':memory:');
+    const tid = randomUUID();
+    appendRollout(sessions, tid, [user('长指令会话')], { base_instructions: { text: 'x'.repeat(400 * 1024) } });
+    expect(importLocalSessions(db).imported).toBe(1);
+    expect(getSessionByProviderSessionId(db, tid)?.title).toBe('长指令会话');
+  });
+
   it('空转录(没有可显示的消息)不导入', () => {
     const db = openDb(':memory:');
     appendRollout(sessions, randomUUID(), [line('event_msg', { type: 'task_started' })]);

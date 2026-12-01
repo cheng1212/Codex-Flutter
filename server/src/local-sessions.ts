@@ -218,14 +218,52 @@ export function isTranscriptActive(
 
 type Meta = { id: string; cwd: string; parentId: string | null; nickname: string; role: string; depth: number; isSubagent: boolean };
 
-function readMeta(file: string): Meta | null {
+/** 读文件首行(session_meta):分块读到第一个换行为止,上限 maxBytes;读不全返回 null。 */
+function readFirstLine(file: string, maxBytes = 4 * 1024 * 1024): string | null {
   let fd: number | undefined;
   try {
-    // session_meta 是首行,但带完整 base_instructions,可能几十 KB:读前 256KB 足够
     fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(256 * 1024);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const first = buf.toString('utf8', 0, n).split(/\r?\n/)[0];
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.alloc(64 * 1024);
+    while (total < maxBytes) {
+      const n = fs.readSync(fd, buf, 0, buf.length, total);
+      if (n <= 0) break;
+      const nl = buf.subarray(0, n).indexOf(0x0a);
+      if (nl >= 0) {
+        chunks.push(Buffer.from(buf.subarray(0, nl)));
+        return Buffer.concat(chunks).toString('utf8');
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      total += n;
+    }
+    // 没换行:整份文件就一行(刚写完首行)也算数;超上限放弃
+    return total < maxBytes && total > 0 ? Buffer.concat(chunks).toString('utf8') : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
+ * session_meta 解析结果按路径缓存:首行写下后不再变,而会话列表(子代理计数)/子代理面板
+ * 每次都要扫全盘 rollout —— 不缓存的话每个文件都要重读几十 KB 的 base_instructions。
+ * 只缓存成功结果(新文件首行可能还没写完)。
+ */
+const metaCache = new Map<string, Meta>();
+
+function readMeta(file: string): Meta | null {
+  const cached = metaCache.get(file);
+  if (cached) return cached;
+  const meta = parseMeta(readFirstLine(file));
+  if (meta) metaCache.set(file, meta);
+  return meta;
+}
+
+function parseMeta(first: string | null): Meta | null {
+  if (!first) return null;
+  try {
     const obj = JSON.parse(first) as AnyRecord;
     if (obj.type !== 'session_meta') return null;
     const p = (obj.payload ?? {}) as AnyRecord;
@@ -245,8 +283,6 @@ function readMeta(file: string): Meta | null {
     };
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
