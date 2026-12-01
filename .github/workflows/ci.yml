@@ -1,0 +1,50 @@
+# 两端 CI:push/PR 涉及 app/ 或 server/ 时自动跑(沿用 Claude-Flutter 的门禁;本仓库没有 web/)。
+# 版本锁:Flutter 3.44.0 stable;Node 22 LTS。
+name: ci
+
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'server/**'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'server/**'
+      - '.github/workflows/ci.yml'
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.0
+          channel: stable
+          cache: true
+      - working-directory: app
+        run: flutter pub get
+      - working-directory: app
+        run: flutter analyze --no-pub
+      - working-directory: app
+        run: flutter test
+
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - working-directory: server
+        run: npm ci
+      - working-directory: server
+        run: npx tsc --noEmit
+      - working-directory: server
+        run: npx vitest run

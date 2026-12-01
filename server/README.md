@@ -1,57 +1,142 @@
-# zcode-server
+# codex-flutter-server
 
-手机上用 Claude Code 的本地后端:包装 `@anthropic-ai/claude-agent-sdk`,把 CLI 消息流翻译成 WebSocket 事件。
+手机上用 Codex 的本地后端：包装 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)（底层 `codex exec`），把 Codex 的 `ThreadEvent` 流翻译成 App 的 WebSocket 事件。对外协议与 Claude-Flutter 的 zcode-server 一致，App 不需要按 SDK 分支。
+
+## 前提
+
+- Node.js ≥ 20
+- 本机 Codex CLI 已登录：`codex login`（ChatGPT 账号或 API key）。服务端复用 `~/.codex/` 下的登录、`config.toml`、`models_cache.json` 与 `sessions/`（`CODEX_HOME` 可改位置）
+- SDK 自带对应平台的 codex 可执行文件；要用自己装的版本可设 `CODEX_CLI_PATH`
 
 ## 启动
 
-```powershell
-cd D:\cheng\zcode\server
+```bash
+cd server
 npm install
-npm start          # tsx src/index.ts,监听 0.0.0.0:5190
+npm start          # tsx src/index.ts,监听 0.0.0.0:3005
+npm run dev        # tsx watch
 ```
 
-- Token:首次启动自动生成,存 `~/.zcode-server/config.json`(也可用 `ZCODE_TOKEN` 环境变量覆盖)
-- 数据库:`~/.zcode-server/zcode.db`(WAL;会话/消息/run 三表)
-- 模型路由:只读复用 `~/litellm/claude-routes.json`;只有显式列出的模型才路由,`default` 与未知模型走 CLI 自己的端点
-- 端口:`ZCODE_PORT`(默认 5190);CLI 路径:`CLAUDE_CLI_PATH`(默认 where.exe 解析,兼容 npm `.cmd` wrapper)
+- **令牌**：首次启动随机生成，存 `~/.codex-flutter-server/config.json`（`CODEXF_TOKEN` 覆盖）。App 登录页填 `http://<电脑IP>:3005` + 令牌；弱令牌（如 `123456`、不足 24 位）启动时告警
+- **数据库**：`~/.codex-flutter-server/codex-flutter.db`（SQLite WAL：会话 / 消息 / run / 定时任务）
+- **本机会话导入**：启动后异步扫描 `~/.codex/sessions` 的 rollout，导入为 `source=local` 会话；子代理按 `parent_thread_id` 归到父会话
 
-## REST(Bearer token)
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `CODEXF_PORT` | `3005` | HTTP + WebSocket 端口（同一端口） |
+| `CODEXF_TOKEN` | 自动生成 | 访问令牌 |
+| `CODEXF_DATA_DIR` | `~/.codex-flutter-server` | 数据/配置目录 |
+| `CODEXF_PROJECTS_ROOT` | `~/codex-projects` | 项目根目录：子文件夹 = 项目 |
+| `CODEXF_PUBLIC_DIR` | `<data>/public` | 免鉴权静态分发（`/download/:name`，放 APK） |
+| `CODEXF_WEB_DIR` | `<data>/web` | 可选：目录非空则挂 SPA 静态托管 |
+| `CODEXF_CODEX_ROUTES_PATH` | `~/litellm/codex-routes.json` | 自定义模型路由表（可选） |
+| `CODEXF_APPROVAL_TIMEOUT_MS` | `600000` | 「放开沙箱」卡超时与静默看门狗间隔（问询卡 / 计划卡不超时） |
+| `CODEXF_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | CORS 白名单（只影响浏览器；App 不受限），逗号分隔，`*` 全放行 |
+| `CODEX_HOME` | `~/.codex` | Codex CLI 目录 |
+| `CODEX_CLI_PATH` | SDK 自带 | codex 可执行文件覆盖 |
+
+`CODEXF_URL` / `CODEXF_SESSION_ID` 由服务端注入给手机桥 MCP 子进程，不需要手动设。
+
+## 模型
+
+- **默认**：不传 `--model`，用 `~/.codex/config.toml` 的 `model`
+- **官方目录**：读 `~/.codex/models_cache.json`（含每个模型支持的 reasoning effort）；缓存没生成时退回内置目录
+- **自定义路由**：`codex-routes.json` 的 `routes` / `providers`，只有显式列出的模型才注入 `model_provider`，按 provider 分组显示
+- App 的「思考等级」= `model_reasoning_effort`，选项取该模型声明的 efforts
+
+## 权限模式 → 沙箱
+
+`codex exec` 没有逐次审批回调（approval policy 只能是 never），所以权限模式映射为沙箱：
+
+| permissionMode | 沙箱 | 回合末 |
+|---|---|---|
+| `default` | `workspace-write` | 有操作被沙箱拦下（读 rollout 判定）→ 弹「放开沙箱」卡；允许则以 `danger-full-access` 重跑一轮，「本会话总是允许」后整个会话都给完全访问（内存态，重启即清） |
+| `plan` | `read-only` + 计划前缀 | 弹「批准计划」卡（`ExitPlanMode`）；批准后会话落库切回 `default` 执行，拒绝带反馈则重新出计划 |
+| `dontAsk` | `workspace-write` | 被拦就算了，不弹卡 |
+| `bypassPermissions` | `danger-full-access` | 无；MCP 工具自动批准 |
+
+旧库 / 旧客户端的 `acceptEdits`、`auto` 归一成 `default`（启动迁移 + PATCH 归一）。
+
+## 手机桥 MCP
+
+每轮 `codex exec` 的 `--config` 挂上 `mcp/codex-flutter-mcp.mjs`（零依赖 stdio JSON-RPC），给模型补上：
+
+- `AskUserQuestion`：手机弹问询卡，阻塞到作答
+- `CronCreate` / `CronDelete` / `CronList`：定时任务存进 `crons` 表，服务端调度器每 30s 扫描到点触发（会话在跑则跳过本轮，一次性任务触发即删）
+
+## REST（Bearer token）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | /api/health | 免鉴权 |
-| GET | /api/models | `["default", ...自定义模型]` |
-| GET/POST | /api/sessions | 列表(置顶优先/最近优先)/ 新建 `{title, cwd, model}` |
-| GET/PATCH/DELETE | /api/sessions/:id | 详情 / 改(title,isPinned,model,permissionMode,cwd)/ 删除(级联) |
-| GET | /api/sessions/:id/messages | `?limit=&offset=`,seq 倒序 |
+| GET | /api/health | 免鉴权：版本、在跑数、弱令牌标记 |
+| GET | /api/models · /api/models/grouped | 模型列表 / 分组（带 efforts） |
+| GET/POST | /api/sessions | 列表 / 新建 `{title, cwd, model}` |
+| GET/PATCH/DELETE | /api/sessions/:id | 详情 / 改（title, isPinned, model, permissionMode, cwd, archived, tags）/ 删除 |
+| GET | /api/sessions/:id/messages | 分页历史 |
+| POST | /api/sessions/:id/reload · /fork · /ask | 从 rollout 重载 / 复制会话 / 问询应答 |
+| GET | /api/sessions/:id/export · /usage · /subagents · /backgrounds | 导出 Markdown / 会话用量 / 子代理 / 后台任务 |
+| POST | /api/sessions/:id/files · /upload/* | 文件上传（整包 / 分块续传） |
+| POST | /api/sessions/import-local · /api/sessions/batch-delete | 导入本机会话 / 批量删除 |
+| GET/POST | /api/projects · PATCH/DELETE /api/projects/:name | 项目目录 |
+| GET/POST/PATCH/DELETE | /api/crons… | 定时任务（含立即运行、运行记录） |
+| GET | /api/usage | 全局用量统计（token） |
+| POST | /api/server/restart | 远程重启服务 |
 
-## WebSocket 协议(ws://host:5190)
+## WebSocket 协议（ws://host:3005）
 
-客户端 → 服务端:
+客户端 → 服务端：
 
 ```jsonc
 { "type": "auth", "token": "..." }
 { "type": "ping" }
 { "type": "chat.subscribe", "sessions": [{ "sessionId": "...", "lastSeq": 0 }] }
-{ "type": "chat.send", "sessionId": "...", "content": "...", "options": { "model": "...", "permissionMode": "..." } }
-{ "type": "chat.permission-response", "sessionId": "...", "requestId": "...", "allow": true, "message": "" }
+{ "type": "chat.send", "sessionId": "...", "content": "...", "images": ["data:image/..."],
+  "options": { "model": "...", "permissionMode": "...", "thinking": "high" } }
+{ "type": "chat.permission-response", "sessionId": "...", "requestId": "...", "allow": true, "message": "", "rememberTool": false }
 { "type": "chat.abort", "sessionId": "..." }
 ```
 
-服务端 → 客户端事件(均带 `seq` 与 `sessionId`,seq 跨 run 单调递增):
+服务端 → 客户端事件（持久化事件带 `seq`，跨 run 单调递增）：
 
 | kind | 说明 |
 |---|---|
-| authenticated / pong / subscribed / replay | 握手与重连补发(replay.events 为环形缓冲最近 1000 条) |
-| session_created | CLI 首轮返回 providerSessionId(自动落库,resume 用) |
-| text / thinking / tool_use / tool_result / error | 消息体(持久化) |
-| stream_delta / thinking_delta | 增量流(不持久化) |
-| permission_request | 审批请求 `{requestId, toolName, input}`;普通工具 10 分钟超时自动 deny,AskUserQuestion/ExitPlanMode 无限等 |
-| usage | `{inputTokens, outputTokens, totalCostUsd, durationMs}` |
-| complete | 终态 `{exitCode, aborted}`;每 run 恰好一条 |
+| authenticated / pong / subscribed / replay | 握手与重连补发（`subscribed.pending` 带待审批清单） |
+| session_created | Codex 线程 id（落库，resume 用） |
+| text / thinking / tool_use / tool_result / error | 消息体（持久化）。同一 `toolId` 的 `tool_use` 重发 = 原地更新（todo_list → `update_plan`） |
+| stream_delta / thinking_delta | 增量流（不持久化） |
+| permission_request / permission_resolved | 「放开沙箱」/「批准计划」/ 问询卡 |
+| usage / context_usage / context_compacted | 用量（`totalCostUsd` 恒 0）、实时上下文、压缩边界 |
+| complete | 终态 `{exitCode, aborted}`，每 run 恰好一条 |
+| sessions_dirty | 无 seq 广播：会话列表变了 |
 
-## 语义要点
+## Codex → App 事件映射
 
-- 后台工作保活:Bash(run_in_background)/Monitor/ScheduleWakeup/CronCreate/TaskCreate 触发时,result 后 stdin 保持挂起等后续轮,ceiling 30 分钟兜底;新 send 取代旧流
-- 中止:chat.abort → CLI interrupt → `complete{aborted:true}`
-- 会话恢复:重连后 `chat.subscribe{lastSeq}` 补发缺口;历史消息走 REST
+| Codex item | App 工具卡 |
+|---|---|
+| agent_message / reasoning | text / thinking（增量走 delta） |
+| command_execution | `Bash` |
+| file_change | `apply_patch`（结果为补丁 diff，取自 rollout） |
+| mcp_tool_call | `mcp__<server>__<tool>` |
+| web_search | `WebSearch` |
+| todo_list | `update_plan`（同 id 重发） |
+| collab_tool_call: spawn_agent | `Task`（子代理面板） |
+
+## 测试
+
+```bash
+npx tsc --noEmit && npx vitest run
+node scripts/smoke.mjs <sessionId>         # 对活服务端跑一轮(读 ~/.codex-flutter-server/config.json)
+node scripts/smoke-abort.mjs <sessionId>   # 中止冒烟
+```
+
+## 已知限制
+
+- 没有逐次审批：越界操作先被沙箱拦下，回合结束后整轮提权重试
+- 不回报费用、缓存写入、单轮输出上限；`maxOutputTokens` 恒 0
+- 换模型 / 权限模式从下一个 exec 阶段生效（`setModelLive` / `setPermissionModeLive` 为空操作）
+- todo_list 无「进行中」状态，按第一个未完成项推断
+- 复制会话 = 拷贝 rollout；手动压缩 = 一轮 `model_auto_compact_token_limit=1` 的特殊回合
+- `collab_tool_call` 不在 SDK 类型里，按 codex-cli 0.146.1 实测格式解析
+- 不产生后台任务事件（`task_*`），后台任务面板通常为空
