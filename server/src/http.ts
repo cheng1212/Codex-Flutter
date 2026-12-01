@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { scryptSync } from 'node:crypto';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import fastify from 'fastify';
@@ -95,6 +97,23 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   );
   // CORS:白名单命中才回显(浏览器端 Flutter Web 跨域访问);必须先于鉴权钩子注册,OPTIONS 免鉴权短路。
   const allowedOrigins = parseAllowedOrigins(process.env.CODEXF_ALLOWED_ORIGINS);
+  app.post('/api/auth/login', async (req, reply) => {
+    if (auth.blocked(req.ip)) return reply.code(429).send({ error: '尝试过多，请稍后再试' });
+    const body = req.body as { username?: string; password?: string } | null;
+    let valid = false;
+    try {
+      const file = path.join(process.env.CODEXF_DATA_DIR ?? path.join(os.homedir(), '.codex-flutter-server'), 'account.json');
+      const account = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (typeof body?.password === 'string' && body.password.length <= 256) {
+        const hash = scryptSync(body.password, account.salt, 64);
+        const expected = Buffer.from(account.hash, 'hex');
+        valid = expected.length === hash.length && timingSafeEqual(hash, expected) && body.username === account.username;
+      }
+    } catch { /* Missing account or invalid credentials never grants access. */ }
+    if (!valid) { auth.fail(req.ip); return reply.code(401).send({ error: '账号或密码错误' }); }
+    auth.reset(req.ip);
+    return { token: opts.token };
+  });
   app.addHook('onRequest', async (req, reply) => {
     const origin = req.headers.origin;
     if (typeof origin === 'string' && originAllowed(allowedOrigins, origin)) {
@@ -192,6 +211,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // 鉴权:失败按来源限速(堵无限重试爆破弱令牌),成功清零;比较走常量时间。
   const auth = opts.authThrottle ?? createAuthThrottle();
   app.addHook('onRequest', async (req, reply) => {
+    if (req.url.split('?')[0] === '/api/auth/login') return;
     if (!req.url.startsWith('/api/') || req.url.startsWith('/api/health')) return;
     if (auth.blocked(req.ip)) {
       await reply.code(429).send({ error: '尝试过多,请稍后再试' });
