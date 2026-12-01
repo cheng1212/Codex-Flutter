@@ -32,7 +32,7 @@ export function sanitizeFileName(raw: string): string {
   return name;
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; cancelCronInCli?: (sessionId: string, cron: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> }): void {
   // 自我重启:先回 202(客户端拿得到响应),再由 index 侧延迟拉起新实例并退出。
   // 重启会掐断本进程所有 WS/在跑回合 —— app 端会看到连接断几秒后自动重连。
   app.post('/api/server/restart', async (_req, reply) => {
@@ -184,9 +184,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     // 手机桥带 ?session=:只许删本会话的任务(模型不能越权删别的会话的定时任务)
     if (scope && (!row || row.session_id !== scope)) return reply.code(404).send({ error: 'not found' });
     markCronDeleted(deps.db, id);
-    // Codex 的定时任务只在本服务调度,删掉即生效;cliNotified 恒 false(保留字段兼容 App)
-    const cliNotified = row ? (deps.cancelCronInCli?.(row.session_id, row.cron, row.prompt) ?? false) : false;
-    return { ok: true, cliNotified };
+    // Codex 的定时任务只在本服务调度(cron-scheduler),标记删除即生效,不需要再通知会话
+    return { ok: true };
   });
 
   // 启用/暂停(面板开关)

@@ -301,7 +301,7 @@ class _CronsPanelState extends State<CronsPanel> {
   }
 
   /// 统一的操作包装:转圈 → 执行 → 提示 → 刷新。
-  /// [op] 返回要显示的提示语(删除要区分"已通知/未通知",固定文案说不准)。
+  /// [op] 返回要显示的提示语。
   Future<void> _act(String id, Future<String> Function() op) async {
     if (_busyId != null) return;
     setState(() => _busyId = id);
@@ -316,11 +316,10 @@ class _CronsPanelState extends State<CronsPanel> {
     }
   }
 
-  /// 删除任务:如实区分"已通知会话撤销"与"那边没有进程、任务随之失效"。
-  /// Claude Code 的定时任务只活在 CLI 进程里,zcode 删镜像不代表它停了。
+  /// 删除任务:定时任务由服务端调度,删掉即生效。
   Future<String> _deleteCron(String id) async {
-    final notified = await widget.app.deleteCron(id);
-    return notified ? '已删除,并已通知该会话撤销' : '已从列表删除(该会话无活跃进程,任务已随之失效)';
+    await widget.app.deleteCron(id);
+    return '已删除';
   }
 
   @override
@@ -414,8 +413,8 @@ class _AllCronsSheetState extends State<AllCronsSheet> {
   }
 
   Future<String> _deleteCron(String id) async {
-    final notified = await widget.app.deleteCron(id);
-    return notified ? '已删除,并已通知该会话撤销' : '已从列表删除(该会话无活跃进程,任务已随之失效)';
+    await widget.app.deleteCron(id);
+    return '已删除';
   }
 
   @override

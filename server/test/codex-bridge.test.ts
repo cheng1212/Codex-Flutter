@@ -31,7 +31,7 @@ describe('REST · 定时任务(手机桥 CronCreate/CronDelete 的落点)', () =
     const cross = await app.inject({ method: 'DELETE', url: `/api/crons/${row.id}?session=${b.id}`, headers: H });
     expect(cross.statusCode).toBe(404); // 越权删别的会话的任务
     const del = await app.inject({ method: 'DELETE', url: `/api/crons/${row.id}?session=${a.id}`, headers: H });
-    expect(del.json()).toEqual({ ok: true, cliNotified: false });
+    expect(del.json()).toEqual({ ok: true });
     expect(listCrons(db, a.id)).toEqual([]);
     await app.close();
   });
