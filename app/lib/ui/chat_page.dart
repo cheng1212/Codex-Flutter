@@ -709,7 +709,7 @@ class _ChatPageState extends State<ChatPage> {
                 if (steps == null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 18),
-                    child: Text('还没有计划 —— 让它先用 TodoWrite 列个计划。',
+                    child: Text('还没有计划 —— 让它先用 update_plan 列个计划。',
                         style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
                   )
                 else
@@ -830,8 +830,9 @@ class _ChatPageState extends State<ChatPage> {
                                       : _fmtTokens(ctxTokens)),
                               _statLine(Icons.bolt_rounded, ZT.lemon, '缓存命中率',
                                   hitRate != null ? '${(hitRate * 100).toStringAsFixed(1)}%' : '—'),
-                              _statLine(Icons.upload_rounded, ZT.grape, '单轮输出上限',
-                                  (u?.maxOutputTokens ?? 0) > 0 ? _fmtTokens(u!.maxOutputTokens) : '—'),
+                              // Codex 不回报单轮输出上限(恒 0):没有就不占一行
+                              if ((u?.maxOutputTokens ?? 0) > 0)
+                                _statLine(Icons.upload_rounded, ZT.grape, '单轮输出上限', _fmtTokens(u!.maxOutputTokens)),
                             ]),
                           ),
                         ]),
@@ -856,7 +857,8 @@ class _ChatPageState extends State<ChatPage> {
                         _usageSection('最近一轮详情', [
                           _statGrid([
                             (Icons.login_rounded, ZT.aqua, '输入', _fmtTokens(u.inputTokens),
-                                '缓存读 ${_fmtTokens(u.cacheReadInputTokens)} / 写 ${_fmtTokens(u.cacheCreationInputTokens)}'),
+                                // Codex 只回报缓存命中(cached_input_tokens),没有缓存写
+                                '缓存读 ${_fmtTokens(u.cacheReadInputTokens)}'),
                             (Icons.logout_rounded, ZT.aqua, '输出', _fmtTokens(u.outputTokens), null),
                             (Icons.repeat_rounded, ZT.grape, '轮次',
                                 u.numTurns > 0 ? '${u.numTurns}' : '—', null),
@@ -865,8 +867,7 @@ class _ChatPageState extends State<ChatPage> {
                                     ? '${(u.durationMs / 1000).toStringAsFixed(1)}s'
                                     : '${u.durationMs}ms',
                                 null),
-                            (Icons.attach_money_rounded, ZT.rose, '费用',
-                                '\$${u.totalCostUsd.toStringAsFixed(4)}', null),
+                            // Codex 不回报费用(恒 0),不显示费用格,只看 token
                           ]),
                         ]),
                       // —— 累计(REST 聚合)——
@@ -878,8 +879,6 @@ class _ChatPageState extends State<ChatPage> {
                                 '缓存读 ${_fmtTokens((totals['cacheReadInputTokens'] as num?)?.toInt() ?? 0)}'),
                             (Icons.logout_rounded, ZT.aqua, '输出合计',
                                 _fmtTokens((totals['outputTokens'] as num?)?.toInt() ?? 0), null),
-                            (Icons.attach_money_rounded, ZT.rose, '费用合计',
-                                '\$${((totals['costUsd'] as num?) ?? 0).toStringAsFixed(4)}', null),
                             (Icons.timer_outlined, ZT.lemon, '耗时合计',
                                 '${(((totals['durationMs'] as num?)?.toInt() ?? 0) / 1000).toStringAsFixed(0)}s',
                                 null),
@@ -2356,8 +2355,8 @@ class _ChatPageState extends State<ChatPage> {
 // ---------------------------------------------------------------- widgets
 
 /// 二级模型选择器:一级供应商列表,点供应商展开该组的模型列表。
-/// 模型 + 思考等级 一体选择弹层:思考档位随选中模型动态变化
-/// (deepseek 系三档,qwen 系与其他 开/关),「完成」一次性带回两者。
+/// 模型 + 思考等级 一体选择弹层:思考档位(Codex 推理强度)随选中模型动态变化
+/// (取服务端该模型声明的 efforts),「完成」一次性带回两者。
 /// 再点一次已选中的档位 = 回到「默认」(不注入,模型自己的行为)。
 class _ModelThinkingSheet extends StatefulWidget {
   final List<Map<String, dynamic>> groups;
@@ -2496,7 +2495,7 @@ class _ModelGroupPickerState extends State<_ModelGroupPicker> {
     );
   }
 
-  /// 一级:供应商(Claude 默认 / 智谱 GLM / 深度求索 / 英伟达…)。
+  /// 一级:供应商(默认 / OpenAI 官方 / codex-routes.json 里的自定义路由供应商…)。
   Widget _level1() {
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       _header('选择供应商'),

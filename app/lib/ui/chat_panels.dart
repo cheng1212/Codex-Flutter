@@ -72,7 +72,7 @@ class SubagentsPanel extends StatefulWidget {
 class _SubagentsPanelState extends State<SubagentsPanel> {
   List<Map<String, dynamic>>? _disk;
 
-  /// 本会话正在用的模型 = 子代理的锁定基准(server 侧 PreToolUse hook 按它改写)。
+  /// 本会话正在用的模型(子代理没指定模型时跟随它)。
   /// 从会话列表里查当前会话的 model 字段,拿不到就空(不显示对比)。
   String get _sessionModel {
     for (final s in widget.app.sessions) {
@@ -141,12 +141,8 @@ class _SubagentsPanelState extends State<SubagentsPanel> {
   }
 
   Widget _liveCard(SubagentInfo sub) {
-    // 模型:请求的(模型自己挑的)vs 实际(被 server 锁成会话模型)。
-    // 两者不一致正是"乱用贵模型"的现场,必须让用户看得见。
-    final sessionModel = _sessionModel;
+    // 模型:spawn_agent 显式指定了就显示它(Codex 照指定的跑,不改写);没指定 = 跟随本会话。
     final requested = sub.requestedModel;
-    final asked = requested.isEmpty ? '(未指定)' : requested;
-    final locked = requested.isNotEmpty && sessionModel.isNotEmpty && requested != sessionModel;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
       decoration: ShapeDecoration(
@@ -183,19 +179,10 @@ class _SubagentsPanelState extends State<SubagentsPanel> {
         Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
           if (sub.agentType.isNotEmpty)
             Text(sub.agentType, style: TextStyle(fontSize: 10.5, fontFamily: ZT.mono, color: ZT.inkFaint)),
-          Text('模型 $asked', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint)),
-          if (locked)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: ShapeDecoration(
-                color: ZT.rose.withValues(alpha: 0.12),
-                shape: StadiumBorder(side: BorderSide(width: 1, color: ZT.rose)),
-              ),
-              child: Text('已锁 → $sessionModel',
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: ZT.rose)),
-            )
-          else if (sessionModel.isNotEmpty)
-            Text('跟随本会话', style: TextStyle(fontSize: 10.5, color: ZT.aqua)),
+          if (requested.isNotEmpty)
+            Text('模型 $requested', style: TextStyle(fontSize: 10.5, color: ZT.inkFaint))
+          else
+            Text('模型跟随本会话', style: TextStyle(fontSize: 10.5, color: ZT.aqua)),
         ]),
       ]),
     );

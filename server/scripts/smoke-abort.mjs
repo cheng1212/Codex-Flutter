@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 
-const config = JSON.parse(readFileSync(path.join(os.homedir(), '.zcode-server', 'config.json'), 'utf8'));
+const config = JSON.parse(readFileSync(path.join(process.env.CODEXF_DATA_DIR ?? path.join(os.homedir(), '.codex-flutter-server'), 'config.json'), 'utf8'));
 const sessionId = process.argv[2];
-const ws = new WebSocket(`ws://127.0.0.1:${config.port ?? 5190}`);
+const ws = new WebSocket(`ws://127.0.0.1:${process.env.CODEXF_PORT ?? 3005}`);
 const timeout = setTimeout(() => { console.error('ABORT SMOKE TIMEOUT'); process.exit(1); }, 120000);
 
 ws.on('open', () => ws.send(JSON.stringify({ type: 'auth', token: config.token })));

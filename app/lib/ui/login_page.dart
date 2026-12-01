@@ -30,7 +30,7 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   // 默认地址 = 家里局域网的实际地址,开箱少打一截;令牌不硬编码进安装包
   // (服务器首启已是随机令牌,预填只回填上次成功登录存下来的值)。
-  static const _defaultBase = 'http://192.168.31.194:5190';
+  static const _defaultBase = 'http://192.168.31.194:3005';
   late final _base = TextEditingController(text: widget.initialBaseUrl ?? _defaultBase);
   late final _token = TextEditingController(text: widget.initialToken);
   bool _hideToken = true;
@@ -51,7 +51,7 @@ class _LoginPageState extends State<LoginPage> {
     if (base.isNotEmpty && !base.contains('://')) base = 'http://$base';
     final uri = Uri.tryParse(base);
     if (uri == null || uri.host.isEmpty || token.isEmpty) {
-      setState(() => _localError = '地址格式应形如 192.168.1.5:5190,令牌不能为空');
+      setState(() => _localError = '地址格式应形如 192.168.1.5:3005,令牌不能为空');
       return;
     }
     _base.text = base; // 回填规范化结果

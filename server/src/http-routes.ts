@@ -100,9 +100,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
       ...row,
       subagentCount: counts.get(String(row.provider_session_id ?? '')) ?? 0,
       // 「在跑」有两个来源,缺一不可:
-      //  ①本进程 runtime(经 zcode 发的回合)
-      //  ②转录最近还在写 = 电脑端 Claude Code 直接在跑这个 local 会话
-      //     (这类回合不经 zcode,runs 表停在上一轮的 success,只看 ① 会显示"已完成")
+      //  ①本进程 runtime(经本服务发的回合)
+      //  ②rollout 最近还在写 = 电脑端 codex CLI 直接在跑这个 local 会话
+      //     (这类回合不经本服务,runs 表停在上一轮的 success,只看 ① 会显示"已完成")
       isRunning: (deps.isRunning?.(row.id) ?? false)
         || isTranscriptActive(row.provider_session_id),
       awaitingApproval: deps.isAwaiting?.(row.id) ?? false,
@@ -161,7 +161,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   });
 
   // 新建定时任务(手机桥 MCP 的 CronCreate 调这里):Codex 没有内置 cron 工具,任务只存在于
-  // 本服务的 crons 表,由服务端调度器到点触发 —— 不存在 Claude Code 那种"只活在 CLI 进程里"的问题。
+  // 本服务的 crons 表,由服务端调度器到点触发,与 CLI 进程是否活着无关。
   app.post('/api/crons', async (req, reply) => {
     const body = (req.body ?? {}) as { sessionId?: unknown; cron?: unknown; prompt?: unknown; recurring?: unknown };
     const sessionId = String(body.sessionId ?? '');

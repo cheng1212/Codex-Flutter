@@ -8,9 +8,8 @@ class SubagentInfo {
   final int activityCount; // 该子代理名下的工具活动数
   final bool done;
 
-  /// 模型**请求**用的模型(Agent/Task 的 input.model)。空 = 没指定,继承主模型。
-  /// 用户最关心的一条:Claude 有时会自己挑贵的模型,这个字段让"挑了什么"可见;
-  /// server 侧 PreToolUse hook 会把它强制改写成主会话模型,所以实际执行的一定是会话模型。
+  /// spawn_agent 显式指定的模型(Task 卡的 input.model)。空 = 没指定,跟随本会话模型。
+  /// Codex 不改写子代理模型,指定了就按指定的跑,面板如实显示。
   final String requestedModel;
 
   /// 子代理类型(Agent/Task 的 subagent_type),如 general-purpose / Explore。

@@ -352,7 +352,8 @@ class _UsagePageState extends State<UsagePage> {
           Expanded(child: _statBox('缓存命中率', '${(s.cacheHitRate * 100).toStringAsFixed(1)}%', ZT.aqua)),
         ]),
         const SizedBox(height: 9),
-        Text('缓存读取 ${formatTokens(s.cacheReadTokens)} · 缓存写入 ${formatTokens(s.cacheCreationTokens)}(命中越高越省)',
+        // Codex 只回报缓存命中(cached_input_tokens),没有缓存写入
+        Text('缓存读取 ${formatTokens(s.cacheReadTokens)}(命中越高越省)',
             style: TextStyle(fontSize: 11, color: ZT.inkSoft)),
         const SizedBox(height: 9),
         Wrap(spacing: 6, runSpacing: 4, children: [

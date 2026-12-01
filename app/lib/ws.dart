@@ -21,7 +21,7 @@ class ZSocketException implements Exception {
   String toString() => message;
 }
 
-/// zcode-server WS 客户端:auth → 订阅(seq 续传) → 心跳 → 断线指数退避重连。
+/// codex-flutter-server WS 客户端:auth → 订阅(seq 续传) → 心跳 → 断线指数退避重连。
 class ZSocket {
   ZSocket({
     required this.uri,
@@ -36,7 +36,7 @@ class ZSocket {
   })  : _factory = factory ?? ioChannelFactory,
         _now = clock ?? DateTime.now;
 
-  final Uri uri; // ws://host:5190
+  final Uri uri; // ws://host:3005
   final String token;
   final ZChannelFactory _factory;
   final Duration backoffBase;

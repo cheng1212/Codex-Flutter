@@ -15,7 +15,7 @@ describe('restartPlan · 自我重启命令推导', () => {
         'src/index.ts',
       ],
       cwd: 'D:\\WorkSpace\\zcode-dev\\server',
-      logFile: 'C:\\Users\\x\\.zcode-server\\server.out.log',
+      logFile: 'C:\\Users\\x\\.codex-flutter-server\\server.out.log',
     });
     expect(plan.cmd).toBe('C:\\node\\node.exe');
     // 去掉 argv[0](node 自身),其余参数原样保留——相对入口 src/index.ts 靠 cwd 解析

@@ -1718,8 +1718,8 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
   Widget build(BuildContext context) {
     final models = ['default', ...widget.app.models.where((m) => m != 'default')];
     // 显示友好名(与聊天页的模型弹层同源):原来这里直接显示模型 id,
-    // 同一个模型两处两个叫法(新建会话 `go-glm-5.3-flash` / 切换弹层
-    // `GLM 5.3 Flash (Go)`),用户看着就是"两边的模型列表不一样"。
+    // 同一个模型两处两个叫法(新建会话显示 id / 切换弹层显示 label),
+    // 用户看着就是"两边的模型列表不一样"。
     final labels = <String, String>{};
     for (final g in widget.app.modelGroups) {
       for (final m in (g['models'] as List? ?? const [])) {

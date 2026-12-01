@@ -1,4 +1,4 @@
-// zcode-server REST 客户端(Bearer token)。HTTP 实现按平台条件导入。
+// codex-flutter-server REST 客户端(Bearer token)。HTTP 实现按平台条件导入。
 // 保持纯 Dart(不 import flutter/*):tool/ 下的联调脚本直接 import 本文件。
 import 'dart:async' show TimeoutException;
 import 'http_default.dart';
@@ -10,7 +10,7 @@ class ZApi {
   ZApi({required this.baseUrl, required this.token, HttpFn? http, this.onUnauthorized})
       : _http = http ?? platformHttp(baseUrl: baseUrl, token: token);
 
-  final String baseUrl; // 形如 http://192.168.x.x:5190
+  final String baseUrl; // 形如 http://192.168.x.x:3005
   final String token;
   final HttpFn _http;
 

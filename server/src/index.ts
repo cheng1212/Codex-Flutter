@@ -176,7 +176,7 @@ const shutdown = (signal: string) => {
 
 // 自我重启(app 端「重启服务器」):拉起**脱离当前进程树**的新实例,再优雅退出。
 // 顺序很讲究:先让 REST 应答发出去 → abort 在跑回合并等落库 → 关 HTTP 释放端口
-// → 才 spawn 新实例(否则新旧抢 5190)→ 退出。新实例启动要 2~3 秒(tsx 编译),
+// → 才 spawn 新实例(否则新旧抢端口)→ 退出。新实例启动要 2~3 秒(tsx 编译),
 // 那会儿端口已经空了。
 let restarting = false;
 async function restartSelf(): Promise<void> {
@@ -195,7 +195,7 @@ async function restartSelf(): Promise<void> {
   // 给 abort 落定/落库留时间(强裁兜底是 6s,这里只等 1.5s:重启不该让用户干等)
   await new Promise((r) => setTimeout(r, 1500));
   try {
-    await app.close(); // 释放 5190/5191,让新实例能绑上
+    await app.close(); // 释放监听端口,让新实例能绑上
   } catch (error) {
     console.warn('[codex-flutter-server] restart: close failed (continuing):', error instanceof Error ? error.message : error);
   }

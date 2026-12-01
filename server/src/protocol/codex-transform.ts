@@ -246,7 +246,7 @@ export class CodexTurnMapper {
     const tool = String(it.tool ?? 'collab');
     const receivers = Array.isArray(it.receiver_thread_ids) ? (it.receiver_thread_ids as unknown[]).map(String) : [];
     const out = tool === 'spawn_agent'
-      ? this.toolUse(fake, 'Task', { description: String(it.prompt ?? '') || '子代理', subagent_type: 'Codex' })
+      ? this.toolUse(fake, 'Task', { description: String(it.prompt ?? '') || '子代理', subagent_type: 'Codex', ...(typeof it.model === 'string' && it.model ? { model: it.model } : {}) })
       : this.toolUse(fake, tool, { prompt: it.prompt ?? undefined, targets: receivers });
     if (phase !== 'completed') return out;
     const states = (it.agents_states ?? {}) as Record<string, { status?: string; message?: string | null }>;

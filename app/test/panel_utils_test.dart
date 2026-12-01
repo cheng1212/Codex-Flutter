@@ -73,16 +73,16 @@ void main() {
         tool('task-1', 'Task', {
           'description': '查文档',
           'prompt': '查一下',
-          'model': 'opus-5',
-          'subagent_type': 'general-purpose',
+          'model': 'gpt-5.4-mini',
+          'subagent_type': 'Codex',
         }),
       ];
       final subs = deriveSubagents(rows);
-      expect(subs.single.requestedModel, 'opus-5');
-      expect(subs.single.agentType, 'general-purpose');
+      expect(subs.single.requestedModel, 'gpt-5.4-mini');
+      expect(subs.single.agentType, 'Codex');
     });
 
-    test('未指定 model → 空串(表示继承主模型,面板显示「跟随本会话」)', () {
+    test('未指定 model → 空串(表示继承主模型,面板显示「模型跟随本会话」)', () {
       final rows = <ChatRow>[
         tool('task-1', 'Task', {'description': '查一下', 'prompt': 'x'}),
       ];
