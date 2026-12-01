@@ -190,7 +190,11 @@ export class SessionRuntime {
 
   /** 会话级配置热更新:只影响后续阶段(codex exec 每阶段一个新进程,下一阶段起即生效)。 */
   update(cfg: { model?: string | null; routeOptions?: CodexRouteOptions | null; permissionMode?: string; thinkingLevel?: string | null }): void {
-    this.opts = { ...this.opts, ...cfg, thinkingLevel: cfg.thinkingLevel ?? undefined };
+    // 不带 thinkingLevel 键(PATCH 改模式/模型)= 保持当前推理强度;带键(chat.send)才覆盖,
+    // undefined/null = 回到模型默认。Codex 每阶段新起进程都现读 opts,PATCH 若清掉它,
+    // 同一回合后续阶段(提权重试/计划获批执行)会悄悄丢掉用户选的强度。
+    const thinkingLevel = 'thinkingLevel' in cfg ? (cfg.thinkingLevel ?? undefined) : this.opts.thinkingLevel;
+    this.opts = { ...this.opts, ...cfg, thinkingLevel };
   }
 
   /** Codex 进程启动后不能改沙箱;新模式下一阶段/下一轮生效(opts 已由 update 改好)。 */
@@ -247,6 +251,9 @@ export class SessionRuntime {
 
   private async runTurnExclusive(text: string, images?: string[]): Promise<void> {
     this.aborted = false;
+    // 丢失线程降级标记只在本回合内有效:上一轮若在「标记后、重开前」被中止,残留的 true
+    // 会让下一轮任何失败都被误判成丢线程,把好好的 thread id 扔掉另起新对话
+    this.retryLost = false;
     const agg: SendAgg = {
       started: Date.now(),
       usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
@@ -516,6 +523,9 @@ export class SessionRuntime {
           const streamed = await thread.runStreamed(this.buildInput(prompt, images), { signal: controller.signal });
 
           for await (const ev of streamed.events) {
+            // 中止后强裁(forceFinish)已替本阶段收尾:僵住的进程迟到的事件不能再串进下一回合;
+            // break 会触发 SDK 生成器的 finally,顺手把子进程杀掉
+            if (done) break;
             armStall();
             busyRears = 0;
             if (ev.type === 'thread.started') {
@@ -618,6 +628,8 @@ export class SessionRuntime {
             return;
           }
           const message = error instanceof Error ? error.message : String(error);
+          // 原文落服务端日志:给用户的文案会被净化/截短(过长的 stderr 会换成通用提示)
+          console.warn(`[codex-flutter-server] codex exec failed (session ${this.opts.appSessionId.slice(0, 8)}):`, message.slice(0, 4000));
           if (isLostConversationError(message) && resumeId && !this.retryLost) {
             this.retryLost = true;
             finish({ ok: false, aborted: false, finalText: '', denials: [], totals: null });

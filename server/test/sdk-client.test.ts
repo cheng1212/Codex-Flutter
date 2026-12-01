@@ -409,3 +409,66 @@ describe('SessionRuntime · 压缩 / 复制 / 图片 / 参数', () => {
     expect(effortOf('bogus')).toBeUndefined();
   });
 });
+
+describe('SessionRuntime · 审计修复回归', () => {
+  it('丢线程标记不跨回合:上一轮「标记后被中止」,下一轮普通失败不能扔掉 thread id', async () => {
+    const tid = randomUUID();
+    const { factory, calls } = makeFactory(async function* (call, i) {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      if (i === 0) {
+        // 丢线程错误先以顶层 error 事件出现(retryLost 被置位),随后用户中止
+        yield { type: 'error', message: `thread/resume failed: no rollout found for thread id ${tid}` } as ThreadEvent;
+        await untilAborted(call.signal);
+      }
+      yield { type: 'turn.failed', error: { message: 'unexpected status 500' } } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', providerSessionId: tid, cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('一');
+    await waitFor(() => calls.length === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    await rt.abort();
+    await p;
+    await rt.send('二');
+    expect(calls).toHaveLength(2); // 没有误触发「另起新线程重发」
+    expect(calls[1].resumeId).toBe(tid);
+    expect(rt.currentProviderSessionId()).toBe(tid);
+    expect(events.some((e) => e.kind === 'error' && /已丢失/.test(e.content))).toBe(false);
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 1, aborted: false });
+  });
+
+  it('中止后强裁:僵住的进程迟到的事件不再发出(不串进下一回合)', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const { factory } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      await gate; // 无视 signal:模拟杀不掉的进程
+      yield { type: 'item.completed', item: { id: 'item_9', type: 'agent_message', text: '迟到的话' } } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, abortForceDelayMs: 10 });
+    const p = rt.send('x');
+    await new Promise((r) => setTimeout(r, 10));
+    await rt.abort();
+    await p;
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', aborted: true });
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.some((e) => e.kind === 'text')).toBe(false);
+  });
+
+  it('update 不带 thinkingLevel 键(PATCH 改模式)保留推理强度;带键 undefined 才回到默认', async () => {
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, thinkingLevel: 'high' });
+    rt.update({ permissionMode: 'dontAsk', model: null, routeOptions: null });
+    await rt.send('a');
+    expect(calls[0].threadOptions.modelReasoningEffort).toBe('high');
+    rt.update({ thinkingLevel: undefined });
+    await rt.send('b');
+    expect(calls[1].threadOptions.modelReasoningEffort).toBeUndefined();
+  });
+});

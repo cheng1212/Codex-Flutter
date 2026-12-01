@@ -88,7 +88,11 @@ const app = await buildApp({
     const runtime = runtimes.get(sessionId);
     if (!runtime) return;
     const ctx = refreshCfg(sessionId);
-    if (ctx) runtime.update(ctx.cfg);
+    if (ctx) {
+      // PATCH 只改模型/模式:不带 thinkingLevel 键,保留本会话当前的推理强度
+      const { thinkingLevel: _keep, ...cfg } = ctx.cfg;
+      runtime.update(cfg);
+    }
     if (patch.permissionMode) void runtime.setPermissionModeLive(patch.permissionMode);
     if (patch.model) void runtime.setModelLive(patch.model);
     // 置顶/归档/改名等列表属性变更也广播:否则手机置顶后,电脑端列表
