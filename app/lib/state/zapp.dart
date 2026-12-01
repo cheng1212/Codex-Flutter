@@ -1,12 +1,13 @@
 // 应用大脑:REST + WS 组合层。页面只读这里的暴露状态,变更走方法。
 import 'dart:async';
-import 'dart:convert' show base64Encode;
+import 'dart:convert' show base64Encode, jsonDecode, jsonEncode;
 import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart';
+import '../chunk_reader.dart' show fileLength, readFileChunk;
 import '../debug_log.dart';
 import '../ws.dart';
 import '../notify.dart';
@@ -23,14 +24,179 @@ export 'slices/queue_slice.dart' show QueuedMessage;
 /// 用户定的:100 条足够日常看,更旧的历史平时用不到 —— 滑到最旧端再按需拉。
 const int kFirstPageSize = 100;
 
-/// 单文件上传上限:对齐 server /files 的 50MB 硬顶(413)。选文件时就地预检,
-/// 不读字节不编码,防大视频把内存顶爆(≈3.7× 文件大小的峰值)后 OOM/ANR。
-const int kMaxUploadBytes = 50 * 1024 * 1024;
+/// 单文件上传上限:1GB(分块续传 v1;服务端 init 同顶,超限报「单个文件最大 1GB」)。
+/// 选文件时就地预检,不读字节,防大视频把内存顶爆后 OOM/ANR。
+const int kMaxUploadBytes = 1024 * 1024 * 1024;
 
-/// base64 编码分片大小(丢 isolate 每片一个 compute):主线程整段编码大文件
-/// 会把 UI 卡死。片长必须是 3 的倍数(base64 按 3 字节对齐,各片独立编码拼接
-/// 才不会错位),6MB 合规。
-const int kUploadEncodePiece = 6 * 1024 * 1024;
+/// 分块大小 4MiB:服务端 init 拍板,1GB = 256 块;任何时刻内存只有一块。
+const int kUploadChunkBytes = 4 * 1024 * 1024;
+
+/// ≤5MB 走旧 POST /files 快路径(整包 base64 单次);>5MB 走分块续传。
+const int kFastPathBytes = 5 * 1024 * 1024;
+
+/// 单块重试退避(秒):每块最多 6 次,耗尽后暂停(不是失败),UI 给「继续」。
+const List<int> kUploadRetryBackoffSec = [0, 1, 3, 5, 10, 20];
+
+/// 上传任务状态机:pending → running → paused → done(ready) → failed → cancelled,
+/// 另加 processing(服务端拼装/校验中)。ready = 服务端已落盘、模型可读。
+enum UploadStatus { pending, running, paused, processing, ready, failed, cancelled }
+
+/// 单个分块上传任务:uploadId + 已确认块持久化,App 被杀/重启后凭 status 恢复。
+class UploadTask {
+  UploadTask({
+    required this.localId,
+    required this.sessionId,
+    required this.fileName,
+    required this.localPath,
+    required this.size,
+    this.kind = 'file',
+    this.mimeType,
+    this.uploadId,
+    this.chunkSize = kUploadChunkBytes,
+    this.totalChunks = 0,
+    Set<int>? have,
+    this.status = UploadStatus.pending,
+    this.error,
+    this.serverPath,
+    this.offline = false,
+  }) : have = have ?? <int>{};
+
+  final String localId;
+  final String sessionId;
+  final String fileName;
+  final String localPath;
+  final int size;
+  final String kind;
+  final String? mimeType;
+  String? uploadId;
+  int chunkSize;
+  int totalChunks;
+  Set<int> have;
+  UploadStatus status;
+  String? error;
+  /// complete 后服务端落盘的绝对路径(发消息时引用它)。
+  String? serverPath;
+  /// 断网导致暂停:恢复联网后自动继续。
+  bool offline;
+
+  /// 仅内存态:循环内停发/取消标志(不持久化)。
+  bool stopRequested = false;
+  bool cancelRequested = false;
+
+  /// 滑动窗口测速样本(最近 5 秒实测,不是全程平均)。
+  final List<({DateTime at, int bytes})> _samples = [];
+
+  bool get isDone => status == UploadStatus.ready;
+  bool get isActive => status == UploadStatus.running || status == UploadStatus.processing || status == UploadStatus.pending;
+
+  /// 服务端已确认字节数(have.length/totalChunks 口径,不是编码进度)。
+  int get confirmedBytes {
+    if (totalChunks <= 0) return have.isEmpty ? 0 : size;
+    var bytes = 0;
+    for (final i in have) {
+      bytes += i == totalChunks - 1 ? size - i * chunkSize : chunkSize;
+    }
+    return bytes.clamp(0, size);
+  }
+
+  int get percent => size <= 0 ? 0 : (confirmedBytes * 100 / size).round().clamp(0, 100);
+
+  /// 最近 5 秒滑动窗口速度(字节/秒);样本不足时按已传量/耗时估。
+  double get speedBps {
+    final now = DateTime.now();
+    _samples.removeWhere((s) => now.difference(s.at).inSeconds > 5);
+    if (_samples.length >= 2) {
+      final first = _samples.first;
+      final last = _samples.last;
+      final dt = last.at.difference(first.at).inMilliseconds / 1000;
+      if (dt > 0.2) return (last.bytes - first.bytes) / dt;
+    }
+    return 0;
+  }
+
+  /// 剩余秒数估算(速度为 0 时 null)。
+  int? get etaSeconds {
+    final sp = speedBps;
+    if (sp <= 0) return null;
+    return ((size - confirmedBytes) / sp).ceil();
+  }
+
+  /// 每确认一块记一个样本(供滑动窗口测速)。
+  void noteConfirmed() {
+    final now = DateTime.now();
+    _samples.add((at: now, bytes: confirmedBytes));
+    if (_samples.length > 20) _samples.removeAt(0);
+  }
+
+  String get statusLabel => switch (status) {
+        UploadStatus.pending => '等待上传',
+        UploadStatus.running => '上传中',
+        UploadStatus.paused => offline ? '网络已断开 · 已传 ${UploadTask.formatBytes(confirmedBytes)} 已保存,恢复后自动继续' : '已暂停',
+        UploadStatus.processing => '正在校验…',
+        UploadStatus.ready => '已就绪',
+        UploadStatus.failed => '上传失败',
+        UploadStatus.cancelled => '已取消',
+      };
+
+  static String formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)}GB';
+    if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
+    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)}KB';
+    return '$bytes B';
+  }
+
+  static String formatSpeed(double bps) {
+    if (bps >= 1024 * 1024) return '${(bps / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    if (bps >= 1024) return '${(bps / 1024).toStringAsFixed(0)} KB/s';
+    return '${bps.toStringAsFixed(0)} B/s';
+  }
+
+  static String formatEta(int? seconds) {
+    if (seconds == null) return '';
+    if (seconds < 60) return '剩余约 $seconds 秒';
+    final m = seconds ~/ 60;
+    if (m < 60) return '剩余约 $m 分钟';
+    return '剩余约 ${m ~/ 60} 小时 ${m % 60} 分钟';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'localId': localId,
+        'sessionId': sessionId,
+        'fileName': fileName,
+        'localPath': localPath,
+        'size': size,
+        'kind': kind,
+        if (mimeType != null) 'mimeType': mimeType,
+        if (uploadId != null) 'uploadId': uploadId,
+        'chunkSize': chunkSize,
+        'totalChunks': totalChunks,
+        'have': have.toList(),
+        'status': status.name,
+        if (error != null) 'error': error,
+        if (serverPath != null) 'serverPath': serverPath,
+        'offline': offline,
+      };
+
+  factory UploadTask.fromJson(Map<String, dynamic> json) => UploadTask(
+        localId: '${json['localId'] ?? ''}',
+        sessionId: '${json['sessionId'] ?? ''}',
+        fileName: '${json['fileName'] ?? 'file'}',
+        localPath: '${json['localPath'] ?? ''}',
+        size: (json['size'] as num?)?.toInt() ?? 0,
+        kind: '${json['kind'] ?? 'file'}',
+        mimeType: json['mimeType'] as String?,
+        uploadId: json['uploadId'] as String?,
+        chunkSize: (json['chunkSize'] as num?)?.toInt() ?? kUploadChunkBytes,
+        totalChunks: (json['totalChunks'] as num?)?.toInt() ?? 0,
+        have: {for (final i in (json['have'] as List? ?? const [])) (i as num).toInt()},
+        status: UploadStatus.values.firstWhere(
+            (v) => v.name == json['status'],
+            orElse: () => UploadStatus.paused),
+        error: json['error'] as String?,
+        serverPath: json['serverPath'] as String?,
+        offline: json['offline'] == true,
+      );
+}
 
 class ZApp extends ChangeNotifier {
   ZApp({required this._api, required this._socket, this.onUnauthorized, this.maxUploadBytes = kMaxUploadBytes}) {
@@ -126,6 +292,7 @@ class ZApp extends ChangeNotifier {
     }
     await modelsSlice.load();
     await sessionsSlice.load();
+    await restoreUploads(); // 断点续传:App 重启后凭 status 恢复未完成任务
     notifyListeners();
   }
 
@@ -153,8 +320,13 @@ class ZApp extends ChangeNotifier {
   void _bind() {
     _socket.onChanged = () {
       if (_socket.state != _lastWsState) {
+        final was = _lastWsState;
         _lastWsState = _socket.state;
         ZLog.i('ws', 'state=${_socket.state}${_socket.failure == null ? '' : ' fail=${_socket.failure}'}');
+        // 重连成功:断网暂停的上传自动继续(不断网的不动)
+        if (was != ZSocketState.open && _socket.state == ZSocketState.open) {
+          unawaited(_resumeOfflineUploads());
+        }
       }
       notifyListeners();
     };
@@ -705,42 +877,416 @@ class ZApp extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 上传文件到当前会话(电脑端 cwd/uploads/),返回 {显示名, 电脑路径}。
-  /// 上限 [maxUploadBytes]:超限直接拒(不读不编码不发起请求)。
-  /// base64 编码分片丢 isolate([compute]):大文件主线程整段编码会卡死 UI(审计 #9)。
-  /// [onProgress] 0.0~1.0(编码进度);网络错误自动重试 2 次(0.8s/1.6s 退避)。
-  /// 失败抛错(调用方 toast)。
-  Future<({String name, String path})> uploadFile(
-      String fileName, List<int> bytes,
-      {void Function(double progress)? onProgress}) async {
+  // ---------------------------------------------------------------- 分块上传 v1
+
+  static const _kUploadTasks = 'zcode.uploadTasks.v1';
+
+  /// 当前会话的全部上传任务(UI 队列抽屉的数据源;notifyListeners 驱动重建)。
+  final List<UploadTask> _uploads = [];
+  List<UploadTask> get uploadTasks => List.unmodifiable(_uploads);
+  List<UploadTask> uploadsOf(String sid) => _uploads.where((t) => t.sessionId == sid).toList();
+
+  /// 字节加权总进度(不是按文件个数):(已传文件数, 总文件数, 已传字节, 总字节, 速度)。
+  ({int doneFiles, int totalFiles, int doneBytes, int totalBytes, double speedBps}) uploadSummary(String sid) {
+    final tasks = uploadsOf(sid).where((t) => t.status != UploadStatus.cancelled).toList();
+    var doneBytes = 0;
+    var totalBytes = 0;
+    var speed = 0.0;
+    var doneFiles = 0;
+    for (final t in tasks) {
+      totalBytes += t.size;
+      doneBytes += t.confirmedBytes;
+      speed += t.speedBps;
+      if (t.isDone) doneFiles++;
+    }
+    return (doneFiles: doneFiles, totalFiles: tasks.length, doneBytes: doneBytes, totalBytes: totalBytes, speedBps: speed);
+  }
+
+  /// 全部完成(且至少一个):队列抽屉头变「全部已就绪」。
+  bool uploadsAllDone(String sid) {
+    final tasks = uploadsOf(sid).where((t) => t.status != UploadStatus.cancelled).toList();
+    return tasks.isNotEmpty && tasks.every((t) => t.isDone);
+  }
+
+  /// 在途上传的终态 future(按 localId):startUpload 只负责起跑,调用方
+  /// 用 waitForUploadsReady 或 uploadFile 等终态。
+  final Map<String, Future<UploadTask>> _runs = {};
+
+  /// 起跑一个上传(不 await 终态):建任务 → 入队 → 后台跑,立即返回任务供 UI 跟踪。
+  /// 并发起跑多个文件时用它(逐个 await uploadFile 会串行)。
+  Future<UploadTask> startUpload(String filePath,
+      {String? fileName, String kind = 'file', String? mimeType}) async {
     final sid = currentSessionId;
     if (sid == null) throw Exception('未打开会话');
-    if (bytes.length > maxUploadBytes) {
-      throw Exception('文件超过 ${maxUploadBytes ~/ (1024 * 1024)}MB 上限');
+    final name = fileName ?? filePath.split('/').last.split('\\').last;
+    final existing = _uploads.where((t) => t.sessionId == sid && t.localPath == filePath && t.status != UploadStatus.cancelled).firstOrNull;
+    if (existing != null) {
+      if (existing.status == UploadStatus.paused || existing.status == UploadStatus.failed) {
+        unawaited(resumeUpload(existing));
+      }
+      return existing;
     }
-    assert(kUploadEncodePiece % 3 == 0); // base64 对齐:片长必须 3 的倍数
-    final parts = <String>[];
-    var done = 0;
-    while (done < bytes.length) {
-      final end = min(done + kUploadEncodePiece, bytes.length);
-      parts.add(await compute(base64Encode, bytes.sublist(done, end)));
-      done = end;
-      onProgress?.call(done / bytes.length);
+    final size = await fileLength(filePath);
+    if (size > maxUploadBytes) {
+      throw Exception('$name 是 ${(size / (1024 * 1024 * 1024)).toStringAsFixed(2)}GB,单个文件最大 1GB');
     }
-    final dataB64 = parts.join();
-    var attempt = 0;
-    while (true) {
-      attempt++;
-      try {
-        final path = await _api.uploadFile(sid, fileName, dataB64: dataB64);
-        return (name: fileName, path: path);
-      } on Object catch (e) {
-        final retryable =
-            e.toString().contains('超时') || e.toString().contains('网络');
-        if (!retryable || attempt > 2) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 800 << (attempt - 1)));
+    if (size <= 0) throw Exception('$name 是空文件');
+    final task = UploadTask(
+      localId: 'up_${DateTime.now().microsecondsSinceEpoch}_${_uploads.length}',
+      sessionId: sid,
+      fileName: name,
+      localPath: filePath,
+      size: size,
+      kind: kind,
+      mimeType: mimeType,
+    );
+    _uploads.add(task);
+    await _persistUploads();
+    notifyListeners();
+    _runs[task.localId] = _runFor(task);
+    return task;
+  }
+
+  Future<UploadTask> _runFor(UploadTask task) {
+    if (task.size <= kFastPathBytes && task.uploadId == null) return _runFastPath(task);
+    return _runChunked(task);
+  }
+
+  /// 上传入口(新):入参改为文件路径,流式按块读,任何时刻内存只有一块(4MiB)。
+  /// ≤5MB 走旧 POST /files 快路径;>5MB 走分块续传(init → status 断点 → 顺序发块 → complete)。
+  /// await 它等终态(ready/failed/paused/cancelled);只起跑不等终态用 startUpload。
+  /// 超限直接拒(不读不发)。同一文件重复调起复用已有任务(不断点重传)。
+  Future<UploadTask> uploadFile(String filePath,
+      {String? fileName, String kind = 'file', String? mimeType}) async {
+    final task = await startUpload(filePath, fileName: fileName, kind: kind, mimeType: mimeType);
+    return _runs[task.localId] ?? task;
+  }
+
+  /// ≤5MB 快路径:整文件读一次(≤5MB 安全)+ 旧 /files 单次上传。
+  Future<UploadTask> _runFastPath(UploadTask task) async {
+    task.status = UploadStatus.running;
+    notifyListeners();
+    try {
+      final bytes = await readFileChunk(task.localPath, 0, task.size);
+      final path = await _api.uploadFile(task.sessionId, task.fileName, dataB64: base64Encode(bytes));
+      task.have = {0};
+      task.totalChunks = 1;
+      task.serverPath = path;
+      task.status = UploadStatus.ready;
+    } on Object catch (e) {
+      if (_isNetworkError(e)) {
+        task.offline = true;
+        task.status = UploadStatus.paused;
+        task.error = '网络已断开,已传部分已保存,恢复后自动继续';
+      } else {
+        task.status = UploadStatus.failed;
+        task.error = _humanUploadError(e);
       }
     }
+    await _persistUploads();
+    notifyListeners();
+    return task;
+  }
+
+  /// 分块续传主循环:resume 时先 status 查 have,只发缺失块。
+  Future<UploadTask> _runChunked(UploadTask task) async {
+    task.status = UploadStatus.running;
+    task.offline = false;
+    task.error = null;
+    task.stopRequested = false;
+    task.cancelRequested = false;
+    notifyListeners();
+    // 每会话并发上限 2(与服务端 init 的 409 同口径):客户端先排队等位置,
+    // 不让第 3 个文件在 init 直接失败;等位时可暂停/取消。
+    while (!task.cancelRequested && !task.stopRequested) {
+      final active = _uploads.where((t) =>
+          t.sessionId == task.sessionId &&
+          t != task &&
+          t.size > kFastPathBytes &&
+          (t.status == UploadStatus.running || t.status == UploadStatus.processing)).length;
+      if (active < 2) break;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    if (task.cancelRequested || !_uploads.contains(task)) return task;
+    if (task.stopRequested) {
+      task.status = UploadStatus.paused;
+      await _persistUploads();
+      notifyListeners();
+      return task;
+    }
+    // 大文件(>100MB)开始时发系统通知(前台也弹:用户可能切到别处)
+    if (task.size > 100 * 1024 * 1024) {
+      Notify.show('开始上传大文件', '${task.fileName}(${UploadTask.formatBytes(task.size)}),后台继续传', sessionId: task.sessionId);
+    }
+    try {
+      if (task.uploadId == null) {
+        final init = await _api.uploadInit(task.sessionId,
+            fileName: task.fileName, size: task.size, kind: task.kind, mimeType: task.mimeType);
+        task.uploadId = init['uploadId'] as String?;
+        task.chunkSize = (init['chunkSize'] as num?)?.toInt() ?? kUploadChunkBytes;
+        task.totalChunks = (init['totalChunks'] as num?)?.toInt() ?? 0;
+        if (task.uploadId == null || task.totalChunks <= 0) throw Exception('上传初始化失败');
+      }
+      final st = await _api.uploadStatus(task.sessionId, task.uploadId!);
+      final have = st['have'];
+      if (have is List) task.have = {for (final i in have) (i as num).toInt()};
+      task.chunkSize = (st['chunkSize'] as num?)?.toInt() ?? task.chunkSize;
+      task.totalChunks = (st['totalChunks'] as num?)?.toInt() ?? task.totalChunks;
+      await _persistUploads();
+      for (var i = 0; i < task.totalChunks; i++) {
+        if (task.cancelRequested || !_uploads.contains(task)) return task; // 已取消:循环收尾不碰状态
+        if (task.stopRequested) {
+          task.status = UploadStatus.paused;
+          await _persistUploads();
+          notifyListeners();
+          return task;
+        }
+        if (task.have.contains(i)) continue; // 断点:已确认的块不重发
+        final start = i * task.chunkSize;
+        final end = min(start + task.chunkSize, task.size);
+        final bytes = await readFileChunk(task.localPath, start, end);
+        final sent = await _sendChunkWithRetry(task, i, bytes);
+        if (!sent) return task; // 耗尽/失败/暂停:状态已在 _sendChunkWithRetry 里落好
+        if (task.cancelRequested || task.stopRequested) {
+          task.status = task.cancelRequested ? UploadStatus.cancelled : UploadStatus.paused;
+          await _persistUploads();
+          notifyListeners();
+          return task;
+        }
+      }
+      if (task.cancelRequested || !_uploads.contains(task)) return task;
+      task.status = UploadStatus.processing; // 服务端拼装/校验中
+      notifyListeners();
+      final done = await _api.uploadComplete(task.sessionId, task.uploadId!);
+      task.serverPath = done['path'] as String?;
+      task.status = UploadStatus.ready;
+      if (task.size > 100 * 1024 * 1024) {
+        Notify.show('上传完成', '${task.fileName} 已就绪,模型现在可以读取了', sessionId: task.sessionId);
+      }
+    } on Object catch (e) {
+      if (task.cancelRequested || !_uploads.contains(task)) return task;
+      if (_isNetworkError(e)) {
+        task.offline = true;
+        task.status = UploadStatus.paused;
+        task.error = '网络已断开,已传部分已保存,恢复后自动继续';
+      } else {
+        task.status = UploadStatus.failed;
+        task.error = _humanUploadError(e);
+      }
+    }
+    await _persistUploads();
+    notifyListeners();
+    return task;
+  }
+
+  /// 发一块,指数退避重试:耗尽后暂停(不是失败),UI 给「继续」;不可重试错直接失败。
+  Future<bool> _sendChunkWithRetry(UploadTask task, int index, List<int> bytes) async {
+    for (var attempt = 0; attempt < kUploadRetryBackoffSec.length; attempt++) {
+      if (task.cancelRequested || task.stopRequested) return false;
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(seconds: kUploadRetryBackoffSec[attempt]));
+        if (task.cancelRequested || task.stopRequested) return false;
+      }
+      try {
+        final r = await _api.uploadChunk(task.sessionId, task.uploadId!, index, bytes);
+        final have = r['have'];
+        if (have is List) {
+          task.have = {for (final i in have) (i as num).toInt()};
+        } else {
+          task.have.add(index);
+        }
+        task.noteConfirmed();
+        await _persistUploads();
+        notifyListeners();
+        return true;
+      } on Object catch (e) {
+        if (!_isRetryableUploadError(e)) {
+          task.status = UploadStatus.failed;
+          task.error = _humanUploadError(e);
+          await _persistUploads();
+          notifyListeners();
+          return false;
+        }
+        if (attempt == kUploadRetryBackoffSec.length - 1) {
+          if (_isNetworkError(e)) {
+            task.offline = true;
+            task.status = UploadStatus.paused;
+            task.error = '网络已断开,已传部分已保存,恢复后自动继续';
+          } else {
+            task.status = UploadStatus.paused;
+            task.error = '网络不稳定,已暂停,点继续接着传';
+          }
+          await _persistUploads();
+          notifyListeners();
+          return false;
+        }
+        // 退避后重试同一块
+      }
+    }
+    return false;
+  }
+
+  /// 暂停:停发块(在途块发完即停),状态落盘,点继续可恢复。
+  Future<void> pauseUpload(UploadTask task) async {
+    if (task.status == UploadStatus.running || task.status == UploadStatus.processing) {
+      task.stopRequested = true;
+      task.status = UploadStatus.paused;
+      task.error = '已暂停,点继续接着传';
+    } else if (task.status == UploadStatus.pending) {
+      task.status = UploadStatus.paused;
+    }
+    await _persistUploads();
+    notifyListeners();
+  }
+
+  /// 继续:status 查 have 后只发缺失块(断点续传)。
+  Future<UploadTask> resumeUpload(UploadTask task) async {
+    if (task.status != UploadStatus.paused && task.status != UploadStatus.failed) return task;
+    task.offline = false;
+    task.error = null;
+    if (task.serverPath != null && task.status == UploadStatus.ready) return task;
+    final run = _runFor(task);
+    _runs[task.localId] = run;
+    return run;
+  }
+
+  /// 取消:调 DELETE + 删本地任务记录(幂等,服务端不存在也成功)。
+  Future<void> cancelUpload(UploadTask task) async {
+    task.cancelRequested = true;
+    task.stopRequested = true;
+    if (task.uploadId != null) {
+      try {
+        await _api.uploadCancel(task.sessionId, task.uploadId!);
+      } on Object {
+        // 取消本身幂等:DELETE 失败也不挡本地清理
+      }
+    }
+    _uploads.remove(task);
+    await _persistUploads();
+    notifyListeners();
+  }
+
+  /// 移除任务行(已完成/失败的清理入口;不调服务端,不断已落盘文件)。
+  Future<void> removeUpload(UploadTask task) async {
+    _uploads.remove(task);
+    await _persistUploads();
+    notifyListeners();
+  }
+
+  /// 全部暂停 / 全部取消(队列抽屉头)。
+  Future<void> pauseAllUploads(String sid) async {
+    for (final t in uploadsOf(sid)) {
+      if (t.status == UploadStatus.running || t.status == UploadStatus.processing) {
+        t.stopRequested = true;
+        t.status = UploadStatus.paused;
+        t.error = '已暂停,点继续接着传';
+      }
+    }
+    await _persistUploads();
+    notifyListeners();
+  }
+
+  Future<void> cancelAllUploads(String sid) async {
+    final tasks = uploadsOf(sid);
+    for (final t in tasks) {
+      await cancelUpload(t);
+    }
+  }
+
+  /// 等一批任务终态(ready/failed/cancelled/paused 皆算落定):发送流程用。
+  /// 返回 true = 全部 ready;false = 有失败/暂停/取消(调用方看任务行给重试)。
+  Future<bool> waitForUploadsReady(List<UploadTask> tasks, {Duration timeout = const Duration(minutes: 30)}) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final states = tasks.map((t) => t.status).toList();
+      final settled = states.every((s) => s == UploadStatus.ready || s == UploadStatus.failed || s == UploadStatus.cancelled || s == UploadStatus.paused);
+      if (settled) return states.every((s) => s == UploadStatus.ready);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    return false;
+  }
+
+  /// 全部就绪后在消息流里插系统行:「N 个文件已就绪,模型现在可以读取了」。
+  void noteUploadsReady(int count) {
+    if (currentSessionId == null || count <= 0) return;
+    chat = appendSystemLine(chat, '$count 个文件已就绪,模型现在可以读取了');
+    notifyListeners();
+  }
+
+  // ---- 上传任务持久化(SharedPreferences):uploadId + have 落盘,
+  // App 被杀/重启后凭 status 恢复,队列行显示「上次传到 X%,点继续接着传」。
+  Future<void> _persistUploads() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final list = _uploads.where((t) => t.status != UploadStatus.cancelled).map((t) => t.toJson()).toList();
+      await p.setString(_kUploadTasks, jsonEncode(list));
+    } on Object {
+      // 持久化失败不挡上传本身
+    }
+  }
+
+  /// 启动恢复:running/processing 的任务回到 paused(断点可续,不自动偷跑)。
+  Future<void> restoreUploads() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString(_kUploadTasks);
+      if (raw == null || raw.isEmpty) return;
+      final list = jsonDecode(raw) as List;
+      _uploads.clear();
+      for (final item in list) {
+        if (item is! Map) continue;
+        final task = UploadTask.fromJson(item.cast<String, dynamic>());
+        if (task.status == UploadStatus.running || task.status == UploadStatus.processing) {
+          task.status = UploadStatus.paused;
+          task.error = '上次传到 ${task.percent}%,点继续接着传';
+        }
+        _uploads.add(task);
+      }
+      notifyListeners();
+    } on Object {
+      // 读不到就当没有
+    }
+  }
+
+  /// 网络恢复:断网暂停的任务自动继续(不断网的不动)。
+  Future<void> _resumeOfflineUploads() async {
+    for (final t in List.of(_uploads)) {
+      if (t.offline && t.status == UploadStatus.paused && t.sessionId == currentSessionId) {
+        unawaited(resumeUpload(t));
+      }
+    }
+  }
+
+  static bool _isNetworkError(Object e) {
+    if (e is ZApiException) return e.kind == ApiErrorKind.network;
+    final m = '$e';
+    return m.contains('超时') || m.contains('网络') || m.contains('连不上') || m.contains('没有响应') || m.contains('SocketException') || m.contains('Connection');
+  }
+
+  static bool _isRetryableUploadError(Object e) {
+    if (e is ZApiException) {
+      if (e.kind == ApiErrorKind.network) return true;
+      final s = e.status;
+      // 5xx/429/408 可重试;4xx(参数/缺块/校验)重试也没用
+      return s == null || s >= 500 || s == 429 || s == 408;
+    }
+    return _isNetworkError(e);
+  }
+
+  /// 服务端错误 → 人话:不只写「上传失败」。
+  static String _humanUploadError(Object e) {
+    if (e is ZApiException) {
+      final m = e.message;
+      if (e.status == 507) return '电脑磁盘空间不足,先清理后再上传';
+      if (e.status == 409) return m.isEmpty ? '该文件已有上传在进行' : m;
+      if (e.status == 422) return '文件校验失败,请重新上传';
+      if (e.status == 413) return '文件超过服务端上限';
+      if (m.contains('1GB')) return m;
+      return m.isEmpty ? '上传失败,请重试' : m;
+    }
+    final m = '$e';
+    if (m.contains('1GB')) return m;
+    return '上传失败,请重试';
   }
 
   /// 项目重命名:文件夹改名 + 其下会话 cwd 迁移;失败抛错(对话框提示)。
@@ -773,16 +1319,30 @@ class ZApp extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 对话动作
 
-  /// 发消息:本地乐观行(pending),WS 发出;发不出去就回滚。images = data URI 列表。
+  /// 发消息:本地乐观行(pending),WS 发出;发不出去就回滚。
+  /// images = data URI 列表(≤4 张兼容路径);imagePaths = 已落盘图片的服务端路径
+  /// (REST 分块上传产物,走 WS imagePaths 字段);filePaths = 已落盘文件路径,
+  /// 派发时以「附件:」清单拼进正文(沿用既有文件引用语义,队列里只存字段)。
+  /// images 与 imagePaths 不同时发(同一批图只走一条路)。空文本 + 有图可发。
   /// 返回 false = 没发出去(连接断开),调用方可把原文回填输入框。
-  bool sendChat(String content, {String? model, String? permissionMode, String? thinking, List<String> images = const []}) {
+  bool sendChat(String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const []}) {
     final sid = currentSessionId;
-    final text = content.trim();
-    if (sid == null || (text.isEmpty && images.isEmpty)) return false;
-    chat = applyLocalUser(chat, text.isEmpty ? '[图片] ×${images.length}' : text, images: images);
+    if (images.isNotEmpty && imagePaths.isNotEmpty) {
+      throw ArgumentError('images 与 imagePaths 不能同时发送');
+    }
+    var text = content.trim();
+    if (filePaths.isNotEmpty) {
+      final refs = filePaths.map((p) => '- $p').join('\n');
+      text = text.isEmpty ? '我上传了附件,路径如下:\n$refs\n请处理' : '$text\n\n附件:\n$refs';
+    }
+    final imageCount = images.isNotEmpty ? images.length : imagePaths.length;
+    if (sid == null || (text.isEmpty && imageCount == 0)) return false;
+    // 本地回显:图片用本地副本(imagePaths 是手机本地路径,气泡直接读文件),
+    // data URI 沿用老路。
+    chat = applyLocalUser(chat, text.isEmpty ? '[图片] ×$imageCount' : text, images: images.isNotEmpty ? images : imagePaths);
     notifyListeners();
     try {
-      _socket.sendChat(sid, text, model: model, permissionMode: permissionMode, thinking: thinking, images: images);
+      _socket.sendChat(sid, text, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths);
       return true;
     } on Object {
       chat = rollbackLocalUser(chat);
@@ -834,7 +1394,8 @@ class ZApp extends ChangeNotifier {
 
   void setAutoConsume(String sid, {required bool on}) => queue.setAutoConsume(sid, on: on);
 
-  String enqueue(String text, {List<String> images = const []}) => queue.enqueue(text, images: images);
+  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const []}) =>
+      queue.enqueue(text, images: images, filePaths: filePaths, imagePaths: imagePaths);
 
   void promoteQueued(String sid, int index) => queue.promoteQueued(sid, index);
 
@@ -850,7 +1411,7 @@ class ZApp extends ChangeNotifier {
     if (m == null) return false;
     notifyListeners();
     final ok = await interruptAndSend(m.text,
-        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images);
+        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths);
     if (!ok && currentSessionId == sid) {
       queue.requeueFirst(sid, m);
       notifyListeners();
@@ -861,13 +1422,13 @@ class ZApp extends ChangeNotifier {
   /// 打断当前回合并立即发送:abort → 等回合落定(server 强裁兜底保证最长几秒)
   /// → sendChat。落定超时(12s)时返回发送结果(可能被 RUN_IN_PROGRESS 拒)。
   Future<bool> interruptAndSend(String content,
-      {String? model, String? permissionMode, String? thinking, List<String> images = const []}) async {
+      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const []}) async {
     abort();
     final deadline = DateTime.now().add(const Duration(seconds: 12));
     while (chat.running && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 120));
     }
-    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images);
+    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths, filePaths: filePaths);
   }
 
   /// 回合落定(complete)后自动消化队首:开关开 + 队列非空 + 无待审批才推。
@@ -890,7 +1451,7 @@ class ZApp extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      final ok = sendChat(m.text, images: m.images);
+      final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths);
       if (!ok) {
         queue.requeueFirst(sid, m); // 没发出去(如断线):不丢
         notifyListeners();

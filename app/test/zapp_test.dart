@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Directory, File;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,6 +64,9 @@ void main() {
   late ZApp app;
 
   setUp(() {
+    // 上传任务持久化走 SharedPreferences:测试进程内 mock 跨用例共享,
+    // 每用例先清空,免得 restoreUploads 把上个用例的任务捡回来。
+    SharedPreferences.setMockInitialValues({});
     http = FakeHttp();
     socket = ZSocket(
       uri: Uri.parse('ws://h:5190'),
@@ -676,11 +680,171 @@ void main() {
     expect(http.calls.last.path, '/api/sessions');
   });
 
-  test('uploadFile:超上限直接拒(零请求);未超走 isolate 分片编码单请求(审计 #9)', () async {
+  test('uploadFile 分块:init → N 块 → complete,进度为服务端已确认块', () async {
+    // 5MB+1 字节 > 快路径 5MB,走分块(4MiB 块 → 2 块)
+    final dir = Directory.systemTemp.createTempSync('zapp-up-');
+    final file = File('${dir.path}/big.bin');
+    final bytes = List<int>.generate(5 * 1024 * 1024 + 1, (i) => i % 251);
+    await file.writeAsBytes(bytes);
     final myHttp = FakeHttp();
     final socket2 = ZSocket(
       uri: Uri.parse('ws://h:5190'),
-      token: 'tk',
+      token: 't',
+      backoffBase: const Duration(milliseconds: 5),
+      factory: (_) async => channel = FakeChannel(),
+    );
+    final app2 = ZApp(
+      api: ZApi(baseUrl: 'http://h:5190', token: 'tk', http: myHttp.fn),
+      socket: socket2,
+    );
+    const chunkSize = 4 * 1024 * 1024;
+    final sentHave = <int>[];
+    myHttp.responder = (c) {
+      if (c.path == '/api/models') return ['default'];
+      if (c.path == '/api/sessions') return <Map>[];
+      if (c.path.startsWith('/api/sessions/s1/messages')) return {'messages': <Map>[], 'total': 0};
+      if (c.method == 'POST' && c.path.endsWith('/uploads')) {
+        final size = (c.body as Map)['size'] as int;
+        return {'uploadId': 'u1', 'chunkSize': chunkSize, 'totalChunks': (size + chunkSize - 1) ~/ chunkSize, 'have': [], 'expiresAt': 0};
+      }
+      if (c.method == 'GET' && c.path.endsWith('/uploads/u1')) {
+        return {'uploadId': 'u1', 'fileName': 'big.bin', 'size': bytes.length, 'chunkSize': chunkSize, 'totalChunks': 2, 'have': [], 'status': 'uploading'};
+      }
+      if (c.method == 'PUT' && c.path.contains('/chunks/')) {
+        final idx = int.parse(c.path.split('/chunks/').last);
+        final raw = c.body as RawBody;
+        final expected = idx == 0 ? chunkSize : bytes.length - chunkSize;
+        expect(raw.bytes.length, expected);
+        sentHave.add(idx);
+        return {'index': idx, 'received': raw.bytes.length, 'have': List.of(sentHave)};
+      }
+      if (c.method == 'POST' && c.path.endsWith('/complete')) {
+        return {'ok': true, 'path': '/computer/pf/big.bin', 'fileName': 'big.bin', 'size': bytes.length};
+      }
+      return null;
+    };
+    await app2.bootstrap();
+    await app2.openSession('s1');
+    myHttp.calls.clear();
+    final task = await app2.uploadFile(file.path);
+    expect(task.status, UploadStatus.ready);
+    expect(task.serverPath, '/computer/pf/big.bin');
+    expect(task.have, {0, 1});
+    expect(task.percent, 100);
+    expect(task.confirmedBytes, bytes.length);
+    expect(myHttp.calls.where((c) => c.method == 'POST' && c.path.endsWith('/uploads')).length, 1);
+    expect(myHttp.calls.where((c) => c.method == 'PUT' && c.path.contains('/chunks/')).length, 2);
+    expect(myHttp.calls.where((c) => c.path.endsWith('/complete')).length, 1);
+    // 旧 base64 整包路不再走:没有 /files 调用
+    expect(myHttp.calls.where((c) => c.path.endsWith('/files')), isEmpty);
+    app2.dispose();
+  });
+
+  test('uploadFile 断点续传:status 回 have=[0],只发缺失块', () async {
+    final dir = Directory.systemTemp.createTempSync('zapp-up-');
+    final file = File('${dir.path}/big2.bin');
+    final bytes = List<int>.generate(5 * 1024 * 1024 + 1, (i) => i % 251);
+    await file.writeAsBytes(bytes);
+    final myHttp = FakeHttp();
+    final socket2 = ZSocket(
+      uri: Uri.parse('ws://h:5190'),
+      token: 't',
+      backoffBase: const Duration(milliseconds: 5),
+      factory: (_) async => channel = FakeChannel(),
+    );
+    final app2 = ZApp(
+      api: ZApi(baseUrl: 'http://h:5190', token: 'tk', http: myHttp.fn),
+      socket: socket2,
+    );
+    const chunkSize = 4 * 1024 * 1024;
+    myHttp.responder = (c) {
+      if (c.path == '/api/models') return ['default'];
+      if (c.path == '/api/sessions') return <Map>[];
+      if (c.path.startsWith('/api/sessions/s1/messages')) return {'messages': <Map>[], 'total': 0};
+      if (c.method == 'POST' && c.path.endsWith('/uploads')) {
+        return {'uploadId': 'u9', 'chunkSize': chunkSize, 'totalChunks': 2, 'have': [], 'expiresAt': 0};
+      }
+      if (c.method == 'GET' && c.path.endsWith('/uploads/u9')) {
+        // 断点:第 0 块服务端已确认
+        return {'uploadId': 'u9', 'fileName': 'big2.bin', 'size': bytes.length, 'chunkSize': chunkSize, 'totalChunks': 2, 'have': [0], 'status': 'uploading'};
+      }
+      if (c.method == 'PUT' && c.path.contains('/chunks/')) {
+        return {'index': 1, 'received': 1, 'have': [0, 1]};
+      }
+      if (c.method == 'POST' && c.path.endsWith('/complete')) {
+        return {'ok': true, 'path': '/computer/pf/big2.bin', 'fileName': 'big2.bin', 'size': bytes.length};
+      }
+      return null;
+    };
+    await app2.bootstrap();
+    await app2.openSession('s1');
+    myHttp.calls.clear();
+    final task = await app2.uploadFile(file.path);
+    expect(task.status, UploadStatus.ready);
+    final puts = myHttp.calls.where((c) => c.method == 'PUT').toList();
+    expect(puts.length, 1, reason: '只发缺失块');
+    expect(puts.single.path, contains('/chunks/1'));
+    app2.dispose();
+  });
+
+  test('uploadFile 取消调 DELETE,本地任务移除,不调 complete', () async {
+    final dir = Directory.systemTemp.createTempSync('zapp-up-');
+    final file = File('${dir.path}/big3.bin');
+    await file.writeAsBytes(List<int>.generate(5 * 1024 * 1024 + 1, (i) => i % 251));
+    final myHttp = FakeHttp();
+    final socket2 = ZSocket(
+      uri: Uri.parse('ws://h:5190'),
+      token: 't',
+      backoffBase: const Duration(milliseconds: 5),
+      factory: (_) async => channel = FakeChannel(),
+    );
+    final app2 = ZApp(
+      api: ZApi(baseUrl: 'http://h:5190', token: 'tk', http: myHttp.fn),
+      socket: socket2,
+    );
+    const chunkSize = 4 * 1024 * 1024;
+    myHttp.responder = (c) async {
+      if (c.path == '/api/models') return ['default'];
+      if (c.path == '/api/sessions') return <Map>[];
+      if (c.path.startsWith('/api/sessions/s1/messages')) return {'messages': <Map>[], 'total': 0};
+      if (c.method == 'POST' && c.path.endsWith('/uploads')) {
+        return {'uploadId': 'u7', 'chunkSize': chunkSize, 'totalChunks': 2, 'have': [], 'expiresAt': 0};
+      }
+      if (c.method == 'GET' && c.path.endsWith('/uploads/u7')) {
+        return {'uploadId': 'u7', 'fileName': 'big3.bin', 'size': 5 * 1024 * 1024 + 1, 'chunkSize': chunkSize, 'totalChunks': 2, 'have': [], 'status': 'uploading'};
+      }
+      if (c.method == 'PUT' && c.path.contains('/chunks/')) {
+        await Future<void>.delayed(const Duration(milliseconds: 300)); // 在途块
+        return {'index': 0, 'received': 1, 'have': [0]};
+      }
+      if (c.method == 'POST' && c.path.endsWith('/complete')) {
+        return {'ok': true, 'path': '/computer/pf/big3.bin', 'fileName': 'big3.bin', 'size': 1};
+      }
+      if (c.method == 'DELETE') return {'ok': true};
+      return null;
+    };
+    await app2.bootstrap();
+    await app2.openSession('s1');
+    myHttp.calls.clear();
+    final fut = app2.uploadFile(file.path);
+    await pump(const Duration(milliseconds: 50));
+    expect(app2.uploadTasks.length, 1);
+    await app2.cancelUpload(app2.uploadTasks.single);
+    await fut;
+    expect(app2.uploadTasks, isEmpty, reason: '取消删本地任务记录');
+    expect(myHttp.calls.where((c) => c.method == 'DELETE' && c.path.contains('/uploads/u7')).length, 1);
+    expect(myHttp.calls.where((c) => c.path.endsWith('/complete')), isEmpty);
+    app2.dispose();
+  });
+
+  test('uploadFile:超上限直接拒(零请求)', () async {
+    final dir = Directory.systemTemp.createTempSync('zapp-up-');
+    final file = File('${dir.path}/big.bin');
+    await file.writeAsBytes(List<int>.filled(9, 1));
+    final myHttp = FakeHttp();
+    final socket2 = ZSocket(
+      uri: Uri.parse('ws://h:5190'),
+      token: 't',
       backoffBase: const Duration(milliseconds: 5),
       factory: (_) async => channel = FakeChannel(),
     );
@@ -692,21 +856,86 @@ void main() {
     myHttp.responder = (c) => switch (c.path) {
           '/api/models' => ['default'],
           '/api/sessions' => <Map>[],
-          String p when p.endsWith('/files') => {'path': '/computer/pf/${(c.body as Map)['fileName']}'},
           _ => {'messages': <Map>[], 'total': 0},
         };
     await app2.bootstrap();
     await app2.openSession('s1');
-    // 超上限:不读不编码,更不发请求
-    await expectLater(app2.uploadFile('big.bin', List<int>.filled(9, 1)), throwsA(isA<Exception>()));
-    expect(myHttp.calls.where((c) => c.path.endsWith('/files')), isEmpty);
-    // 未超上限:分片 compute 编码 → 一次 /files,dataB64 与原字节一致
-    final bytes = List<int>.generate(6, (i) => i * 3 + 1);
-    final r = await app2.uploadFile('ok.bin', bytes);
-    expect(r.path, '/computer/pf/ok.bin');
-    final call = myHttp.calls.singleWhere((c) => c.path.endsWith('/files'));
-    expect((call.body as Map)['fileName'], 'ok.bin');
-    expect((call.body as Map)['dataB64'], base64Encode(bytes));
+    await expectLater(app2.uploadFile(file.path), throwsA(isA<Exception>()));
+    expect(myHttp.calls.where((c) => c.path.contains('upload')), isEmpty);
+    app2.dispose();
+  });
+
+  test('排队消息带 filePaths/imagePaths 字段:派发时文件路径进正文、图片走 WS imagePaths', () async {
+    await openEmpty();
+    const filePath = '/computer/work/uploads/1234_报告.pdf';
+    const imagePath = '/computer/work/uploads/1234_photo.jpg';
+    final r = app.enqueue('帮我看看', filePaths: [filePath], imagePaths: [imagePath]);
+    expect(r, 'queued');
+    final q = app.queueOf('s1');
+    expect(q.length, 1);
+    expect(q.single.filePaths, [filePath]);
+    expect(q.single.imagePaths, [imagePath]);
+    final ok = await app.sendQueuedNow('s1', 0);
+    expect(ok, isTrue);
+    final sent = channel.sent.where((m) => m['type'] == 'chat.send').toList();
+    expect(sent.length, 1);
+    expect(sent.single['content'] as String, contains(filePath));
+    expect(sent.single['imagePaths'], [imagePath]);
+    expect(sent.single.containsKey('images'), isFalse);
+    expect(app.queueOf('s1'), isEmpty);
+  });
+
+  test('sendChat:images 与 imagePaths 不同时发', () async {
+    await openEmpty();
+    expect(
+        () => app.sendChat('x', images: ['data:image/png;base64,AAAA'], imagePaths: ['/computer/work/uploads/a.jpg']),
+        throwsArgumentError);
+  });
+
+  test('restoreUploads:App 重启后凭持久化恢复未完成任务,running 回落 paused 可继续', () async {
+    // 模拟上次被杀时落盘的任务:4MiB 块文件,第 0 块已确认,当时还在跑
+    SharedPreferences.setMockInitialValues({
+      'zcode.uploadTasks.v1': jsonEncode([
+        {
+          'localId': 'up_old',
+          'sessionId': 's1',
+          'fileName': 'old.bin',
+          'localPath': '/tmp/old.bin',
+          'size': 8 * 1024 * 1024,
+          'kind': 'file',
+          'uploadId': 'uOld',
+          'chunkSize': 4 * 1024 * 1024,
+          'totalChunks': 2,
+          'have': [0],
+          'status': 'running',
+          'offline': false,
+        }
+      ]),
+    });
+    final myHttp = FakeHttp();
+    final socket2 = ZSocket(
+      uri: Uri.parse('ws://h:5190'),
+      token: 't',
+      backoffBase: const Duration(milliseconds: 5),
+      factory: (_) async => channel = FakeChannel(),
+    );
+    final app2 = ZApp(
+      api: ZApi(baseUrl: 'http://h:5190', token: 'tk', http: myHttp.fn),
+      socket: socket2,
+    );
+    myHttp.responder = (c) => switch (c.path) {
+          '/api/models' => ['default'],
+          '/api/sessions' => <Map>[],
+          _ => {'messages': <Map>[], 'total': 0},
+        };
+    await app2.bootstrap();
+    expect(app2.uploadTasks.length, 1);
+    final task = app2.uploadTasks.single;
+    expect(task.uploadId, 'uOld');
+    expect(task.have, {0});
+    expect(task.percent, 50);
+    expect(task.status, UploadStatus.paused, reason: '被杀时 running,恢复后回落 paused 不自动偷跑');
+    expect(task.error, contains('上次传到 50%'));
     app2.dispose();
   });
 }

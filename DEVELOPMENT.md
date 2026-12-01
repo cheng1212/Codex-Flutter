@@ -27,7 +27,8 @@ All paths below are under `http://<host>:3005` and require the Bearer token exce
 - POST /api/sessions/:id/reload: rebuild history from the on-disk CLI transcript (idempotent), returns `{ok, merged}`.
 - GET /api/sessions/:id/export: session as Markdown, returns `{filename, markdown}`.
 - POST /api/sessions/:id/fork: copy a session (messages + config).
-- POST /api/sessions/:id/files: single-shot file upload, JSON `{"fileName","dataB64"}` (base64), max 50MB decoded (`bodyLimit` 72MB); stored under the session cwd's `uploads/` and returns `{ok, path, fileName, size}`. There is no chunked/resumable upload API (the former `/api/sessions/:id/upload/init|chunk|complete` endpoints were removed; the app never called them).
+- POST /api/sessions/:id/files: single-shot file upload, JSON fileName/dataB64 (base64), max 50MB decoded (bodyLimit 72MB); stored under the session cwd's uploads/ and returns ok/path/fileName/size. This is the 5MB-and-under fast path.
+- Chunked resumable upload v1 (self-built, 4MiB chunks, 1GB cap, no tus): POST /api/sessions/:id/uploads (init, 201 with uploadId/chunkSize/totalChunks/have/expiresAt; 507 when disk free is under size x 1.2; max 2 concurrent uploads per session), GET /api/sessions/:id/uploads/:uploadId (status, have computed from chunk files on disk), PUT .../chunks/:index (octet-stream, bodyLimit 5MiB, 60s timeout), POST .../complete (409 missing chunks, 422 SHA-256 mismatch, renames into cwd/uploads/), DELETE .../:uploadId (idempotent cancel), GET /api/sessions/:id/uploads (list). Temp state lives in <dataDir>/upload-tmp/<uploadId>/ (meta.json + offset-written .part + chunk-<i> markers); incomplete uploads expire after 24h (startup + hourly sweep); deleting a session also removes its upload-tmp entries and cwd/uploads/.
 - POST /api/sessions/:id/ask: phone-bridge `AskUserQuestion` long-poll (409 when the session is not running).
 - GET /api/sessions/:id/usage: per-session usage (tokens / cost / context).
 - GET /api/sessions/:id/backgrounds, GET /api/sessions/:id/subagents, GET /api/sessions/:id/subagents/:agentId/messages: background tasks, subagent list and subagent transcript.
@@ -36,7 +37,7 @@ All paths below are under `http://<host>:3005` and require the Bearer token exce
 - GET /api/usage?range=today|1d|7d|30d|all: global usage aggregation (calendar-day boundaries).
 - POST /api/server/restart: self-restart (replies 202 first, then the process restarts in ~5–10s).
 
-REST responses are plain JSON objects (no `{success:true,data:...}` envelope); the app's `ZApi` client (`app/lib/api.dart`) is the reference wrapper, including the 20s default timeout (120s for file upload) and the `onUnauthorized` callback.
+REST responses are plain JSON objects (no `{success:true,data:...}` envelope); the app's `ZApi` client (`app/lib/api.dart`) is the reference wrapper, including the 20s default timeout (60s per upload chunk, 120s for the legacy fast-path file upload) and the `onUnauthorized` callback. `chat.send` accepts optional `imagePaths: string[]` (server-validated: must live under the session `uploads/` or `chat-images/`, max 30, over-limit returns an error rather than truncating; never combined with data-URI `images`).
 
 ## WebSocket
 
@@ -75,9 +76,9 @@ Before merging, run the checks from `AGENTS.md`: server `npx tsc --noEmit && npm
 The chat screen lives in `app/lib/` (not `mobile/`):
 
 - `state/reducer.dart`: pure Dart timeline. Converts REST history and WebSocket events into rows: user bubbles (with `images` data-URI thumbnails rebuilt from REST `meta`), assistant Markdown, thinking, tool cards (same `toolId` updates in place), notices. Covered by `app/test/reducer_test.dart`.
-- `state/zapp.dart`: app state (`ZApp`). Run phase, send queue (messages sent while a run is active wait and flush on complete / reconnect), `sendChat` / `enqueue`, file upload with base64 chunked encoding off the main thread and up to 2 network retries. `state/slices/` holds the extracted slices (queue, chat history).
+- `state/zapp.dart`: app state (`ZApp`). Run phase, send queue (messages sent while a run is active wait and flush on complete / reconnect; queued messages carry `filePaths`/`imagePaths` fields, file paths are baked into the message text only at dispatch, image paths go out as WS `imagePaths`), `sendChat` / `enqueue`, chunked resumable upload (`UploadTask` state machine pending/running/paused/processing/ready/failed/cancelled, 4MiB streaming chunks via `File.openRead`, server-confirmed progress, per-chunk retry with backoff, pause/resume/cancel, `SharedPreferences` persistence so App-kill/restart resumes from `status`; 5MB and under still uses the legacy `/files` fast path). `state/slices/` holds the extracted slices (queue, chat history).
 - `ui/chat_page.dart` / `ui/chat_panels.dart` / `ui/rows.dart`: reverse list anchored at the newest message, day separators, working indicator with elapsed time, connection banner, permission card, model sheet and permission sheet.
 - `ws.dart`: WebSocket client — auth → subscribe (seq resume) → heartbeat → exponential-backoff reconnect with resubscribe.
-- `api.dart`: REST client (`ZApi`, Bearer token, 20s default timeout, 120s for file upload).
+- `api.dart`: REST client (`ZApi`, Bearer token, 20s default timeout, 60s per upload chunk, 120s for the legacy fast-path file upload); chunked-upload methods `uploadInit`/`uploadStatus`/`uploadChunk`/`uploadComplete`/`uploadCancel`/`uploadList`, with a raw-binary channel (`RawBody`, octet-stream) separate from the JSON-only `_call`.
 
 Run `flutter analyze` and `flutter test` in `app/`. If the test runner fails with a WebSocket 404 behind an HTTP proxy, set `NO_PROXY=127.0.0.1,localhost`.

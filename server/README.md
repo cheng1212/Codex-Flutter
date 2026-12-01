@@ -77,7 +77,12 @@ npm run dev        # tsx watch
 | GET | /api/sessions/:id/messages | 分页历史 |
 | POST | /api/sessions/:id/reload · /fork · /ask | 从 rollout 重载 / 复制会话 / 问询应答 |
 | GET | /api/sessions/:id/export · /usage · /subagents · /backgrounds | 导出 Markdown / 会话用量 / 子代理 / 后台任务 |
-| POST | /api/sessions/:id/files | 文件上传（整包 base64 单次上传，≤50MB；无分块续传接口） |
+| POST | /api/sessions/:id/files | 文件上传（整包 base64 单次上传，≤50MB 快路径；>5MB 走分块上传） |
+| POST | /api/sessions/:id/uploads | 分块上传 init（4MiB 块，≤1GB，201 `{uploadId, chunkSize, totalChunks, have, expiresAt}`；507 磁盘不足） |
+| GET | /api/sessions/:id/uploads/:uploadId · /api/sessions/:id/uploads | 分块上传状态（`have` 以磁盘落盘块为准）/ 列表 |
+| PUT | /api/sessions/:id/uploads/:uploadId/chunks/:index | 发一块（octet-stream，60s 超时，400 长度不符） |
+| POST | /api/sessions/:id/uploads/:uploadId/complete | 拼装完成（409 缺块，422 SHA-256 不符，落盘 `<cwd>/uploads/`） |
+| DELETE | /api/sessions/:id/uploads/:uploadId | 取消上传（幂等，不存在也 200） |
 | POST | /api/sessions/import-local · /api/sessions/batch-delete | 导入本机会话 / 批量删除 |
 | GET/POST | /api/projects · PATCH/DELETE /api/projects/:name | 项目目录 |
 | GET/POST/PATCH/DELETE | /api/crons… | 定时任务（含立即运行、运行记录） |
@@ -94,6 +99,7 @@ npm run dev        # tsx watch
 { "type": "chat.subscribe", "sessions": [{ "sessionId": "...", "lastSeq": 0 }] }
 { "type": "chat.send", "sessionId": "...", "content": "...", "images": ["data:image/..."],
   "options": { "model": "...", "permissionMode": "...", "thinking": "high" } }
+{ "type": "chat.send", "sessionId": "...", "content": "...", "imagePaths": ["/abs/path/uploads/1234_photo.jpg"] } // 已落盘图片(分块上传产物):服务端校验 uploads//chat-images/ 前缀,最多 30 张,不与 images 混发
 { "type": "chat.permission-response", "sessionId": "...", "requestId": "...", "allow": true, "message": "", "rememberTool": false }
 { "type": "chat.abort", "sessionId": "..." }
 ```

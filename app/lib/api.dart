@@ -4,7 +4,7 @@ import 'dart:async' show TimeoutException;
 import 'http_default.dart';
 import 'http_fn.dart';
 
-export 'http_fn.dart' show HttpFn, ZApiException, ApiErrorKind, apiErrorMessage;
+export 'http_fn.dart' show HttpFn, ZApiException, ApiErrorKind, apiErrorMessage, RawBody;
 
 class ZApi {
   ZApi({required this.baseUrl, required this.token, HttpFn? http, this.onUnauthorized})
@@ -210,6 +210,63 @@ class ZApi {
         timeout: const Duration(seconds: 120));
     if (res is Map && res['path'] != null) return '${res['path']}';
     throw ZApiException('上传响应缺少 path');
+  }
+
+  // ---------------------------------------------------------------- 分块上传 v1
+  // init/status/complete/cancel 走默认 20s;单块 60s(只针对单块无数据流动)。
+  // 块体经 RawBody 走原始二进制通道,不走 JSON-only 的 _call 编码。
+
+  /// init:201 {uploadId, chunkSize, totalChunks, have, expiresAt}。
+  Future<Map<String, dynamic>> uploadInit(String sessionId,
+      {required String fileName, required int size, String? sha256, String kind = 'file', String? mimeType}) async {
+    final res = await _call('POST', '/api/sessions/$sessionId/uploads', {
+      'fileName': fileName,
+      'size': size,
+      'sha256': ?sha256,
+      'kind': kind,
+      'mimeType': ?mimeType,
+    });
+    if (res is Map) return res.cast<String, dynamic>();
+    throw ZApiException('init 响应异常');
+  }
+
+  /// status:200 {uploadId, fileName, size, chunkSize, totalChunks, have, status, path?}。
+  /// have 以服务端磁盘落盘块为准,是断点续传的唯一依据。
+  Future<Map<String, dynamic>> uploadStatus(String sessionId, String uploadId) async {
+    final res = await _call('GET', '/api/sessions/$sessionId/uploads/$uploadId', null);
+    if (res is Map) return res.cast<String, dynamic>();
+    throw ZApiException('status 响应异常');
+  }
+
+  /// list:该会话的上传列表(供附件列表/恢复)。
+  Future<List<Map<String, dynamic>>> uploadList(String sessionId) async {
+    final res = await _call('GET', '/api/sessions/$sessionId/uploads', null);
+    final list = res is Map ? res['uploads'] : null;
+    if (list is List) return [for (final u in list) (u as Map).cast<String, dynamic>()];
+    return const [];
+  }
+
+  /// 发一块:PUT octet-stream → 200 {index, received, have}。
+  Future<Map<String, dynamic>> uploadChunk(String sessionId, String uploadId, int index, List<int> bytes) async {
+    final res = await _call('PUT', '/api/sessions/$sessionId/uploads/$uploadId/chunks/$index',
+        RawBody(bytes),
+        timeout: const Duration(seconds: 60));
+    if (res is Map) return res.cast<String, dynamic>();
+    throw ZApiException('chunk 响应异常');
+  }
+
+  /// complete:200 {ok, path, fileName, size};缺块 409、sha 不符 422(抛错带状态)。
+  Future<Map<String, dynamic>> uploadComplete(String sessionId, String uploadId, {String? sha256}) async {
+    final res = await _call('POST', '/api/sessions/$sessionId/uploads/$uploadId/complete', {
+      'sha256': ?sha256,
+    });
+    if (res is Map) return res.cast<String, dynamic>();
+    throw ZApiException('complete 响应异常');
+  }
+
+  /// cancel:DELETE,幂等(不存在也 200)。
+  Future<void> uploadCancel(String sessionId, String uploadId) async {
+    await _call('DELETE', '/api/sessions/$sessionId/uploads/$uploadId', null);
   }
 
   /// 批量删除:一次请求;幂等,已删过的 id 记入 missing 不报错。

@@ -62,6 +62,9 @@ List<RowMenuItem> rowMenuFor(ChatRow row) => switch (row) {
           RowMenuItem(RowAction.selectText, '选择文字'),
           RowMenuItem(RowAction.multiSelect, '多选'),
         ],
+      SystemRow() => const [
+          RowMenuItem(RowAction.copyAll, '复制'),
+        ],
     };
 
 /// 角色标签:多选导出做前缀、引用发送写进正文。
@@ -71,6 +74,7 @@ String rowRoleLabel(ChatRow row) => switch (row) {
       ThinkingRow() => '思考',
       ToolRow() => '工具',
       ErrorRow() => '错误',
+      SystemRow() => '系统',
     };
 
 /// 该动作要复制的内容;null = 这个动作不产出文本([RowAction.selectText] /
@@ -100,6 +104,7 @@ String rowCopyText(ChatRow row, {bool plain = false}) => switch (row) {
       TextRow(:final content) => plain ? markdownToPlain(content) : content,
       ThinkingRow(:final content) => content,
       ErrorRow(:final content) => content,
+      SystemRow(:final content) => content,
       ToolRow() => toolCallText(row),
     };
 

@@ -1,6 +1,7 @@
 // 聊天行渲染:typed ChatRow → widget。流式 append 只重排本行(MemoMarkdown)。
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,7 +22,28 @@ Widget buildChatRow(ChatRow row) {
     ThinkingRow() => ReasoningCard(text: row.content),
     ToolRow() => ToolCallCard(row: row),
     ErrorRow() => ErrorBlock(content: row.content, neutral: row.neutral),
+    SystemRow() => SystemLine(text: row.content),
   };
+}
+
+/// 系统提示行:居中淡色小字(不占气泡)。
+class SystemLine extends StatelessWidget {
+  final String text;
+  const SystemLine({super.key, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 24),
+      child: Center(
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12, color: ZT.inkFaint, height: 1.5),
+        ),
+      ),
+    );
+  }
 }
 
 /// ISO 时间 → HH:mm(解析失败返回原串截断)。
@@ -34,12 +56,29 @@ String chatTimeLabel(String? iso) {
 
 /// data URI 缩略图:data: scheme 移动端 Image.network 拉不到,解 base64 走内存。
 /// 解不开(坏图)给占位图标,不让气泡崩。聊天页预览条与用户气泡共用。
-Widget chatImageThumb(String uri, {double size = 64}) => chatImageBox(uri, size, size);
+Widget chatImageThumb(String uri, {double size = 64, int? cacheWidth}) => chatImageBox(uri, size, size, cacheWidth: cacheWidth);
 
 /// 指定尺寸的图片盒子(data URI 解码,坏图给占位图标)。
 /// cacheWidth 让解码器把原图降采样到 2 倍显示宽再进纹理:1280px 拍照直接
 /// 原样解进 GPU 是缩略图的十几倍内存。全屏查看器不用这个,缩放要全分辨率。
-Widget chatImageBox(String uri, double width, double height) {
+Widget chatImageBox(String uri, double width, double height, {int? cacheWidth}) {
+  // 本地文件路径(已落盘图片的 App 本地副本回显):直接读文件,不走 base64
+  if (!uri.startsWith('data:')) {
+    return Image.file(File(uri),
+        width: width,
+        height: height,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.low,
+        cacheWidth: cacheWidth ?? (width * 2).round(),
+        errorBuilder: (_, _, _) => Container(
+              width: width,
+              height: height,
+              color: ZT.line,
+              alignment: Alignment.center,
+              child: Icon(Icons.broken_image_rounded, size: 20, color: ZT.inkSoft),
+            ));
+  }
   final Uint8List? bytes = _tryDecodeDataUri(uri);
   if (bytes == null) {
     return Container(
@@ -56,7 +95,7 @@ Widget chatImageBox(String uri, double width, double height) {
       fit: BoxFit.cover,
       gaplessPlayback: true,
       filterQuality: FilterQuality.low,
-      cacheWidth: (width * 2).round());
+      cacheWidth: cacheWidth ?? (width * 2).round());
 }
 
 /// 全屏图片查看器:左右滑动翻看该消息的全部图片,双指缩放,页码角标,点关闭退出。
@@ -98,14 +137,18 @@ class _ImageViewerPageState extends State<_ImageViewerPage> {
           itemCount: widget.images.length,
           onPageChanged: (i) => setState(() => _index = i),
           itemBuilder: (context, i) {
-            final bytes = _tryDecodeDataUri(widget.images[i]);
+            final uri = widget.images[i];
+            // 本地文件路径(已落盘图片的本地副本):Image.file;data URI 走老路
+            final Widget child = uri.startsWith('data:')
+                ? _viewerDataImage(uri)
+                : Image.file(File(uri),
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) => const Icon(Icons.broken_image_rounded, size: 48, color: Colors.white38));
             return Center(
               child: InteractiveViewer(
                 maxScale: 4,
                 panEnabled: false, // 单指横滑留给翻页,双指缩放
-                child: bytes == null
-                    ? const Icon(Icons.broken_image_rounded, size: 48, color: Colors.white38)
-                    : Image.memory(bytes, fit: BoxFit.contain),
+                child: child,
               ),
             );
           },
@@ -135,6 +178,12 @@ class _ImageViewerPageState extends State<_ImageViewerPage> {
       ]),
     );
   }
+}
+
+Widget _viewerDataImage(String uri) {
+  final bytes = _tryDecodeDataUri(uri);
+  if (bytes == null) return const Icon(Icons.broken_image_rounded, size: 48, color: Colors.white38);
+  return Image.memory(bytes, fit: BoxFit.contain);
 }
 
 /// 用户气泡里的图片:一张一张独立块(对齐 zremote imageBlocks 微信式编排)——
@@ -172,6 +221,20 @@ class _UserImageCard extends StatelessWidget {
 
   /// 等比回显:约束内 contain(竖图高 300 封顶,横图随宽等比),不裁剪。
   Widget _chatImageAuto(String uri) {
+    // 本地文件路径(已落盘图片的本地副本回显)
+    if (!uri.startsWith('data:')) {
+      return Image.file(File(uri),
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
+          errorBuilder: (_, _, _) => Container(
+                width: 160,
+                height: 120,
+                color: ZT.line,
+                alignment: Alignment.center,
+                child: Icon(Icons.broken_image_rounded, size: 20, color: ZT.inkSoft),
+              ));
+    }
     final bytes = _tryDecodeDataUri(uri);
     if (bytes == null) {
       return Container(

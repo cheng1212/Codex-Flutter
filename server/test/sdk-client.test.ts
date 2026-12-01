@@ -379,6 +379,24 @@ describe('SessionRuntime · 压缩 / 复制 / 图片 / 参数', () => {
     expect(fs.existsSync(input[1].path!)).toBe(true);
   });
 
+  it('图片:imagePaths 已落盘路径直接拼 local_image;非白名单扩展与不存在的文件丢弃', async () => {
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const imgDir = path.join(root, 'img2');
+    fs.mkdirSync(imgDir, { recursive: true });
+    const real = path.join(imgDir, 'a.jpg');
+    fs.writeFileSync(real, Buffer.from('fake-jpeg'));
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('看这几张', [], [real, path.join(imgDir, 'evil.exe'), path.join(imgDir, 'missing.png')]);
+    const input = calls[0].input as { type: string; path?: string; text?: string }[];
+    expect(input[0]).toEqual({ type: 'text', text: '看这几张' });
+    expect(input).toHaveLength(2); // 只有真实存在的 jpg 留下
+    expect(input[1]).toEqual({ type: 'local_image', path: real });
+  });
+
   it('路由模型 + 手机桥 MCP:config 深合并,env 叠加 process.env,上游模型名改写', async () => {
     const { factory, calls } = makeFactory(async function* () {
       yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;

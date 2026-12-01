@@ -2,10 +2,11 @@
 // 布局参考 zremote chat_page(quick chips/选项弹层/SendOrStop),状态走 ZApp。
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show Directory, File;
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, RenderSliverMultiBoxAdaptor, ScrollDirection, SliverMultiBoxAdaptorParentData;
 import 'package:flutter/services.dart';
@@ -28,11 +29,6 @@ import '../ws.dart';
 import 'row_actions.dart';
 import 'rows.dart';
 
-/// 单张图片字节上限:超过的整张跳过(data URI 要进 WS 消息体)。
-/// 上限推导:server 按 data URI 字符串长度卡 5MB(MAX_IMAGE_URI),base64 膨胀
-/// 4/3——5MB 二进制编出来约 6.7MB 字符会被服务端静默剔除。取 3.75MB 二进制
-/// 对应恰好 ≤5MB 字符,再留余量取整 3MB。
-const int kMaxImageBytes = 3 * 1024 * 1024;
 
 /// 单帧行数增长超过这个量,就认定是"换底/加载"而不是"逐条新增":不播入场动画。
 /// 阈值取 30:正常流式/工具事件一次只加 1~3 行,远超 30 的跳变必是批量替换。
@@ -58,17 +54,54 @@ const int kMaxFreshRows = 30;
   return (freshFrom: freshFrom, watermark: wm);
 }
 
-/// isolate 任务: picked 图片路径 → data URI 列表。必须是顶层函数(compute 要求);
-/// 读文件+base64 是纯 CPU 活,主线程做会在编码瞬间掉帧。超限单张跳过。
-List<String> _encodeImagesJob(List<String> paths) {
-  final uris = <String>[];
-  for (final path in paths) {
-    final bytes = File(path).readAsBytesSync();
-    if (bytes.lengthInBytes > kMaxImageBytes) continue;
-    final mime = lookupMimeType(path) ?? 'image/jpeg';
-    uris.add('data:$mime;base64,${base64Encode(bytes)}');
+/// 选图上限:30 张(选图器里就设 maxAssets 30 的等价约束,第 31 张点不进去)。
+const int kMaxStagedImages = 30;
+
+/// 单次最多带文件数(沿用旧上限,防一次发太多把队列打爆)。
+const int kMaxStagedFiles = 9;
+
+/// isolate 压缩任务:原图路径 → 压缩后文件大小(字节);-1 = 解码/写盘失败,
+/// -2 = 不用压(长边 ≤2048 或 GIF 动图,原图即发)。
+/// 必须是顶层函数(compute 要求);解码+缩放+JPEG 编码是纯 CPU 活,主线程做会掉帧。
+/// [args] = [原图路径, 输出路径]。
+int _compressImageJob(List<String> args) {
+  final src = args[0];
+  final out = args[1];
+  try {
+    if (src.toLowerCase().endsWith('.gif')) return -2; // 动图不压,保动画
+    final bytes = File(src).readAsBytesSync();
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return -1;
+    if (decoded.width <= 2048 && decoded.height <= 2048) return -2;
+    final resized = img.copyResize(decoded,
+        width: decoded.width >= decoded.height ? 2048 : null,
+        height: decoded.height > decoded.width ? 2048 : null);
+    final jpg = img.encodeJpg(resized, quality: 80);
+    File(out).writeAsBytesSync(jpg);
+    return jpg.length;
+  } on Object {
+    return -1;
   }
-  return uris;
+}
+
+/// 暂存图片(只存路径不存 bytes):选完先 staging,点发送才开始传。
+/// 压缩开关默认开(长边 2048px、JPEG 80%,isolate 里压);原图发送实时重算总大小。
+class _StagedImage {
+  _StagedImage({required this.path, required this.size, required this.mimeType});
+  final String path; // 手机本地原图路径
+  final int size; // 原图字节数
+  final String mimeType;
+  String? compressedPath; // 压缩产物(开关开且已压好)
+  int? compressedSize;
+  bool compressing = false;
+
+  String get fileName => path.split('/').last.split('\\').last;
+
+  /// 当前开关下的发送路径与大小:开 = 压缩产物(没压好先按原图估),关 = 原图。
+  String activePath(bool compress) =>
+      (compress && compressedPath != null) ? compressedPath! : path;
+  int activeSize(bool compress) =>
+      (compress && compressedSize != null) ? compressedSize! : size;
 }
 
 class ChatPage extends StatefulWidget {
@@ -83,11 +116,21 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
-  final _pendingImages = ValueNotifier<List<String>>(const []); // data URI 列表
+  /// 待发图片(staging:只存路径不存 bytes,点发送才开始传;上限 30 张)。
+  final _pendingImages = ValueNotifier<List<_StagedImage>>(const []);
 
-  /// 已上传到电脑的附件(路径引用型):显示名 + 电脑上的绝对路径。
+  /// 待发文件(staging:只存本地路径 + 大小,点发送才开始传;上限 9 个)。
   /// 发送时以文本路径随消息告诉 CLI(CLI 在本地可直接读),不走 base64。
-  final _pendingFiles = ValueNotifier<List<({String name, String path})>>(const []);
+  final _pendingFiles = ValueNotifier<List<({String name, String path, int size})>>(const []);
+
+  /// 压缩开关:默认压缩发送(长边 2048px、JPEG 80%,isolate 里压);关 = 原图发送。
+  bool _compressImages = true;
+
+  /// 附件上传进行中(点发送后等全部就绪):防重复点发送把同一批发两遍。
+  bool _sendingAttachments = false;
+
+  /// 上传总进度条已由用户手动收起(新任务起跑时复位)。
+  bool _uploadBarHidden = false;
   final ImagePicker _picker = ImagePicker();
   final ScrollController _listCtrl = ScrollController(); // 「回到底部」药丸
   bool _listAway = false; // 视口离开底部(>60px):显示「回到底部」药丸
@@ -102,6 +145,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _cronsOn = false; // 会话里有活跃定时任务时点亮
   bool _stopping = false; // 已点停止、在等 CLI 落定的窗口期(乐观反馈)
   String? _thinking; // 思考等级:low/medium/high/off;null = 模型默认(on)
+  List<PlanStep>? _stickyPlan; // 计划弹层的粘性缓存:工具行被翻篇也不闪没
   bool _queueExpanded = false; // 排队面板折叠/展开(折叠只显示第一条)
 
   /// 多选批量复制:长按任意消息 → 菜单「多选」进入。
@@ -128,6 +172,169 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (mounted) setState(() {});
+  }
+
+  /// 底部快捷条:模型 + 安全/用量/计划/任务/刷新 共 6 个等宽磁贴,放在输入条下方
+  /// (用户要求恢复 UI 2.0 之前的位置;顶栏入口同时保留,两处都有)。
+  /// 注意第 2 块曾贴错标签:图标 query_stats、文案曾是“思考”,实际打开用量弹层,
+  /// 已改成“用量”;思考等级入口仍在模型弹层底部。
+  Widget _quickBar(bool planOn, bool taskOn) {
+    final tiles = <(IconData, String, String, Color?, bool, VoidCallback)>[
+      (Icons.shield_rounded, '安全', '权限模式:${_modeLabel(_mode)}',
+          _mode == 'default' ? null : ZT.lemon, false, _pickMode),
+      (Icons.query_stats_rounded, '用量', '用量统计',
+          chat.usage == null ? null : ZT.aqua, false, _openUsageSheet),
+      (Icons.account_tree_rounded, '计划', '执行计划', planOn ? ZT.primary : null,
+          false, _openPlanSheet),
+      // 任务中心:子代理/后台/定时 三 Tab;任一有活动点亮紫色
+      (
+        Icons.checklist_rounded,
+        '任务',
+        '子代理 · 后台任务 · 定时任务',
+        (taskOn || _cronsOn) ? ZT.grape : null,
+        false,
+        _openTasks,
+      ),
+      (Icons.refresh_rounded, '刷新', '全量重载:从 Codex 转录补回丢失消息', null,
+          app.historyLoading, () async {
+        final merged = await app.fullReload(widget.sessionId);
+        if (mounted) {
+          showToast(context, switch (merged) {
+            > 0 => '完整重载:补回 $merged 条丢失消息',
+            == 0 => '已对齐 Codex 转录,没有缺失消息',
+            _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
+          });
+        }
+      }),
+    ];
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 7, 10, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: _QuickTile(
+              icon: Icons.bolt_rounded,
+              label: _modelLabel(),
+              tooltip: '模型:$_model',
+              accent: _model == 'default' ? null : ZT.aqua,
+              onTap: _pickModel,
+            ),
+          ),
+          for (final (icon, label, tooltip, accent, busy, onTap) in tiles) ...[
+            const SizedBox(width: 8),
+            Expanded(
+              child: _QuickTile(
+                icon: icon,
+                label: label,
+                tooltip: tooltip,
+                accent: accent,
+                busy: busy,
+                onTap: onTap,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 执行计划弹层:从消息流里的 PlanPanel 取最新步骤,粘性缓存防翻篇闪没。
+  Future<void> _openPlanSheet() async {
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: ZT.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(ZT.radius)),
+        side: BorderSide(color: ZT.edge),
+      ),
+      builder: (ctx) => AnimatedBuilder(
+        animation: app,
+        builder: (ctx, _) {
+          final derived = derivePlanSteps(chat.rows);
+          if (derived != null) _stickyPlan = derived;
+          final steps = derived ?? _stickyPlan;
+          return SafeArea(
+            child: Container(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.65),
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Icon(Icons.account_tree_rounded, size: 18, color: ZT.primary),
+                      const SizedBox(width: 8),
+                      const Text('执行计划',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                      const Spacer(),
+                      if (steps != null)
+                        Text('${steps.where((s) => s.completed).length}/${steps.length}',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: ZT.primary)),
+                    ]),
+                    const SizedBox(height: 12),
+                    if (steps == null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        child: Text('还没有计划 —— 让它先用 update_plan 列个计划。',
+                            style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                      )
+                    else
+                      Flexible(
+                        child: ListView(shrinkWrap: true, children: [
+                          for (final step in steps)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
+                                      width: 20,
+                                      child: Icon(
+                                        step.completed
+                                            ? Icons.check_box_rounded
+                                            : step.inProgress
+                                                ? Icons.indeterminate_check_box_rounded
+                                                : Icons.check_box_outline_blank_rounded,
+                                        size: 16,
+                                        color: step.completed
+                                            ? ZT.primary
+                                            : step.inProgress
+                                                ? ZT.lemon
+                                                : ZT.inkFaint,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        step.content,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          height: 1.4,
+                                          color: step.completed ? ZT.inkFaint : ZT.ink,
+                                          decoration: step.completed
+                                              ? TextDecoration.lineThrough
+                                              : null,
+                                          fontWeight: step.inProgress
+                                              ? FontWeight.w700
+                                              : FontWeight.w400,
+                                        ),
+                                      ),
+                                    ),
+                                  ]),
+                            ),
+                        ]),
+                      ),
+                  ]),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   ZApp get app => widget.app;
@@ -373,31 +580,119 @@ class _ChatPageState extends State<ChatPage> {
 
   // ---------------------------------------------------------------- 动作
 
-  void _send() {
-    var text = _input.text.trim();
-    final images = _pendingImages.value;
-    final files = _pendingFiles.value;
-    if (text.isEmpty && images.isEmpty && files.isEmpty) return;
-    // 文件路径引用:CLI 在电脑本地,直接告诉它文件在哪即可读/处理
-    if (files.isNotEmpty) {
-      final refs = files.map((f) => '- ${f.name} → ${f.path}').join('\n');
-      text = text.isEmpty
-          ? '我上传了附件,路径如下:\n$refs\n请处理'
-          : '$text\n\n附件:\n$refs';
+  /// 发送:文本 + 待发附件。附件点发送才开始传(选图/选文件时不传):
+  /// 先起跑全部上传(队列条实时显示进度),全部就绪后把服务端路径随消息发出,
+  /// 失败/暂停的留在队列里给重试,不静默丢附件。
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    final stagedImages = List.of(_pendingImages.value);
+    final stagedFiles = List.of(_pendingFiles.value);
+    if (text.isEmpty && stagedImages.isEmpty && stagedFiles.isEmpty) return;
+    if (_sendingAttachments) return;
+    // >100MB 先确认:本机无移动数据探针,>100MB 一律先问一句(宁可多问,不断流量)。
+    final totalBytes = stagedFiles.fold<int>(0, (a, f) => a + f.size) +
+        stagedImages.fold<int>(0, (a, i) => a + i.activeSize(_compressImages));
+    if (totalBytes > 100 * 1024 * 1024) {
+      final go = await _confirmLargeUpload(totalBytes);
+      if (!go || !mounted) return;
     }
+    _sendingAttachments = true;
+    if (_uploadBarHidden) setState(() => _uploadBarHidden = false);
+    try {
+      final tasks = <UploadTask>[];
+      for (final f in stagedFiles) {
+        try {
+          tasks.add(await app.startUpload(f.path, fileName: f.name, kind: 'file'));
+        } on Object catch (e) {
+          if (mounted) showToast(context, '${f.name} 上传失败: $e');
+        }
+      }
+      for (final im in stagedImages) {
+        try {
+          tasks.add(await app.startUpload(im.activePath(_compressImages),
+              fileName: im.fileName, kind: 'image', mimeType: im.mimeType));
+        } on Object catch (e) {
+          if (mounted) showToast(context, '${im.fileName} 上传失败: $e');
+        }
+      }
+      if (tasks.isEmpty) {
+        // 没有附件(或全部起跑失败):按纯文本走老路
+        _sendTextOnly(text);
+        return;
+      }
+      // 等全部就绪(中途失败/暂停也落定,不无限等)
+      final allReady = await app.waitForUploadsReady(tasks);
+      if (!mounted) return;
+      if (!allReady) {
+        showToast(context, '有文件还没传完,去上传队列里继续或重试');
+        return;
+      }
+      final filePaths = [for (final t in tasks) if (t.kind == 'file') t.serverPath ?? ''];
+      final imagePaths = [for (final t in tasks) if (t.kind == 'image') t.serverPath ?? ''];
+      filePaths.removeWhere((p) => p.isEmpty);
+      imagePaths.removeWhere((p) => p.isEmpty);
+      final readyCount = filePaths.length + imagePaths.length;
+      if (chat.running) {
+        // 正在回复:附件已就绪,整条消息(含路径字段)进队列等回复结束自动推
+        final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths);
+        if (r == 'duplicate') {
+          showToast(context, '队列里已有相同消息,没有重复加入');
+          return;
+        }
+        _clearComposer();
+        app.noteUploadsReady(readyCount);
+        showToast(context, '已排队,回复结束后自动发送');
+        return;
+      }
+      final ok = app.sendChat(text,
+          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths);
+      if (ok) {
+        _clearComposer();
+        app.noteUploadsReady(readyCount);
+        showToast(context, '发送成功');
+      } else {
+        showToast(context, '发送失败:原文已留在输入框');
+      }
+    } finally {
+      _sendingAttachments = false;
+    }
+  }
+
+  /// 纯文本发送(无附件时 _send 的快路):正在回复则弹排队/打断二选一。
+  void _sendTextOnly(String text) {
     if (chat.running) {
-      _showRunConflictDialog(text, images); // 正在回复:排队 / 打断立即发送
+      _showRunConflictDialog(text, const [], const []);
       return;
     }
-    _stopping = false; // 新回合开跑,停止盲区状态作废
-    // 显式带上当前 model/权限模式/思考等级:热切换双保险(服务端本来也会读 DB 最新值)
-    // 只在发送成功后清空:失败时原文与附件都留在输入区,toast 已说明。
-    final ok = app.sendChat(text, model: _model, permissionMode: _mode, thinking: _thinking, images: images);
+    _stopping = false;
+    final ok = app.sendChat(text, model: _model, permissionMode: _mode, thinking: _thinking);
     if (ok) {
       _clearComposer();
     } else {
       showToast(context, '发送失败:原文已留在输入框');
     }
+  }
+
+  /// >100MB 确认弹层:可能走移动数据,先问一句再开始传。
+  Future<bool> _confirmLargeUpload(int totalBytes) async {
+    final size = UploadTask.formatBytes(totalBytes);
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => zDialog(
+        title: '文件较大',
+        icon: Icons.warning_amber_rounded,
+        content: Text(
+          '这次要上传 $size,可能使用移动数据,是否继续?',
+          style: TextStyle(fontSize: 13.5, height: 1.5, color: ZT.inkSoft),
+        ),
+        actions: [
+          dialogAction('取消', onPressed: () => Navigator.pop(dialogContext, false)),
+          dialogAction('继续上传', primary: true, onPressed: () => Navigator.pop(dialogContext, true)),
+        ],
+      ),
+    );
+    return go == true;
   }
 
   /// 清空输入区(发出去或已入队后调用)。
@@ -416,7 +711,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 正在回复时点发送:中央弹窗二选一——排队(等回复结束自动推)或立即发送(打断当前)。
-  Future<void> _showRunConflictDialog(String text, List<String> images) async {
+  /// 附件已在 _send 里传完(路径字段随消息进队),这里只处理文本与路径字段。
+  Future<void> _showRunConflictDialog(String text, List<String> filePaths, List<String> imagePaths) async {
     final choice = await showDialog<String>(
       context: context,
       barrierDismissible: true,
@@ -435,7 +731,7 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!mounted || choice == null) return;
     if (choice == 'queue') {
-      final r = app.enqueue(text, images: images);
+      final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths);
       if (r == 'duplicate') {
         showToast(context, '队列里已有相同消息,没有重复加入');
         return;
@@ -445,7 +741,7 @@ class _ChatPageState extends State<ChatPage> {
     } else if (choice == 'now') {
       // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
       final ok = await app.interruptAndSend(text,
-          model: _model, permissionMode: _mode, thinking: _thinking, images: images);
+          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths);
       if (!mounted) return;
       if (ok) {
         _consumeComposer(() {});
@@ -457,6 +753,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 附件入口弹层:拍照 / 相册 / 文件 三选一(点选即执行)。
+  /// 顶部常驻限制小字:图片最多 30 张 · 单个文件最大 1GB。
   Future<void> _showAttachSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -481,6 +778,14 @@ class _ChatPageState extends State<ChatPage> {
                 onPressed: () => Navigator.pop(sheetContext),
               ),
             ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('图片最多 30 张 · 单个文件最大 1GB',
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+            ),
           ),
           ListTile(
             leading: const Icon(Icons.photo_camera_outlined),
@@ -511,77 +816,97 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  /// 文件选择(file_picker)→ 上传到电脑 → 以路径引用入待发列表。
-  /// 上限 9(对齐 zremote:一次最多带 9 个图片/文件)。
+  /// 文件选择(file_picker)→ 暂存待发(点发送才开始传)。
+  /// 大小预检(lengthSync 元数据优先):超限不读字节,人话报错并给替换入口(重新选)。
   Future<void> _pickAndUploadFiles() async {
-    const maxFiles = 9;
-    if (_pendingFiles.value.length >= maxFiles) {
-      if (mounted) showToast(context, '一次最多 $maxFiles 个文件');
+    if (_pendingFiles.value.length >= kMaxStagedFiles) {
+      if (mounted) showToast(context, '一次最多 $kMaxStagedFiles 个文件');
       return;
     }
     // 12.x: pickFiles 返回 List<PlatformFile>(非 null);逐个转 XFile
     final result = await FilePicker.pickFiles();
     if (result.isEmpty) return;
-    for (final pf in result.take(maxFiles - _pendingFiles.value.length)) {
-      // 大小预检(lengthSync 元数据优先,缺失才落一次 IO 的 length):超限不读字节不编码,
-      // 防大视频 readAsBytes + base64 把主线程内存顶爆后 OOM/ANR(审计 #6/#9)
+    var added = 0;
+    for (final pf in result.take(kMaxStagedFiles - _pendingFiles.value.length)) {
       final knownLen = pf.lengthSync();
-      if ((knownLen ?? await pf.xFile.length()) > kMaxUploadBytes) {
-        if (mounted) showToast(context, '${pf.name} 超过 ${kMaxUploadBytes ~/ (1024 * 1024)}MB,未添加');
+      final size = knownLen ?? await pf.xFile.length();
+      if (size > kMaxUploadBytes) {
+        if (mounted) showToast(context, '${pf.name} 是 ${UploadTask.formatBytes(size)},单个文件最大 1GB');
         continue;
       }
-      try {
-        final r = await app.uploadFile(pf.name, await pf.xFile.readAsBytes());
-        if (mounted) {
-          final next = [..._pendingFiles.value, r];
-          _pendingFiles.value = next;
-          showToast(context, '已上传: ${r.name}');
-        }
-      } on Object catch (e) {
-        if (mounted) showToast(context, '${pf.name} 上传失败: $e');
-      }
+      final next = [..._pendingFiles.value, (name: pf.name, path: pf.xFile.path, size: size)];
+      _pendingFiles.value = next;
+      added++;
+    }
+    if (added > 0) unawaited(HapticFeedback.lightImpact()); // 选文件成功轻震
+    if (mounted && added == 0 && result.isNotEmpty) {
+      showToast(context, '没有可添加的文件');
     }
   }
 
-  /// 相册选图(支持多选)→ 读字节 → base64 data URI(最多 4 张,单张 ≤ 5MB)。
-  /// 上限与服务端一致(gateway 只转发前 4 张):选超了当场提示,不静默丢图。
+  /// 相册选图(支持多选)→ 暂存路径(点发送才开始传,走 REST 分块上传,不走 WS data URI)。
+  /// 上限 30 张:选图器里即卡 maxAssets 语义(剩余张数),第 31 张点不进去并提示。
   Future<void> _pickImagesFromGallery({bool camera = false}) async {
-    const maxImages = 4;
-    final remaining = maxImages - _pendingImages.value.length;
+    final remaining = kMaxStagedImages - _pendingImages.value.length;
     if (remaining <= 0) {
-      if (mounted) showToast(context, '一次最多 $maxImages 张');
+      if (mounted) showToast(context, '最多选 $kMaxStagedImages 张');
       return;
     }
     try {
-      // 拾取即压缩到 1280px/80:base64 要进 WS 消息体,原图又大又没必要
       final picked = camera
-          ? await (_picker.pickImage(source: ImageSource.camera,
-                  maxWidth: 1280, maxHeight: 1280, imageQuality: 80))
+          ? await (_picker.pickImage(source: ImageSource.camera))
               .then((f) => f == null ? <XFile>[] : <XFile>[f])
-          : await _picker.pickMultiImage(
-              maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
+          : await _picker.pickMultiImage(limit: remaining);
       if (picked.isEmpty) return;
-      // 读字节+base64 丢 isolate:几张几 MB 的图在主线程编码会掉帧
-      final uris = await compute(_encodeImagesJob, [for (final p in picked) p.path]);
-      final skippedBig = picked.length - uris.length; // 超限单张静默跳过计数
-      if (uris.isEmpty) {
-        if (mounted) showToast(context, '图片超过 ${kMaxImageBytes ~/ (1024 * 1024)}MB,换个小的');
-        return;
+      final staged = <_StagedImage>[];
+      for (final p in picked) {
+        final size = await p.length();
+        staged.add(_StagedImage(
+            path: p.path, size: size, mimeType: lookupMimeType(p.path) ?? 'image/jpeg'));
       }
-      final next = [..._pendingImages.value, ...uris];
-      var dropped = 0;
-      if (next.length > maxImages) {
-        dropped = next.length - maxImages;
-        next.removeRange(maxImages, next.length);
-      }
-      _pendingImages.value = next;
-      if (dropped > 0 && mounted) {
-        showToast(context, '最多 $maxImages 张,超出 $dropped 张未添加');
-      } else if (skippedBig > 0 && mounted) {
-        showToast(context, '$skippedBig 张超过 ${kMaxImageBytes ~/ (1024 * 1024)}MB,未添加');
+      _pendingImages.value = [..._pendingImages.value, ...staged];
+      unawaited(HapticFeedback.lightImpact()); // 选图成功轻震
+      // 默认压缩:后台逐张压(长边 2048/JPEG 80),压好即更新总大小;失败留原图
+      if (_compressImages) {
+        for (final im in staged) {
+          unawaited(_compressStaged(im));
+        }
       }
     } on Object catch (e) {
       if (mounted) showToast(context, '选图失败: $e');
+    }
+  }
+
+  /// 暂存图后台压缩(isolate):产物写系统临时目录,不动原图。
+  Future<void> _compressStaged(_StagedImage im) async {
+    if (im.compressing || im.compressedPath != null) return;
+    im.compressing = true;
+    try {
+      final out = '${Directory.systemTemp.path}/codex-compressed-${DateTime.now().microsecondsSinceEpoch}-${im.fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.jpg';
+      final size = await compute(_compressImageJob, [im.path, out]);
+      if (size > 0) {
+        im.compressedPath = out;
+        im.compressedSize = size;
+        if (mounted) {
+          _pendingImages.value = [..._pendingImages.value]; // 触发总大小重算
+        }
+      }
+      // -1 失败/-2 不用压:都留原图,不报错打扰用户
+    } on Object {
+      // 压缩失败留原图
+    } finally {
+      im.compressing = false;
+    }
+  }
+
+  /// 压缩开关切换:开 → 没压过的暂存图后台补压;关 → 立即按原图重算总大小。
+  void _setCompressImages(bool on) {
+    if (_compressImages == on) return;
+    setState(() => _compressImages = on);
+    if (on) {
+      for (final im in _pendingImages.value) {
+        unawaited(_compressStaged(im));
+      }
     }
   }
 
@@ -1373,6 +1698,7 @@ class _ChatPageState extends State<ChatPage> {
     final subsOn = deriveSubagents(chat.rows).isNotEmpty;
     final bgOn = deriveBackgrounds(chat.rows).isNotEmpty;
     final taskOn = subsOn || bgOn || _cronsOn;
+    final planOn = derivePlanSteps(chat.rows) != null;
     return Scaffold(
       backgroundColor: ZT.bg,
       appBar: _picking
@@ -1530,7 +1856,10 @@ class _ChatPageState extends State<ChatPage> {
                 );
               },
             ),
+          if (!_searching && !_picking) _uploadBar(),
           if (!_searching && !_picking) _composer(),
+          // 底部快捷条在输入条下方(用户要求恢复 UI 2.0 之前的位置)。
+          if (!_searching && !_picking) _quickBar(planOn, taskOn),
           if (!_searching && _picking) _batchBar(),
         ]),
       ),
@@ -2401,8 +2730,8 @@ class _ChatPageState extends State<ChatPage> {
       ),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        // 已选文件附件条:文件图标卡,点 X 移除
-        ValueListenableBuilder<List<({String name, String path})>>(
+        // 已选文件附件条:文件图标卡 + 大小,点 X 移除
+        ValueListenableBuilder<List<({String name, String path, int size})>>(
           valueListenable: _pendingFiles,
           builder: (context, files, _) {
             if (files.isEmpty) return const SizedBox.shrink();
@@ -2425,7 +2754,7 @@ class _ChatPageState extends State<ChatPage> {
                       const SizedBox(width: 6),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 160),
-                        child: Text(files[i].name,
+                        child: Text('${files[i].name} · ${UploadTask.formatBytes(files[i].size)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.ink)),
@@ -2445,48 +2774,110 @@ class _ChatPageState extends State<ChatPage> {
             );
           },
         ),
-        // 已选图片预览条:64px 小缩略图(对齐 zremote),点图滑动预览,右上角 X 移除
-        ValueListenableBuilder<List<String>>(
+        // 已选图片暂存条:压缩开关 + 总大小,64px 缩略图(只存路径不存 bytes),
+        // 长按拖动排序,点开放大预览,右上角 × 移除,右端 + 继续添加,N/30 徽章
+        ValueListenableBuilder<List<_StagedImage>>(
           valueListenable: _pendingImages,
           builder: (context, images, _) {
             if (images.isEmpty) return const SizedBox.shrink();
+            final total = images.fold<int>(0, (a, i) => a + i.activeSize(_compressImages));
+            final dpr = MediaQuery.devicePixelRatioOf(context);
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: SizedBox(
-                height: 64,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: images.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (context, i) => Stack(children: [
-                    GestureDetector(
-                      onTap: () => showChatImageViewer(context, images, initialIndex: i),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: chatImageThumb(images[i], size: 64),
-                      ),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Row(children: [
+                  // 总数徽章 N/30
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: ShapeDecoration(
+                      color: ZT.surface,
+                      shape: StadiumBorder(side: ZT.inkSide(w: 1.1)),
                     ),
-                    Positioned(
-                      top: 2,
-                      right: 2,
-                      child: GestureDetector(
-                        onTap: () {
-                          final next = [...images]..removeAt(i);
+                    child: Text('${images.length}/$kMaxStagedImages',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+                  ),
+                  const SizedBox(width: 10),
+                  Text('压缩发送', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
+                  Switch(
+                    value: _compressImages,
+                    onChanged: _setCompressImages,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  Text(_compressImages ? '长边 2048 · JPEG 80' : '原图',
+                      style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                  const Spacer(),
+                  Text('共 ${UploadTask.formatBytes(total)}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
+                ]),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 64,
+                  child: Row(children: [
+                    Expanded(
+                      child: ReorderableListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: images.length,
+                        onReorder: (oldIndex, newIndex) {
+                          final next = [...images];
+                          if (newIndex > oldIndex) newIndex -= 1;
+                          final moved = next.removeAt(oldIndex);
+                          next.insert(newIndex, moved);
                           _pendingImages.value = next;
                         },
-                        child: Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: BoxDecoration(
-                            color: ZT.ink.withValues(alpha: 0.6),
-                            shape: BoxShape.circle,
+                        itemBuilder: (context, i) => ReorderableDragStartListener(
+                          key: ValueKey(images[i].path),
+                          index: i,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Stack(children: [
+                              GestureDetector(
+                                onTap: () => showChatImageViewer(
+                                    context, [for (final im in images) im.path], initialIndex: i),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: chatImageThumb(images[i].path, size: 64, cacheWidth: (64 * dpr).round()),
+                                ),
+                              ),
+                              Positioned(
+                                top: 2,
+                                right: 2,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    final next = [...images]..removeAt(i);
+                                    _pendingImages.value = next;
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: BoxDecoration(
+                                      color: ZT.ink.withValues(alpha: 0.6),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(Icons.close_rounded, size: 13, color: ZT.onInk),
+                                  ),
+                                ),
+                              ),
+                            ]),
                           ),
-                          child: Icon(Icons.close_rounded, size: 13, color: ZT.onInk),
                         ),
+                      ),
+                    ),
+                    // 右端 + 继续添加
+                    GestureDetector(
+                      onTap: _pickImagesFromGallery,
+                      child: Container(
+                        width: 64,
+                        height: 64,
+                        decoration: BoxDecoration(
+                          color: ZT.surface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: ZT.edge, width: 1.2),
+                        ),
+                        child: Icon(Icons.add_rounded, size: 24, color: ZT.inkSoft),
                       ),
                     ),
                   ]),
                 ),
-              ),
+              ]),
             );
           },
         ),
@@ -2515,10 +2906,10 @@ class _ChatPageState extends State<ChatPage> {
           // 单靠 _input 不会重建按钮,发送键会一直灰着发不出去。
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: _input,
-            builder: (context, value, _) => ValueListenableBuilder<List<String>>(
+            builder: (context, value, _) => ValueListenableBuilder<List<_StagedImage>>(
               valueListenable: _pendingImages,
               builder: (context, images, _) => ValueListenableBuilder<
-                  List<({String name, String path})>>(
+                  List<({String name, String path, int size})>>(
                 valueListenable: _pendingFiles,
                 builder: (context, files, _) => _SendOrStop(
                 // 断线时 running 可能是冻结的假象(complete 到不了):只认"在线且在跑"
@@ -2540,6 +2931,261 @@ class _ChatPageState extends State<ChatPage> {
         ]),
       ]),
     );
+  }
+
+  // ---------------------------------------------------------------- 上传队列
+
+  /// 发送后输入框上方的总进度条(字节加权,不是按文件个数):
+  /// 「正在上传 2/3 · 312MB/1.02GB · 2.4 MB/s」,点它展开队列抽屉。
+  /// 全部就绪时显示「全部已就绪」,× 只收起本条(≠取消,上传继续后台跑)。
+  Widget _uploadBar() {
+    final tasks = app.uploadsOf(widget.sessionId);
+    if (tasks.isEmpty || _uploadBarHidden) return const SizedBox.shrink();
+    final sum = app.uploadSummary(widget.sessionId);
+    final allDone = app.uploadsAllDone(widget.sessionId);
+    final progress = sum.totalBytes <= 0 ? 0.0 : (sum.doneBytes / sum.totalBytes).clamp(0.0, 1.0);
+    final label = allDone
+        ? '全部已就绪'
+        : '正在上传 ${sum.doneFiles}/${sum.totalFiles} · ${UploadTask.formatBytes(sum.doneBytes)}/${UploadTask.formatBytes(sum.totalBytes)} · ${UploadTask.formatSpeed(sum.speedBps)}';
+    return GestureDetector(
+      onTap: _openUploadQueue,
+      child: Container(
+        decoration: BoxDecoration(
+          color: ZT.surface,
+          border: Border(top: BorderSide(width: 1.2, color: ZT.edge)),
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            Icon(allDone ? Icons.check_circle_rounded : Icons.cloud_upload_rounded,
+                size: 16, color: allDone ? ZT.aqua : ZT.primary),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ZT.ink)),
+            ),
+            GestureDetector(
+              onTap: () => setState(() => _uploadBarHidden = true),
+              child: Icon(Icons.close_rounded, size: 16, color: ZT.inkSoft),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: progress,
+            minHeight: 4,
+            backgroundColor: ZT.edge,
+            valueColor: AlwaysStoppedAnimation<Color>(allDone ? ZT.aqua : ZT.primary),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  /// 队列抽屉(75% 高):头 + 全部暂停/全部取消 + 关闭 ×(关闭≠取消)。
+  /// 每行:缩略图/文件图标 + 名 + 大小 + 文字状态 + 进度条 + 速度/ETA +
+  /// 按状态只给一组动作(上传中 暂停/取消,已暂停 继续/取消,失败 重试/移除,
+  /// 已完成 ✓已就绪/移除);失败行旁边就有重试和原因,不只弹 toast。
+  Future<void> _openUploadQueue() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: ZT.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: ZT.edge, width: 1.2),
+      ),
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: app,
+        builder: (context, _) {
+          final tasks = app.uploadsOf(widget.sessionId);
+          final sum = app.uploadSummary(widget.sessionId);
+          final allDone = app.uploadsAllDone(widget.sessionId);
+          final progress = sum.totalBytes <= 0 ? 0.0 : (sum.doneBytes / sum.totalBytes).clamp(0.0, 1.0);
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(context).size.height * 0.75,
+              child: Column(children: [
+                sheetHandle(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 10, 6),
+                  child: Row(children: [
+                    Icon(Icons.cloud_upload_rounded, size: 18, color: ZT.primary),
+                    const SizedBox(width: 8),
+                    Text(allDone ? '全部已就绪' : '上传队列',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                    const SizedBox(width: 8),
+                    Text('${UploadTask.formatBytes(sum.doneBytes)}/${UploadTask.formatBytes(sum.totalBytes)}',
+                        style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: tasks.isEmpty ? null : () => unawaited(app.pauseAllUploads(widget.sessionId)),
+                      child: const Text('全部暂停', style: TextStyle(fontSize: 13)),
+                    ),
+                    TextButton(
+                      onPressed: tasks.isEmpty ? null : () => unawaited(app.cancelAllUploads(widget.sessionId)),
+                      child: const Text('全部取消', style: TextStyle(fontSize: 13)),
+                    ),
+                    IconButton(
+                      tooltip: '关闭(上传继续后台跑)',
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      onPressed: () => Navigator.pop(sheetContext),
+                    ),
+                  ]),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 4,
+                    backgroundColor: ZT.edge,
+                    valueColor: AlwaysStoppedAnimation<Color>(allDone ? ZT.aqua : ZT.primary),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Expanded(
+                  child: tasks.isEmpty
+                      ? Center(
+                          child: Text('暂无上传任务',
+                              style: TextStyle(fontSize: 13, color: ZT.inkFaint)),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                          itemCount: tasks.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, i) => _uploadRow(tasks[i]),
+                        ),
+                ),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _uploadRow(UploadTask task) {
+    final progress = task.size <= 0 ? 0.0 : (task.confirmedBytes / task.size).clamp(0.0, 1.0);
+    final speedText = task.status == UploadStatus.running
+        ? '${UploadTask.formatSpeed(task.speedBps)}${task.etaSeconds != null ? ' · ${UploadTask.formatEta(task.etaSeconds)}' : ''}'
+        : '';
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: ShapeDecoration(
+        color: ZT.bg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: ZT.inkSide(w: 1.1, color: ZT.edge),
+        ),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: task.kind == 'image'
+              ? chatImageThumb(task.localPath, size: 40)
+              : Container(
+                  width: 40,
+                  height: 40,
+                  color: ZT.surface,
+                  alignment: Alignment.center,
+                  child: Icon(Icons.insert_drive_file_rounded, size: 20, color: ZT.aqua),
+                ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(
+                child: Text(task.fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ZT.ink)),
+              ),
+              const SizedBox(width: 6),
+              Text(UploadTask.formatBytes(task.size),
+                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+            ]),
+            const SizedBox(height: 2),
+            Text(
+              task.status == UploadStatus.failed && (task.error?.isNotEmpty ?? false)
+                  ? '${task.statusLabel} · ${task.error}'
+                  : task.status == UploadStatus.paused && (task.error?.isNotEmpty ?? false)
+                      ? '${task.statusLabel} · ${task.error}'
+                      : task.statusLabel,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 12,
+                  color: task.status == UploadStatus.failed ? ZT.grape : ZT.inkSoft,
+                  height: 1.4),
+            ),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(
+              value: progress,
+              minHeight: 4,
+              backgroundColor: ZT.edge,
+              valueColor: AlwaysStoppedAnimation<Color>(
+                  task.isDone ? ZT.aqua : ZT.primary),
+            ),
+            if (speedText.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(speedText, style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+            ],
+          ]),
+        ),
+        const SizedBox(width: 8),
+        _uploadRowActions(task),
+      ]),
+    );
+  }
+
+  /// 按状态只给一组动作(失败行重试就在行内,不只弹 toast)。
+  Widget _uploadRowActions(UploadTask task) {
+    Widget btn(String label, VoidCallback onTap, {bool primary = false}) {
+      return TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: onTap,
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: primary ? ZT.primary : ZT.inkSoft)),
+      );
+    }
+
+    return switch (task.status) {
+      UploadStatus.running || UploadStatus.processing => Column(mainAxisSize: MainAxisSize.min, children: [
+          btn('暂停', () => unawaited(app.pauseUpload(task))),
+          btn('取消', () => unawaited(app.cancelUpload(task))),
+        ]),
+      UploadStatus.paused => Column(mainAxisSize: MainAxisSize.min, children: [
+          btn('继续', () => unawaited(app.resumeUpload(task)), primary: true),
+          btn('取消', () => unawaited(app.cancelUpload(task))),
+        ]),
+      UploadStatus.failed => Column(mainAxisSize: MainAxisSize.min, children: [
+          btn('重试', () => unawaited(app.resumeUpload(task)), primary: true),
+          btn('移除', () => unawaited(app.removeUpload(task))),
+        ]),
+      UploadStatus.ready => Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.check_rounded, size: 14, color: ZT.aqua),
+            const SizedBox(width: 2),
+            Text('已就绪', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ZT.aqua)),
+          ]),
+          btn('移除', () => unawaited(app.removeUpload(task))),
+        ]),
+      UploadStatus.pending => Column(mainAxisSize: MainAxisSize.min, children: [
+          btn('取消', () => unawaited(app.cancelUpload(task))),
+        ]),
+      UploadStatus.cancelled => Column(mainAxisSize: MainAxisSize.min, children: [
+          btn('移除', () => unawaited(app.removeUpload(task))),
+        ]),
+    };
   }
 }
 
@@ -3408,6 +4054,78 @@ class _SendOrStopState extends State<_SendOrStop> {
                 ? (ZT.palette.neoShadow ? ZT.ink : ZT.onInk)
                 : ZT.inkFaint,
             size: 24),
+      ),
+    );
+  }
+}
+
+/// 底部快捷条磁贴:图标 + 一行文案,等宽排列(恢复 UI 2.0 之前的位置)。
+class _QuickTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String tooltip;
+  final Color? accent;
+
+  /// true = 用小转圈代替图标(如刷新历史拉取中)。
+  final bool busy;
+  final VoidCallback onTap;
+
+  const _QuickTile({
+    required this.icon,
+    required this.label,
+    required this.tooltip,
+    required this.onTap,
+    this.accent,
+    this.busy = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = accent ?? ZT.inkSoft;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: Ink(
+          height: 54,
+          decoration: ShapeDecoration(
+            color: ZT.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ZT.radius),
+              side: ZT.inkSide(w: 1.2),
+            ),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(ZT.radius),
+            onTap: onTap,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                busy
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: c),
+                      )
+                    : Icon(icon, size: 20, color: c),
+                const SizedBox(height: 3),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: ZT.inkSoft),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

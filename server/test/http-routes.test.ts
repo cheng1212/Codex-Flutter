@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/http.js';
+import { cleanupExpiredUploads } from '../src/http-routes.js';
 import { openDb, createSession, appendMessage, createRun, finishRun, updateSession } from '../src/db.js';
 
 const H = { authorization: 'Bearer t' };
@@ -430,6 +433,167 @@ describe('export + usage 路由(审计补层:此前无直测)', () => {
       payload: { fileName: 'big.bin', totalChunks: 2 },
     });
     expect(init.statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe('分块上传 v1(init → chunks → complete,断点续传)', () => {
+  const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+  async function setup() {
+    const db = openDb(':memory:');
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-upv1-'));
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-upv1-cwd-'));
+    const app = await buildApp({ token: 't', db, routesPath: 'Z:/none.json', dataDir });
+    const s = createSession(db, { title: 'upv1' });
+    updateSession(db, s.id, { cwd });
+    return { db, app, s, dataDir, cwd };
+  }
+
+  async function initUpload(app: FastifyInstance, sid: string, fileName: string, buf: Buffer, extra: Record<string, unknown> = {}) {
+    const res = await app.inject({
+      method: 'POST', url: `/api/sessions/${sid}/uploads`, headers: H,
+      payload: { fileName, size: buf.length, sha256: sha(buf), ...extra },
+    });
+    return res;
+  }
+
+  it('init 404 会话不存在;size 非法 400;超 1GB 400', async () => {
+    const { app, s } = await setup();
+    const nope = await app.inject({ method: 'POST', url: '/api/sessions/nope/uploads', headers: H, payload: { fileName: 'a.txt', size: 10 } });
+    expect(nope.statusCode).toBe(404);
+    const zero = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads`, headers: H, payload: { fileName: 'a.txt', size: 0 } });
+    expect(zero.statusCode).toBe(400);
+    const huge = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads`, headers: H, payload: { fileName: 'a.txt', size: 1024 * 1024 * 1024 + 1 } });
+    expect(huge.statusCode).toBe(400);
+    expect((huge.json() as { error: string }).error).toContain('1GB');
+    await app.close();
+  });
+
+  it('完整流程:小文件 1 块 → complete 落盘到 cwd/uploads,内容一致', async () => {
+    const { app, s, cwd } = await setup();
+    const buf = Buffer.from('hello chunked world');
+    const init = await initUpload(app, s.id, '你好.txt', buf);
+    expect(init.statusCode).toBe(201);
+    const { uploadId, chunkSize, totalChunks } = init.json() as { uploadId: string; chunkSize: number; totalChunks: number };
+    expect(chunkSize).toBe(4 * 1024 * 1024);
+    expect(totalChunks).toBe(1);
+    const put = await app.inject({
+      method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/0`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: buf,
+    });
+    expect(put.statusCode).toBe(200);
+    expect((put.json() as { have: number[] }).have).toEqual([0]);
+    const status = await app.inject({ method: 'GET', url: `/api/sessions/${s.id}/uploads/${uploadId}`, headers: H });
+    expect((status.json() as { have: number[] }).have).toEqual([0]);
+    const done = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    expect(done.statusCode).toBe(200);
+    const { path: p } = done.json() as { path: string };
+    expect(p.startsWith(path.join(cwd, 'uploads'))).toBe(true);
+    expect(fs.readFileSync(p).equals(buf)).toBe(true);
+    await app.close();
+  });
+
+  it('多块文件:只发第 2 块 → complete 409 报 missing;补齐后完成;断点 status 只认已落盘块', async () => {
+    const { app, s } = await setup();
+    const buf = Buffer.alloc(5 * 1024 * 1024, 7); // 2 块:4MiB + 1MiB
+    const init = await initUpload(app, s.id, 'big.bin', buf);
+    const { uploadId } = init.json() as { uploadId: string };
+    const chunk1 = buf.subarray(4 * 1024 * 1024);
+    const put1 = await app.inject({
+      method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/1`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: chunk1,
+    });
+    expect(put1.statusCode).toBe(200);
+    const early = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    expect(early.statusCode).toBe(409);
+    expect((early.json() as { missing: number[] }).missing).toEqual([0]);
+    const st = await app.inject({ method: 'GET', url: `/api/sessions/${s.id}/uploads/${uploadId}`, headers: H });
+    expect((st.json() as { have: number[] }).have).toEqual([1]);
+    // 块长度不符 → 400
+    const wrong = await app.inject({
+      method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/0`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: Buffer.alloc(10),
+    });
+    expect(wrong.statusCode).toBe(400);
+    const chunk0 = buf.subarray(0, 4 * 1024 * 1024);
+    const put0 = await app.inject({
+      method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/0`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: chunk0,
+    });
+    expect(put0.statusCode).toBe(200);
+    const done = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    expect(done.statusCode).toBe(200);
+    expect(fs.readFileSync((done.json() as { path: string }).path).equals(buf)).toBe(true);
+    await app.close();
+  });
+
+  it('sha256 不符 → 422 且临时目录保留(可重试)', async () => {
+    const { app, s, dataDir } = await setup();
+    const buf = Buffer.from('real content');
+    const init = await initUpload(app, s.id, 'a.txt', buf, { sha256: sha(Buffer.from('other content')) });
+    const { uploadId } = init.json() as { uploadId: string };
+    await app.inject({
+      method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/0`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: buf,
+    });
+    const done = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    expect(done.statusCode).toBe(422);
+    expect(fs.existsSync(path.join(dataDir, 'upload-tmp', uploadId, 'data.part'))).toBe(true);
+    await app.close();
+  });
+
+  it('cancel 幂等:DELETE 后 status 404;不存在的 upload DELETE 也 200', async () => {
+    const { app, s } = await setup();
+    const buf = Buffer.from('to cancel');
+    const init = await initUpload(app, s.id, 'c.txt', buf);
+    const { uploadId } = init.json() as { uploadId: string };
+    const del = await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}/uploads/${uploadId}`, headers: H });
+    expect(del.statusCode).toBe(200);
+    const st = await app.inject({ method: 'GET', url: `/api/sessions/${s.id}/uploads/${uploadId}`, headers: H });
+    expect(st.statusCode).toBe(404);
+    const del2 = await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}/uploads/nope-1234`, headers: H });
+    expect(del2.statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('过期清理:24h 未完成的删临时目录,已完成/新鲜的不动;GET list 列出会话上传', async () => {
+    const { app, s, dataDir } = await setup();
+    const buf = Buffer.from('old');
+    const init = await initUpload(app, s.id, 'old.txt', buf);
+    const { uploadId } = init.json() as { uploadId: string };
+    const metaPath = path.join(dataDir, 'upload-tmp', uploadId, 'meta.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Record<string, unknown>;
+    meta.createdAt = Date.now() - 25 * 3600 * 1000;
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
+    const listBefore = await app.inject({ method: 'GET', url: `/api/sessions/${s.id}/uploads`, headers: H });
+    expect((listBefore.json() as { uploads: unknown[] }).uploads.length).toBe(1);
+    const removed = cleanupExpiredUploads(dataDir);
+    expect(removed).toBe(1);
+    expect(fs.existsSync(path.join(dataDir, 'upload-tmp', uploadId))).toBe(false);
+    const listAfter = await app.inject({ method: 'GET', url: `/api/sessions/${s.id}/uploads`, headers: H });
+    expect((listAfter.json() as { uploads: unknown[] }).uploads.length).toBe(0);
+    await app.close();
+  });
+
+  it('会话删除联动:删会话清掉其 upload-tmp 与 cwd/uploads', async () => {
+    const { app, s, dataDir, cwd } = await setup();
+    const buf = Buffer.from('gone with session');
+    const init = await initUpload(app, s.id, 'g.txt', buf);
+    const { uploadId } = init.json() as { uploadId: string };
+    await app.inject({
+      method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/0`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: buf,
+    });
+    await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    expect(fs.existsSync(path.join(cwd, 'uploads'))).toBe(true);
+    const init2 = await initUpload(app, s.id, 'h.txt', Buffer.from('pending'));
+    const { uploadId: up2 } = init2.json() as { uploadId: string };
+    expect(fs.existsSync(path.join(dataDir, 'upload-tmp', up2))).toBe(true);
+    const del = await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: H });
+    expect(del.statusCode).toBe(200);
+    expect(fs.existsSync(path.join(dataDir, 'upload-tmp', up2))).toBe(false);
+    expect(fs.existsSync(path.join(cwd, 'uploads'))).toBe(false);
     await app.close();
   });
 });

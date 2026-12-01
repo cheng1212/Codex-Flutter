@@ -24,6 +24,7 @@ dependencies:
   # 令牌存系统安全存储(Keystore 加密);prefs 是明文 XML,root/备份即泄露(审计 #6)
   flutter_secure_storage: ^11.2.0
   image_picker: ^1.1.2
+  image: ^4.3.0 # 选图压缩(isolate 里解码→长边 2048→JPEG 80),不走 image_picker 的拾取时压缩
   mime: ^2.0.0
   flutter_local_notifications: ^22.3.0
   file_picker: ^12.3.0

@@ -7,7 +7,7 @@ import type { OutboundEvent, RunRegistry } from '../runs/run-registry.js';
 import { createAuthThrottle, type AuthThrottle } from '../auth-throttle.js';
 
 type RuntimeLike = {
-  send(text: string, images?: string[]): Promise<void>;
+  send(text: string, images?: string[], imagePaths?: string[]): Promise<void>;
   abort(): Promise<void>;
   answerPermission(requestId: string, decision: { allow: boolean; updatedInput?: unknown; message?: string; rememberTool?: boolean }): void;
   /** 在等用户审批的请求:subscribed(isProcessing=true) 带回,客户端重建审批卡。 */
@@ -279,8 +279,34 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
           ? data.images.filter((x: unknown): x is string =>
               typeof x === 'string' && x.length <= MAX_IMAGE_URI && /^data:image\//.test(x)).slice(0, 4)
           : [];
+        // imagePaths(REST 分块上传已落盘的图):路径必须落在会话 uploads/ 或 chat-images/
+        // 之下(防穿越读任意文件);超 30 张回 error,不静默截断;不与 data URI 混发。
+        const imagePathsRaw = Array.isArray(data.imagePaths) ? data.imagePaths : [];
+        if (images.length > 0 && imagePathsRaw.length > 0) {
+          send(ws, { kind: 'error', content: 'images 与 imagePaths 不能同时发送', sessionId });
+          return;
+        }
+        if (imagePathsRaw.length > 30) {
+          send(ws, { kind: 'error', content: '一次最多发 30 张图片', sessionId });
+          return;
+        }
+        const imagePaths: string[] = [];
+        for (const p of imagePathsRaw) {
+          if (typeof p !== 'string' || !p) {
+            send(ws, { kind: 'error', content: '图片路径非法', sessionId });
+            return;
+          }
+          const norm = p.replace(/\\/g, '/');
+          const okPath = norm.startsWith('chat-images/') || norm.includes('/chat-images/')
+            || norm.includes('/uploads/') || norm.startsWith('uploads/');
+          if (!okPath) {
+            send(ws, { kind: 'error', content: '图片路径不在会话上传目录内', sessionId });
+            return;
+          }
+          imagePaths.push(p);
+        }
         const options = (data.options ?? {}) as { model?: string; permissionMode?: string; thinking?: string };
-        if (!sessionId || (!content && images.length === 0)) { send(ws, { kind: 'error', content: 'sessionId and content required' }); return; }
+        if (!sessionId || (!content && images.length === 0 && imagePaths.length === 0)) { send(ws, { kind: 'error', content: 'sessionId and content required' }); return; }
         if (deps.registry.isRunning(sessionId)) { send(ws, { kind: 'error', content: 'RUN_IN_PROGRESS', sessionId }); return; }
 
         // 每次 send 都经 runtimeFor 取/建运行时:命中已建实例时,runtimeFor 会用 DB 最新的
@@ -308,13 +334,13 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
           // 用户消息走 registry:拿到 seq、进环形缓冲(重连补发)、经 fanout 持久化。
           // meta 里只存图片 data URI 引用(前端气泡可回显),不发巨大的 base64 给其他端。
           // CLI 只回显 assistant 侧,不会重复。
-          deps.registry.push(sessionId, { kind: 'text', role: 'user', content, ...(images.length ? { images } : {}) });
+          deps.registry.push(sessionId, { kind: 'text', role: 'user', content, ...(images.length ? { images } : {}), ...(imagePaths.length ? { imagePaths, imageCount: imagePaths.length } : {}) });
         } catch (error) {
           deps.registry.finish(sessionId, 1, false);
           send(ws, { kind: 'error', content: error instanceof Error ? error.message : String(error), sessionId });
           return;
         }
-        runtime.send(content, images).catch((error: unknown) => {
+        runtime.send(content, images, imagePaths).catch((error: unknown) => {
           deps.registry.push(sessionId, { kind: 'error', content: error instanceof Error ? error.message : String(error) });
         }).finally(() => {
           const last = deps.registry.lastEvent(sessionId);

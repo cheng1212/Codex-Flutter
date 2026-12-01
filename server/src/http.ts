@@ -45,6 +45,8 @@ export type AppOptions = {
   webDir?: string;
   /** 鉴权失败限速器:不传则内部新建(测试可注入假件/调严参数) */
   authThrottle?: AuthThrottle;
+  /** 分块上传临时目录根(<dataDir>/upload-tmp):不传则用系统临时目录 */
+  dataDir?: string;
 };
 
 // /download 只认安全文件名:杜绝路径穿越(../、反斜杠、隐藏文件)
@@ -163,7 +165,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
   if (opts.db && opts.routesPath) {
-    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs });
+    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs });
   }
   if (opts.webDir) {
     // SPA 静态托管:非 /api 的 GET → webDir 下文件,未命中回 index.html(前端路由刷新不 404)。

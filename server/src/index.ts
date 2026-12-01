@@ -62,6 +62,7 @@ const app = await buildApp({
   publicDir: config.publicDir,
   webDir: config.webDir,
   projectsRoot: config.projectsRoot,
+  dataDir: config.dataDir,
   sourceDir: SOURCE_DIR,
   startedAt: STARTED_AT,
   // 健康检查里的"在跑会话数":原来只声明没接线,恒为 0(排查状态问题时会被误导)

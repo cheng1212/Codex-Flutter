@@ -61,6 +61,14 @@ class ToolRow extends ChatRow {
   const ToolRow({required this.toolId, required this.toolName, required this.toolInput, this.result, this.startedAt, this.parentToolUseId});
 }
 
+/// 系统提示行(本地插入,不落库不进 WS):如「3 个文件已就绪,模型现在可以读取了」。
+/// 渲染为居中淡色小字,不占助手气泡。
+@immutable
+class SystemRow extends ChatRow {
+  final String content;
+  const SystemRow(this.content);
+}
+
 @immutable
 class ErrorRow extends ChatRow {
   final String content;
@@ -456,6 +464,11 @@ ChatState applyReplay(ChatState s, List<Map<String, dynamic>> events) {
     cur = applyEvent(cur, ev, sink: sink);
   }
   return cur;
+}
+
+/// 本地插入系统提示行(不占 seq,不落库):如「3 个文件已就绪,模型现在可以读取了」。
+ChatState appendSystemLine(ChatState s, String content) {
+  return copyChat(s, rows: [...s.rows, SystemRow(content)]);
 }
 
 /// 本地乐观插入用户消息(不占 seq)。images 随行带:气泡里直接回显缩略图(本地就有 base64)。

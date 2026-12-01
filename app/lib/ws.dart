@@ -211,7 +211,7 @@ class ZSocket {
     if (state == ZSocketState.open) _resubscribe();
   }
 
-  void sendChat(String sessionId, String content, {String? model, String? permissionMode, String? thinking, List<String> images = const []}) {
+  void sendChat(String sessionId, String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const []}) {
     // default 不占 options:显式发 'default' 会在服务端压掉 DB 里 PATCH 过的模式
     // (UI 列表偶发没拉到时 _mode 兜底 'default',那一轮权限就被悄悄降级),缺省让服务端读 DB。
     final options = <String, dynamic>{
@@ -225,6 +225,8 @@ class ZSocket {
       'sessionId': sessionId,
       'content': content,
       if (images.isNotEmpty) 'images': images,
+      // 已落盘图片走路径(不走 data URI):服务端校验 uploads//chat-images/ 前缀与 30 张上限
+      if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
       if (options.isNotEmpty) 'options': options,
     });
   }

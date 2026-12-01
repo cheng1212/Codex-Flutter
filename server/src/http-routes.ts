@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { randomBytes, createHash } from 'node:crypto';
 import type { Db } from './db.js';
 import { createSession, listSessions, getSession, updateSession, deleteSession, listMessages, sessionUsageSummary, forkSession, buildSessionExport, listCrons, markCronDeleted, usageStats, getCron, setCronStatus, resetCron, listCronRuns, recordCronRun, registerCron } from './db.js';
 import { nextFire } from './cron.js';
@@ -31,7 +32,378 @@ export function sanitizeFileName(raw: string): string {
   return name;
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number }): void {
+// ---------------------------------------------------------------- 分块上传(自研断点续传 v1)
+
+export const kMaxUploadBytes = 1024 * 1024 * 1024; // 1GB
+export const kUploadChunkBytes = 4 * 1024 * 1024; // 4MiB
+const UPLOAD_TTL_MS = 24 * 3600 * 1000; // 未完成上传 24h 后清理
+const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const MAX_UPLOADS_PER_SESSION = 2; // 每会话并发上传上限
+
+export type UploadMeta = {
+  uploadId: string;
+  sessionId: string;
+  fileName: string;
+  size: number;
+  chunkSize: number;
+  totalChunks: number;
+  sha256?: string;
+  kind: 'file' | 'image';
+  mimeType?: string;
+  status: 'uploading' | 'complete';
+  createdAt: number;
+  path?: string;
+};
+
+export function uploadTmpRoot(dataDir: string): string {
+  return path.join(dataDir, 'upload-tmp');
+}
+
+function uploadDir(dataDir: string, uploadId: string): string {
+  return path.join(uploadTmpRoot(dataDir), uploadId);
+}
+
+function partPath(dataDir: string, uploadId: string): string {
+  return path.join(uploadDir(dataDir, uploadId), 'data.part');
+}
+
+function readMeta(dataDir: string, uploadId: string): UploadMeta | null {
+  try {
+    const raw = fs.readFileSync(path.join(uploadDir(dataDir, uploadId), 'meta.json'), 'utf8');
+    const m = JSON.parse(raw) as UploadMeta;
+    if (!m || m.uploadId !== uploadId || !UPLOAD_ID_RE.test(m.uploadId)) return null;
+    return m;
+  } catch {
+    return null;
+  }
+}
+
+function writeMeta(dataDir: string, meta: UploadMeta): void {
+  fs.mkdirSync(uploadDir(dataDir, meta.uploadId), { recursive: true });
+  fs.writeFileSync(path.join(uploadDir(dataDir, meta.uploadId), 'meta.json'), JSON.stringify(meta));
+}
+
+/** have[] 以磁盘 chunk-<i> 标记文件存在为准,不信内存/客户端自报。 */
+export function haveChunks(dataDir: string, uploadId: string): number[] {
+  const dir = uploadDir(dataDir, uploadId);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const have: number[] = [];
+  for (const n of names) {
+    const m = /^chunk-(\d+)$/.exec(n);
+    if (m) have.push(Number(m[1]));
+  }
+  return have.sort((a, b) => a - b);
+}
+
+function newUploadId(): string {
+  return `${Date.now().toString(36)}-${randomBytes(6).toString('hex')}`;
+}
+
+function sha256File(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  return new Promise<string>((resolve, reject) => {
+    const rs = fs.createReadStream(file, { highWaterMark: 4 * 1024 * 1024 });
+    rs.on('data', (c) => hash.update(c as Buffer));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/** 过期清理:删 createdAt 超 24h 未完成的上传临时目录(启动时 + 每小时各跑一次)。
+ *  无 meta 的孤儿目录按目录 mtime 同口径清理。返回删除的目录数。 */
+export function cleanupExpiredUploads(dataDir: string, now = Date.now()): number {
+  const root = uploadTmpRoot(dataDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    const dir = path.join(root, name);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(dir);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory()) continue;
+    const meta = readMeta(dataDir, name);
+    const born = meta ? meta.createdAt : st.mtimeMs;
+    const done = meta?.status === 'complete';
+    if (!done && now - born > UPLOAD_TTL_MS) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        removed++;
+      } catch {
+        // 删不掉留待下轮
+      }
+    }
+  }
+  return removed;
+}
+
+/** 会话删除联动:删该会话名下的全部 upload-tmp(不论完成与否)。 */
+export function deleteUploadsForSession(dataDir: string, sessionId: string): number {
+  const root = uploadTmpRoot(dataDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    const meta = readMeta(dataDir, name);
+    if (meta && meta.sessionId === sessionId) {
+      try {
+        fs.rmSync(path.join(root, name), { recursive: true, force: true });
+        removed++;
+      } catch {
+        // 删不掉留待过期清理
+      }
+    }
+  }
+  return removed;
+}
+
+function countActiveUploads(dataDir: string, sessionId: string): number {
+  const root = uploadTmpRoot(dataDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const name of names) {
+    const meta = readMeta(dataDir, name);
+    if (meta && meta.sessionId === sessionId && meta.status === 'uploading') n++;
+  }
+  return n;
+}
+
+/** complete 的落盘目录:复用 /files 的 cwd 逻辑(有 cwd → <cwd>/uploads,
+ *  无 cwd → 建 uploads-<sid8> 并回填会话)。 */
+function sessionUploadsDir(deps: { db: Db; projectsRoot?: string }, id: string, cwd: string | null): string {
+  if (cwd) return path.join(cwd, 'uploads');
+  const dir = path.join(deps.projectsRoot ?? path.join(os.homedir(), 'codex-projects'), `uploads-${id.slice(0, 8)}`);
+  deps.db.prepare('UPDATE sessions SET cwd=? WHERE id=?').run(dir, id);
+  return dir;
+}
+
+function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot?: string; dataDir: string }): void {
+  const dataDir = deps.dataDir;
+
+  // POST init:201 {uploadId, chunkSize, totalChunks, have:[], expiresAt}
+  app.post('/api/sessions/:id/uploads', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const session = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+    if (!session) return reply.code(404).send({ error: '会话不存在' });
+    const body = (req.body ?? {}) as { fileName?: unknown; size?: unknown; sha256?: unknown; kind?: unknown; mimeType?: unknown };
+    const fileName = sanitizeFileName(String(body.fileName ?? 'file'));
+    const size = Number(body.size);
+    if (!Number.isFinite(size) || size <= 0 || size > kMaxUploadBytes) {
+      return reply.code(400).send({ error: size > kMaxUploadBytes ? `文件是 ${(size / (1024 * 1024 * 1024)).toFixed(2)}GB,单个文件最大 1GB` : '文件大小非法(需大于 0 且不超过 1GB)' });
+    }
+    const totalChunks = Math.ceil(size / kUploadChunkBytes);
+    if (totalChunks > 1024) return reply.code(400).send({ error: '文件分块数超过 1024' });
+    const sha256 = typeof body.sha256 === 'string' && body.sha256.length > 0 ? body.sha256 : undefined;
+    if (sha256 !== undefined && !/^[0-9a-fA-F]{64}$/.test(sha256)) {
+      return reply.code(400).send({ error: 'sha256 须为 64 位十六进制' });
+    }
+    const kind = body.kind === 'image' ? 'image' : 'file';
+    if (countActiveUploads(dataDir, id) >= MAX_UPLOADS_PER_SESSION) {
+      return reply.code(409).send({ error: '同时上传不能超过 2 个,等一个传完再开始' });
+    }
+    // 磁盘余量:余量 < size×1.2 直接拒绝(507),别传一半才发现写不下
+    try {
+      const st = fs.statfsSync(uploadTmpRoot(dataDir));
+      if (typeof st.bavail === 'number' && st.bavail * st.bsize < size * 1.2) {
+        return reply.code(507).send({ error: '电脑磁盘空间不足,先清理后再上传' });
+      }
+    } catch {
+      // statfs 不可用(旧 Node/异形文件系统):跳过检查,写盘失败再报错
+    }
+    const uploadId = newUploadId();
+    const meta: UploadMeta = {
+      uploadId, sessionId: id, fileName, size,
+      chunkSize: kUploadChunkBytes, totalChunks,
+      ...(sha256 ? { sha256 } : {}), kind,
+      ...(typeof body.mimeType === 'string' ? { mimeType: body.mimeType } : {}),
+      status: 'uploading', createdAt: Date.now(),
+    };
+    try {
+      writeMeta(dataDir, meta);
+      // 预建空 .part,chunk 按偏移写入(不 append、不读整块进内存)
+      fs.writeFileSync(partPath(dataDir, uploadId), Buffer.alloc(0));
+    } catch (e) {
+      return reply.code(500).send({ error: `创建上传失败:${e instanceof Error ? e.message : String(e)}` });
+    }
+    return reply.code(201).send({ uploadId, chunkSize: kUploadChunkBytes, totalChunks, have: [], expiresAt: meta.createdAt + UPLOAD_TTL_MS });
+  });
+
+  // GET status:have 以磁盘 chunk-<i> 为准
+  app.get('/api/sessions/:id/uploads/:uploadId', async (req, reply) => {
+    const { id, uploadId } = req.params as { id: string; uploadId: string };
+    if (!UPLOAD_ID_RE.test(uploadId)) return reply.code(404).send({ error: '上传不存在' });
+    const meta = readMeta(dataDir, uploadId);
+    if (!meta || meta.sessionId !== id) return reply.code(404).send({ error: '上传不存在' });
+    return {
+      uploadId: meta.uploadId, fileName: meta.fileName, size: meta.size,
+      chunkSize: meta.chunkSize, totalChunks: meta.totalChunks,
+      have: haveChunks(dataDir, uploadId), status: meta.status,
+      ...(meta.path ? { path: meta.path } : {}),
+    };
+  });
+
+  // GET list:该会话的上传(已完成带 path)
+  app.get('/api/sessions/:id/uploads', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!deps.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) {
+      return reply.code(404).send({ error: '会话不存在' });
+    }
+    const root = uploadTmpRoot(dataDir);
+    let names: string[];
+    try {
+      names = fs.readdirSync(root);
+    } catch {
+      names = [];
+    }
+    const uploads = [];
+    for (const name of names) {
+      const meta = readMeta(dataDir, name);
+      if (!meta || meta.sessionId !== id) continue;
+      uploads.push({
+        uploadId: meta.uploadId, fileName: meta.fileName, size: meta.size,
+        chunkSize: meta.chunkSize, totalChunks: meta.totalChunks,
+        have: haveChunks(dataDir, name), status: meta.status,
+        ...(meta.path ? { path: meta.path } : {}),
+      });
+    }
+    return { uploads };
+  });
+
+  // PUT chunk:octet-stream,Content-Length 必须等于期望块长(末块除外)。
+  // bodyLimit 显式抬到块大小+1MiB:Fastify 默认 1MiB 会把 4MiB 块 413 掉。
+  app.put('/api/sessions/:id/uploads/:uploadId/chunks/:index', { bodyLimit: kUploadChunkBytes + 1024 * 1024 }, async (req, reply) => {
+    const { id, uploadId, index: indexRaw } = req.params as { id: string; uploadId: string; index: string };
+    if (!UPLOAD_ID_RE.test(uploadId)) return reply.code(404).send({ error: '上传不存在' });
+    const meta = readMeta(dataDir, uploadId);
+    if (!meta || meta.sessionId !== id) return reply.code(404).send({ error: '上传不存在' });
+    if (meta.status === 'complete') return reply.code(409).send({ error: '该上传已完成' });
+    if (!deps.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) {
+      return reply.code(404).send({ error: '会话不存在' });
+    }
+    const index = Number(indexRaw);
+    if (!Number.isInteger(index) || index < 0 || index >= meta.totalChunks) {
+      return reply.code(400).send({ error: '块序号非法' });
+    }
+    const buf = req.body as Buffer | undefined;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) return reply.code(400).send({ error: '空块' });
+    const expected = Math.min(meta.chunkSize, meta.size - index * meta.chunkSize);
+    if (buf.length !== expected) {
+      return reply.code(400).send({ error: `第 ${index + 1} 块长度应为 ${expected} 字节,实际 ${buf.length} 字节` });
+    }
+    const part = partPath(dataDir, uploadId);
+    try {
+      const fd = fs.openSync(part, 'r+');
+      try {
+        fs.writeSync(fd, buf, 0, buf.length, index * meta.chunkSize);
+      } finally {
+        fs.closeSync(fd);
+      }
+      // 落盘成功才记 have 标记:have[] 只认磁盘上的 chunk-<i>
+      fs.writeFileSync(path.join(uploadDir(dataDir, uploadId), `chunk-${index}`), Buffer.alloc(0));
+    } catch (e) {
+      return reply.code(500).send({ error: `写入块失败:${e instanceof Error ? e.message : String(e)}` });
+    }
+    return { index, received: buf.length, have: haveChunks(dataDir, uploadId) };
+  });
+
+  // POST complete:块齐全校验 + 全文件 SHA-256 校验 + rename 到 <cwd>/uploads/
+  app.post('/api/sessions/:id/uploads/:uploadId/complete', async (req, reply) => {
+    const { id, uploadId } = req.params as { id: string; uploadId: string };
+    if (!UPLOAD_ID_RE.test(uploadId)) return reply.code(404).send({ error: '上传不存在' });
+    const meta = readMeta(dataDir, uploadId);
+    if (!meta || meta.sessionId !== id) return reply.code(404).send({ error: '上传不存在' });
+    const session = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+    if (!session) return reply.code(404).send({ error: '会话已被删除' });
+    if (meta.status === 'complete' && meta.path) {
+      return { ok: true, path: meta.path, fileName: meta.fileName, size: meta.size };
+    }
+    const have = haveChunks(dataDir, uploadId);
+    const missing = [];
+    for (let i = 0; i < meta.totalChunks; i++) if (!have.includes(i)) missing.push(i);
+    if (missing.length > 0) return reply.code(409).send({ error: `还有 ${missing.length} 块没传完`, missing });
+    const part = partPath(dataDir, uploadId);
+    let actualSize = 0;
+    try {
+      actualSize = fs.statSync(part).size;
+    } catch {
+      return reply.code(409).send({ error: '上传文件丢失,请重新上传', missing: [...Array(meta.totalChunks).keys()] });
+    }
+    if (actualSize !== meta.size) {
+      return reply.code(409).send({ error: `文件大小不符(应为 ${meta.size} 字节,实际 ${actualSize} 字节)`, missing: [] });
+    }
+    const body = (req.body ?? {}) as { sha256?: unknown };
+    const wantSha = typeof body.sha256 === 'string' && body.sha256 ? body.sha256 : meta.sha256;
+    if (wantSha) {
+      const actual = await sha256File(part);
+      if (actual.toLowerCase() !== wantSha.toLowerCase()) {
+        // 校验失败保留 .part 供重试,不删临时目录
+        return reply.code(422).send({ error: '文件校验失败(内容与记录不一致),请重新上传缺失块后重试' });
+      }
+    }
+    const dir = sessionUploadsDir(deps, id, session.cwd);
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, `${Date.now()}_${meta.fileName}`);
+    try {
+      fs.renameSync(part, target);
+    } catch {
+      // 跨盘 rename 失败时退回拷贝(不同挂载点的 upload-tmp 与 cwd)
+      fs.copyFileSync(part, target);
+      fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
+      return { ok: true, path: target, fileName: meta.fileName, size: meta.size };
+    }
+    fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
+    return { ok: true, path: target, fileName: meta.fileName, size: meta.size };
+  });
+
+  // DELETE cancel:幂等,不存在也 200
+  app.delete('/api/sessions/:id/uploads/:uploadId', async (req) => {
+    const { uploadId } = req.params as { id: string; uploadId: string };
+    if (UPLOAD_ID_RE.test(uploadId)) {
+      fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
+    }
+    return { ok: true };
+  });
+
+  // 过期清理:启动时扫一次,之后每小时扫一次(不阻塞启动,不留悬挂句柄)
+  try {
+    cleanupExpiredUploads(dataDir);
+  } catch {
+    // 清理失败不影响服务启动
+  }
+  const timer = setInterval(() => {
+    try {
+      cleanupExpiredUploads(dataDir);
+    } catch {
+      // 下轮再试
+    }
+  }, 3600_000);
+  timer.unref?.();
+}
+
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string }): void {
+  const dataDir = deps.dataDir ?? path.join(os.tmpdir(), 'codex-flutter-upload-tmp');
+  registerUploadRoutes(app, { db: deps.db, projectsRoot: deps.projectsRoot, dataDir });
   // 自我重启:先回 202(客户端拿得到响应),再由 index 侧延迟拉起新实例并退出。
   // 重启会掐断本进程所有 WS/在跑回合 —— app 端会看到连接断几秒后自动重连。
   app.post('/api/server/restart', async (_req, reply) => {
@@ -249,8 +621,13 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // 幂等删除:会话不存在 = 已删过,照样 {ok:true}。手机端批量循环里重复删不再 404 报错。
   app.delete('/api/sessions/:id', async (req) => {
     const id = (req.params as { id: string }).id;
+    const row = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
     const existed = deleteSession(deps.db, id);
     if (existed) deps.onSessionDeleted?.(id); // 中止 runtime + 清 registry,防幽灵事件落库
+    deleteUploadsForSession(dataDir, id);
+    if (row?.cwd) {
+      try { fs.rmSync(path.join(row.cwd, 'uploads'), { recursive: true, force: true }); } catch { /* 删不掉不影响删除结果 */ }
+    }
     return { ok: true };
   });
 
@@ -260,7 +637,14 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean).slice(0, 500) : [];
     const deleted: string[] = [];
     for (const id of ids) {
-      if (deleteSession(deps.db, id)) deleted.push(id);
+      const row = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+      if (deleteSession(deps.db, id)) {
+        deleted.push(id);
+        deleteUploadsForSession(dataDir, id);
+        if (row?.cwd) {
+          try { fs.rmSync(path.join(row.cwd, 'uploads'), { recursive: true, force: true }); } catch { /* 忽略 */ }
+        }
+      }
     }
     for (const id of deleted) deps.onSessionDeleted?.(id);
     return { ok: true, deleted: deleted.length, missing: ids.filter((i) => !deleted.includes(i)) };

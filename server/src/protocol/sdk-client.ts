@@ -155,9 +155,10 @@ export class SessionRuntime {
     return this.providerSessionId;
   }
 
-  /** 发一条消息;等本回合终态(成功/错误/中止)返回。images = base64 data URI(可选)。 */
-  send(text: string, images?: string[]): Promise<void> {
-    const run = this.turnChain.then(() => this.runTurnExclusive(text, images));
+  /** 发一条消息;等本回合终态(成功/错误/中止)返回。images = base64 data URI(可选),
+   *  imagePaths = 已落盘的图片绝对路径(REST 分块上传的产物,走 local_image)。 */
+  send(text: string, images?: string[], imagePaths?: string[]): Promise<void> {
+    const run = this.turnChain.then(() => this.runTurnExclusive(text, images, imagePaths));
     this.turnChain = run.catch(() => {});
     return run;
   }
@@ -266,7 +267,7 @@ export class SessionRuntime {
     this.opts.emit(event);
   }
 
-  private async runTurnExclusive(text: string, images?: string[]): Promise<void> {
+  private async runTurnExclusive(text: string, images?: string[], imagePaths?: string[]): Promise<void> {
     this.aborted = false;
     // 丢失线程降级标记只在本回合内有效:上一轮若在「标记后、重开前」被中止,残留的 true
     // 会让下一轮任何失败都被误判成丢线程,把好好的 thread id 扔掉另起新对话
@@ -301,10 +302,11 @@ export class SessionRuntime {
       let plan = modePlan(mode, escalated);
       let prompt = compact ? COMPACT_PROMPT : (plan.plan ? PLAN_PREFIX + text : text);
       let phaseImages = compact ? [] : (images ?? []);
+      let phaseImagePaths = compact ? [] : (imagePaths ?? []);
       let planRounds = 0;
 
       for (;;) {
-        let result = await this.runPhase(prompt, phaseImages, plan, agg, compact);
+        let result = await this.runPhase(prompt, phaseImages, phaseImagePaths, plan, agg, compact);
         if (!result.ok && !result.aborted && this.retryLost) {
           // resume 的旧线程在磁盘上已消失:丢掉旧 id 原地重开,同一条消息不丢
           this.retryLost = false;
@@ -314,9 +316,10 @@ export class SessionRuntime {
             kind: 'error',
             content: '原对话记录在磁盘上已丢失(可能被清理或删除过),已自动另起新对话继续;聊天记录里已有的消息不受影响。',
           });
-          result = await this.runPhase(prompt, phaseImages, plan, agg, compact);
+          result = await this.runPhase(prompt, phaseImages, phaseImagePaths, plan, agg, compact);
         }
         phaseImages = [];
+        phaseImagePaths = [];
         if (result.aborted || this.aborted) {
           exitCode = 1;
           this.emitUsage(agg);
@@ -422,12 +425,27 @@ export class SessionRuntime {
     return this.factory(options);
   }
 
-  /** 手机图片(data URI)→ 本地文件 → local_image 输入。坏图丢弃,不拖垮整轮。 */
-  private buildInput(prompt: string, images: string[]): Input {
-    if (!images.length) return prompt;
-    const dir = this.opts.imageDir;
+  /** 手机图片(data URI)→ 本地文件 → local_image 输入。坏图丢弃,不拖垮整轮。
+   *  imagePaths = 已落盘图片的绝对路径(REST 分块上传产物):扩展名白名单
+   *  png|jpeg|gif|webp + 文件必须存在才拼 local_image;与 data URI 不同时用。
+   *  注意:30 张图一次进 thread.runStreamed 是否被 SDK/模型接受尚未真机验证,
+   *  若报错再按每轮最多 10 张拆轮(预案,不默认做)。 */
+  private buildInput(prompt: string, images: string[], imagePaths: string[] = []): Input {
+    if (!images.length && !imagePaths.length) return prompt;
     const items: Exclude<Input, string> = [{ type: 'text', text: prompt }];
-    if (!dir) return prompt;
+    for (const p of imagePaths) {
+      const ext = path.extname(p).toLowerCase().replace('.', '');
+      if (!['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) continue;
+      try {
+        if (!fs.statSync(p).isFile()) continue;
+      } catch {
+        continue;
+      }
+      items.push({ type: 'local_image', path: p });
+    }
+    if (!images.length) return items.length > 1 ? items : prompt;
+    const dir = this.opts.imageDir;
+    if (!dir) return items.length > 1 ? items : prompt;
     fs.mkdirSync(dir, { recursive: true });
     for (const uri of images) {
       const m = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(uri.trim());
@@ -444,7 +462,7 @@ export class SessionRuntime {
   }
 
   /** 跑一个 codex exec 阶段;不发 complete(由 runTurnExclusive 统一收尾)。 */
-  private runPhase(prompt: string, images: string[], plan: ReturnType<typeof modePlan>, agg: SendAgg, compact: boolean): Promise<PhaseResult> {
+  private runPhase(prompt: string, images: string[], imagePaths: string[], plan: ReturnType<typeof modePlan>, agg: SendAgg, compact: boolean): Promise<PhaseResult> {
     hardenCodexSpawnEnv();
     const gen = ++this.turnGen;
     const controller = new AbortController();
@@ -537,7 +555,7 @@ export class SessionRuntime {
           const effort = effortOf(this.opts.thinkingLevel);
           if (effort) threadOptions.modelReasoningEffort = effort;
           const thread = resumeId ? codex.resumeThread(resumeId, threadOptions) : codex.startThread(threadOptions);
-          const streamed = await thread.runStreamed(this.buildInput(prompt, images), { signal: controller.signal });
+          const streamed = await thread.runStreamed(this.buildInput(prompt, images, imagePaths), { signal: controller.signal });
 
           for await (const ev of streamed.events) {
             // 中止后强裁(forceFinish)已替本阶段收尾:僵住的进程迟到的事件不能再串进下一回合;

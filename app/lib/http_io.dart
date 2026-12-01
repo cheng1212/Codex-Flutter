@@ -13,15 +13,22 @@ HttpFn platformHttp({required String baseUrl, required String token}) {
           .openUrl(method, Uri.parse('$baseUrl$path'))
           .timeout(const Duration(seconds: 10));
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      if (body != null) {
+      if (body is RawBody) {
+        // 分块上传:二进制块体原样发,不包 JSON
+        req.headers.set(HttpHeaders.contentTypeHeader, body.contentType);
+        req.add(body.bytes);
+      } else if (body != null) {
         // 无 body 的 DELETE/GET 不能带 application/json,Fastify 会 400
         // (FST_ERR_CTP_EMPTY_JSON_BODY)
         req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
         req.add(utf8.encode(jsonEncode(body)));
       }
-      final res = await req.close().timeout(const Duration(seconds: 10));
+      // 原始块体(4MiB):慢速网络下发送+响应可能远超 JSON 默认的 10s/20s;
+      // 超时由上层 _call 按操作区分(单块 60s),传输层只给宽裕上限 70s。
+      final raw = body is RawBody;
+      final res = await req.close().timeout(Duration(seconds: raw ? 70 : 10));
       final text =
-          await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
+          await res.transform(utf8.decoder).join().timeout(Duration(seconds: raw ? 70 : 20));
       if (res.statusCode >= 300) {
         throw ZApiException(
           text.isEmpty ? res.reasonPhrase : text,

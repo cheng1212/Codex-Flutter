@@ -716,3 +716,63 @@ describe('ws gateway · 鉴权失败限速', () => {
     await app.close();
   });
 });
+
+describe('ws gateway imagePaths(REST 分块上传的图片路径)', () => {
+  async function setup() {
+    const db = openDb(':memory:');
+    const app = await buildApp({ token: 't' });
+    const registry = new RunRegistry();
+    const sent: Array<{ text: string; images?: string[]; imagePaths?: string[] }> = [];
+    attachWsGateway(app.server, {
+      db, token: 't', registry,
+      runtimeFor: () => ({
+        send: async (text: string, images?: string[], imagePaths?: string[]) => {
+          sent.push({ text, images, imagePaths });
+        },
+        abort: async () => {},
+        answerPermission: () => {},
+      }),
+    });
+    const port = await listen(app);
+    const s = createSession(db, { title: 'img' });
+    const c = await wsConnect(port);
+    c.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
+    await c.next();
+    return { db, app, registry, sent, port, s, c };
+  }
+
+  it('合法 uploads/ 路径透传给 runtime;超 30 张与穿越路径回 error;不与 data URI 混发', async () => {
+    const { app, sent, s, c } = await setup();
+    const good = '/computer/work/uploads/1234_photo.jpg';
+    c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: '看这张图', imagePaths: [good] }));
+    await waitFor(() => sent.length === 1);
+    expect(sent[0].imagePaths).toEqual([good]);
+    const echo = await c.next(); // 发送方收到自己的用户消息回显(带 imageCount),先消费掉
+    expect(echo).toMatchObject({ kind: 'text', role: 'user', imageCount: 1 });
+    const done = await c.next(); // 假 runtime 立即 resolve,gateway 补发 complete 兜底终态
+    expect(done).toMatchObject({ kind: 'complete' });
+    // 31 张 → error,不进 runtime
+    c.ws.send(JSON.stringify({
+      type: 'chat.send', sessionId: s.id, content: '太多',
+      imagePaths: Array.from({ length: 31 }, (_, i) => `/x/uploads/${i}.jpg`),
+    }));
+    const errMany = await c.next();
+    expect(errMany).toMatchObject({ kind: 'error', content: '一次最多发 30 张图片' });
+    expect(sent.length).toBe(1);
+    // 穿越路径 → error
+    c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: '坏', imagePaths: ['/etc/passwd'] }));
+    const errPath = await c.next();
+    expect(errPath).toMatchObject({ kind: 'error', content: '图片路径不在会话上传目录内' });
+    expect(sent.length).toBe(1);
+    // data URI + imagePaths 混发 → error
+    c.ws.send(JSON.stringify({
+      type: 'chat.send', sessionId: s.id, content: '混',
+      images: ['data:image/png;base64,AAAA'], imagePaths: [good],
+    }));
+    const errBoth = await c.next();
+    expect(errBoth).toMatchObject({ kind: 'error', content: 'images 与 imagePaths 不能同时发送' });
+    expect(sent.length).toBe(1);
+    c.ws.close();
+    await app.close();
+  });
+});

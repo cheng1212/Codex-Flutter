@@ -7,12 +7,20 @@
 import 'package:flutter/foundation.dart';
 
 /// 排队中的消息(会话 running 时发的、等上一轮结束后再推的消息)。
+/// 附件携带方式(定案):排队消息带 filePaths/imagePaths 字段,不把路径写进文本;
+/// 派发时才把 filePaths 以「附件:」清单拼进正文(沿用既有文件引用语义),
+/// imagePaths 走 WS chat.send 的 imagePaths 字段(不走 data URI)。
+/// 入队时上传必须已完成(只存服务端已落盘路径),未传完的先不入队。
 @immutable
 class QueuedMessage {
-  const QueuedMessage({required this.id, required this.text, this.images = const []});
+  const QueuedMessage({required this.id, required this.text, this.images = const [], this.filePaths = const [], this.imagePaths = const []});
   final String id;
   final String text;
   final List<String> images;
+  /// 服务端已落盘的文件路径(派发时拼进正文)。
+  final List<String> filePaths;
+  /// 服务端已落盘的图片路径(派发时走 WS imagePaths)。
+  final List<String> imagePaths;
 }
 
 class QueueSlice {
@@ -41,7 +49,7 @@ class QueueSlice {
   }
 
   /// 入队。返回 'queued' 成功 / 'duplicate' 队内已有同文消息(去重不入)。
-  String enqueue(String text, {List<String> images = const []}) {
+  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const []}) {
     final sid = currentSessionId();
     if (sid == null) return 'queued';
     final norm = text.trim();
@@ -53,6 +61,8 @@ class QueueSlice {
       id: 'q${DateTime.now().microsecondsSinceEpoch}_${_queuedSeq++}',
       text: text,
       images: List<String>.of(images),
+      filePaths: List<String>.of(filePaths),
+      imagePaths: List<String>.of(imagePaths),
     ));
     onChanged();
     return 'queued';
@@ -83,7 +93,7 @@ class QueueSlice {
       if (i != index && q[i].text.trim() == norm) return false;
     }
     final old = q[index];
-    q[index] = QueuedMessage(id: old.id, text: text, images: old.images);
+    q[index] = QueuedMessage(id: old.id, text: text, images: old.images, filePaths: old.filePaths, imagePaths: old.imagePaths);
     onChanged();
     return true;
   }

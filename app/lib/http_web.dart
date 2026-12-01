@@ -10,12 +10,17 @@ HttpFn platformHttp({required String baseUrl, required String token}) {
   final client = http.Client();
   return (method, path, body) async {
     final req = http.Request(method, Uri.parse('$baseUrl$path'))
-      ..headers['Authorization'] = 'Bearer $token'
-      ..headers['Content-Type'] = 'application/json';
-    if (body != null) req.bodyBytes = utf8.encode(jsonEncode(body));
+      ..headers['Authorization'] = 'Bearer $token';
+    if (body is RawBody) {
+      req.headers['Content-Type'] = body.contentType;
+      req.bodyBytes = body.bytes;
+    } else {
+      req.headers['Content-Type'] = 'application/json';
+      if (body != null) req.bodyBytes = utf8.encode(jsonEncode(body));
+    }
     try {
       final res = await http.Response.fromStream(await client.send(req))
-          .timeout(const Duration(seconds: 20));
+          .timeout(Duration(seconds: body is RawBody ? 70 : 20));
       if (res.statusCode >= 300) {
         throw ZApiException(
           res.body.isEmpty ? (res.reasonPhrase ?? 'error') : res.body,
