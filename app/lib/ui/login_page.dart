@@ -78,8 +78,9 @@ class _LoginPageState extends State<LoginPage> {
           )
           .timeout(const Duration(seconds: 20));
       final data = jsonDecode(r.body) as Map;
-      if (r.statusCode != 200 || data['token'] is! String)
+      if (r.statusCode != 200 || data['token'] is! String) {
         throw Exception(data['error'] ?? '登录失败');
+      }
       if (!mounted) return;
       FocusScope.of(context).unfocus();
       widget.onDone(base, data['token'] as String);
