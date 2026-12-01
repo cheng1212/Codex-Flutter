@@ -5,64 +5,132 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'chat/chat_state.dart';
+
+/// 排队等发的消息（会话正在回复，或连接断开时发的）。
+class OutgoingMessage {
+  final String id;
+  final String text;
+  final List<Map<String, dynamic>> attachments;
+  const OutgoingMessage(this.id, this.text, this.attachments);
+}
+
 class CloudClient extends ChangeNotifier {
   final _secure = const FlutterSecureStorage();
   final _http = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   String baseUrl = 'http://192.168.31.194:3005';
   String token = '';
   bool connected = false;
+
+  /// 登录按钮的转圈（与聊天回合无关）
   bool busy = false;
   String? error;
   List<Map<String, dynamic>> projects = [];
   List<Map<String, dynamic>> sessions = [];
-  List<Map<String, dynamic>> messages = [];
   List<Map<String, dynamic>> permissions = [];
   String? currentSession;
-  String streaming = '';
-  String thinking = '';
-  final List<Map<String, dynamic>> _pendingUserMessages = [];
+
+  // ------------------------------------------------------------ 聊天状态
+  final timeline = ChatTimeline();
+  RunPhase phase = RunPhase.idle;
+  DateTime? phaseSince;
+  bool get running => phase != RunPhase.idle;
+  bool historyLoading = false;
+  String? historyError;
+
+  /// 服务端回报的实际路由模型（status/model_routed）
+  String routedModel = '';
+
+  /// 上一轮的上下文用量：{used,total}
+  Map<String, dynamic>? tokenBudget;
+
+  /// 排队区：回复结束 / 重连后按顺序自动发出
+  final List<OutgoingMessage> outbox = [];
+
+  /// 已写进 socket、等 message_accepted 的那条
+  String? _inflightId;
+  Timer? _ackTimer;
+  Timer? _stopTimer;
+
+  /// 一次性提示（界面用 SnackBar 展示）
+  final _toasts = StreamController<String>.broadcast();
+  Stream<String> get toasts => _toasts.stream;
+  void _toast(String text) {
+    if (!_toasts.isClosed) _toasts.add(text);
+  }
+
+  void _setPhase(RunPhase next) {
+    if (phase != next) phaseSince = DateTime.now();
+    phase = next;
+  }
+
+  // ------------------------------------------------------------ 模型与权限
   List<Map<String, dynamic>> models = [];
   String model = '';
   String effort = 'medium';
-  String deliveryStatus = '';
-  String confirmedModel = '';
-  Timer? _deliveryTimer;
+  String permissionMode = 'default';
+
   void saveSelection() {
-    if (currentSession != null) unawaited(_secure.write(key: 'selection:$currentSession', value: jsonEncode({'model': model, 'effort': effort})));
+    if (currentSession != null) {
+      unawaited(_secure.write(
+        key: 'selection:$currentSession',
+        value: jsonEncode({'model': model, 'effort': effort, 'permissionMode': permissionMode}),
+      ));
+    }
   }
-  List<String> get efforts {
-    final selected = models.where((m) => m['value'] == model);
-    final config = selected.isEmpty ? null : selected.first['effort'];
+
+  Map<String, dynamic>? modelInfo(String value) {
+    for (final m in models) {
+      if (m['value'] == value) return m;
+    }
+    return null;
+  }
+
+  String modelLabel([String? value]) {
+    final v = value ?? model;
+    if (v.isEmpty) return '默认模型';
+    return modelInfo(v)?['label']?.toString() ?? v;
+  }
+
+  List<String> effortsFor(String value) {
+    final config = modelInfo(value)?['effort'];
     return config is Map && config['values'] is List && (config['values'] as List).isNotEmpty
-        ? (config['values'] as List).map((v) => v['value'].toString()).toList()
+        ? (config['values'] as List).map((v) => v is Map ? v['value'].toString() : v.toString()).toList()
         : ['low', 'medium', 'high', 'xhigh'];
   }
 
-  void selectModel(String value) {
-    model = value;
-    if (!efforts.contains(effort)) effort = efforts.first;
-    confirmedModel = '';
-    deliveryStatus = '模型已选择，将在下一条消息生效';
+  List<String> get efforts => effortsFor(model);
+
+  /// 一次设好模型、推理强度、权限模式；回合进行中改动从下一条消息生效。
+  void applySelection({String? model, String? effort, String? permissionMode}) {
+    if (model != null) this.model = model;
+    if (effort != null) this.effort = effort;
+    if (permissionMode != null) this.permissionMode = permissionMode;
+    final allowed = efforts;
+    if (!allowed.contains(this.effort)) {
+      this.effort = allowed.contains('medium') ? 'medium' : allowed.first;
+    }
     saveSelection();
+    if (running) _toast('已切换，将从下一条消息开始生效');
     notifyListeners();
   }
 
-  void selectEffort(String value) {
-    effort = value;
-    saveSelection();
-    notifyListeners();
-  }
+  void selectModel(String value) => applySelection(model: value);
+  void selectEffort(String value) => applySelection(effort: value);
 
   Future<void> loadModels() async {
     final result = await request('GET', '/api/providers/codex/models');
     models = _maps(result['models']['OPTIONS']);
-    if (model.isEmpty) model = result['models']['DEFAULT']?.toString() ?? '';
+    if (model.isEmpty || modelInfo(model) == null) {
+      model = result['models']['DEFAULT']?.toString() ?? (models.isEmpty ? '' : models.first['value'].toString());
+    }
     notifyListeners();
   }
 
   int lastSeq = 0;
   WebSocket? _socket;
   Timer? _reconnect;
+  int _reconnectAttempt = 0;
   bool _closed = false;
 
   Future<void> restore() async {
@@ -152,7 +220,9 @@ class CloudClient extends ChangeNotifier {
     connected = false;
     projects = [];
     sessions = [];
-    messages = [];
+    timeline.clear();
+    outbox.clear();
+    _setPhase(RunPhase.idle);
     currentSession = null;
     await _secure.delete(key: 'token');
     notifyListeners();
@@ -160,6 +230,10 @@ class CloudClient extends ChangeNotifier {
 
   Future<void> refresh() async {
     await loadModels();
+    await refreshSessions();
+  }
+
+  Future<void> refreshSessions() async {
     final results = await Future.wait([
       request('GET', '/api/projects?skipSynchronization=1'),
       request('GET', '/api/providers/sessions/recent?limit=100'),
@@ -174,49 +248,55 @@ class CloudClient extends ChangeNotifier {
       : [];
 
   Future<void> openSession(String id) async {
-    busy = false;
     currentSession = id;
-    deliveryStatus = '正在加载会话…';
-    confirmedModel = '';
+    _setPhase(RunPhase.idle);
+    _inflightId = null;
+    _ackTimer?.cancel();
+    _stopTimer?.cancel();
+    routedModel = '';
+    tokenBudget = null;
+    permissions = [];
+    outbox.clear();
+    timeline.clear();
+    lastSeq = 0;
     final saved = await _secure.read(key: 'selection:$id');
     if (currentSession != id) return;
     if (saved != null) {
-      final selection = jsonDecode(saved) as Map;
-      model = selection['model'].toString();
-      effort = selection['effort'].toString();
+      try {
+        final selection = jsonDecode(saved) as Map;
+        final m = selection['model']?.toString() ?? '';
+        if (m.isNotEmpty && (models.isEmpty || modelInfo(m) != null)) model = m;
+        effort = selection['effort']?.toString() ?? effort;
+        permissionMode = selection['permissionMode']?.toString() ?? 'default';
+      } catch (_) {}
+    } else {
+      permissionMode = 'default';
     }
-    streaming = '';
-    thinking = '';
-    _pendingUserMessages.clear();
-    permissions = [];
-    lastSeq = 0;
-    messages = [];
+    if (!efforts.contains(effort)) effort = efforts.contains('medium') ? 'medium' : efforts.first;
     notifyListeners();
     await loadHistory();
-    deliveryStatus = '会话已加载';
     subscribe();
   }
 
   Future<void> loadHistory() async {
     final id = currentSession;
     if (id == null) return;
-    final data = await request('GET', '/api/providers/sessions/$id/messages');
-    if (currentSession != id) return;
-    final history = _maps((data as Map?)?['messages']);
-    // Keep outgoing bubbles visible while persisted history catches up.
-    for (final pending in _pendingUserMessages.toList()) {
-      final text = pending['content']?.toString() ?? '';
-      final match = history.indexWhere((item) =>
-          (item['kind'] == 'user' || item['role'] == 'user') &&
-          item['content']?.toString() == text);
-      if (match >= 0) {
-        _pendingUserMessages.remove(pending);
-      } else {
-        history.add(pending);
+    historyLoading = true;
+    historyError = null;
+    notifyListeners();
+    try {
+      final data = await request('GET', '/api/providers/sessions/$id/messages');
+      if (currentSession != id) return;
+      timeline.loadHistory(_maps((data as Map?)?['messages']));
+    } catch (e) {
+      if (currentSession == id) historyError = '历史记录加载失败：${_short(e)}';
+      rethrow;
+    } finally {
+      if (currentSession == id) {
+        historyLoading = false;
+        notifyListeners();
       }
     }
-    messages = history;
-    notifyListeners();
   }
 
   Future<String> createSession(String projectPath, String firstMessage) async {
@@ -226,8 +306,14 @@ class CloudClient extends ChangeNotifier {
       'initialMessage': firstMessage,
     });
     final id = data['sessionId'] as String;
+    // 新建页上选的模型/强度/权限要带进新会话（openSession 会按会话读存档）
+    final picked = (model, effort, permissionMode);
     await openSession(id);
-    await refresh();
+    model = picked.$1;
+    effort = picked.$2;
+    permissionMode = picked.$3;
+    saveSelection();
+    unawaited(refreshSessions().catchError((_) {}));
     return id;
   }
 
@@ -284,63 +370,159 @@ class CloudClient extends ChangeNotifier {
     return (data as Map)['diff']?.toString() ?? '';
   }
 
-  Future<void> send(
-    String message,
-    List<Map<String, dynamic>> attachments,
-  ) async {
-    if (currentSession == null || _socket?.readyState != WebSocket.open) {
-      throw StateError('连接尚未恢复，请稍后重试');
+  // ------------------------------------------------------------ 发送
+
+  bool get _socketOpen => _socket?.readyState == WebSocket.open;
+
+  /// 发送一条消息。永不抛错：正在回复时进入排队，断线时等重连自动发。
+  /// [interrupt] = 打断当前回复后立即发送（排在队首并请求停止）。
+  void send(String message, List<Map<String, dynamic>> attachments, {bool interrupt = false}) {
+    if (currentSession == null) {
+      _toast('会话还没准备好');
+      return;
     }
-    deliveryStatus = '正在发送到服务器…';
-    saveSelection();
-    _deliveryTimer?.cancel();
-    _deliveryTimer = Timer(const Duration(seconds: 20), () {
-      if (deliveryStatus == '正在发送到服务器…') {
-        deliveryStatus = '尚未收到服务器确认，请检查连接；避免重复发送';
-        notifyListeners();
+    final text = message.trim();
+    if (text.isEmpty && attachments.isEmpty) return;
+    final id = timeline.nextId('u');
+    final out = OutgoingMessage(id, text, attachments);
+    if (running) {
+      timeline.addLocalUser(id, text, attachments, SendState.queued);
+      if (interrupt) {
+        outbox.insert(0, out);
+        abort();
+      } else {
+        outbox.add(out);
       }
-    });
-    _socket!.add(
-      jsonEncode({
-        'type': 'chat.send',
-        'sessionId': currentSession,
-        'content': message,
-        'options': {
-          'attachments': attachments,
-          if (model.isNotEmpty) 'model': model,
-          'effort': effort,
-        },
-      }),
-    );
-    final outgoing = <String, dynamic>{
-      'kind': 'user',
-      'content': message,
-      'attachments': attachments,
-      '_localPending': true,
-    };
-    messages.add(outgoing);
-    _pendingUserMessages.add(outgoing);
-    busy = true;
+    } else if (!_socketOpen) {
+      timeline.addLocalUser(id, text, attachments, SendState.waitingConnection);
+      outbox.add(out);
+      _toast('连接已断开，恢复后会自动发送');
+    } else {
+      timeline.addLocalUser(id, text, attachments, SendState.sending);
+      _dispatch(out);
+    }
     notifyListeners();
   }
 
-  void abort() => _socket?.add(
-    jsonEncode({'type': 'chat.abort', 'sessionId': currentSession}),
-  );
-  void approve(String requestId, bool allow) {
-    _socket?.add(
-      jsonEncode({
+  void _dispatch(OutgoingMessage out) {
+    saveSelection();
+    timeline.setUserState(out.id, SendState.sending);
+    timeline.moveToEnd(out.id);
+    try {
+      _socket!.add(jsonEncode({
+        'type': 'chat.send',
+        'sessionId': currentSession,
+        'content': out.text,
+        'options': {
+          'attachments': out.attachments,
+          if (model.isNotEmpty) 'model': model,
+          'effort': effort,
+          'permissionMode': permissionMode,
+        },
+      }));
+    } catch (e) {
+      timeline.setUserState(out.id, SendState.failed, error: '连接异常，没有发出去');
+      notifyListeners();
+      return;
+    }
+    _inflightId = out.id;
+    _setPhase(RunPhase.sending);
+    _ackTimer?.cancel();
+    _ackTimer = Timer(const Duration(seconds: 15), () {
+      if (_inflightId == out.id && phase == RunPhase.sending) {
+        timeline.setUserState(out.id, SendState.failed,
+            error: '15 秒内没收到服务器确认，可能没送达');
+        _inflightId = null;
+        _setPhase(RunPhase.idle);
+        notifyListeners();
+      }
+    });
+  }
+
+  /// 回复结束 / 重连后：排队的消息按顺序发出一条。
+  void _flushOutbox() {
+    if (running || !_socketOpen || outbox.isEmpty || currentSession == null) return;
+    final next = outbox.removeAt(0);
+    if (timeline.userById(next.id) == null) {
+      timeline.addLocalUser(next.id, next.text, next.attachments, SendState.sending);
+    }
+    _dispatch(next);
+    notifyListeners();
+  }
+
+  /// 重发一条失败的消息。
+  void retry(String id) {
+    final item = timeline.userById(id);
+    if (item == null) return;
+    final out = OutgoingMessage(id, item.text, item.attachments);
+    timeline.moveToEnd(id);
+    if (running) {
+      timeline.setUserState(id, SendState.queued);
+      outbox.add(out);
+    } else if (!_socketOpen) {
+      timeline.setUserState(id, SendState.waitingConnection);
+      outbox.add(out);
+    } else {
+      _dispatch(out);
+    }
+    notifyListeners();
+  }
+
+  /// 删除排队 / 失败的本机消息。
+  void discard(String id) {
+    outbox.removeWhere((o) => o.id == id);
+    timeline.removeItem(id);
+    notifyListeners();
+  }
+
+  /// 排队消息：打断当前回复并立即发它。
+  void sendQueuedNow(String id) {
+    final idx = outbox.indexWhere((o) => o.id == id);
+    if (idx < 0) return;
+    outbox.insert(0, outbox.removeAt(idx));
+    if (running) {
+      abort();
+    } else {
+      _flushOutbox();
+    }
+    notifyListeners();
+  }
+
+  void abort() {
+    if (!running || currentSession == null) return;
+    if (!_socketOpen) {
+      _toast('连接断开，停止指令发不出去，重连后再试');
+      return;
+    }
+    _socket!.add(jsonEncode({'type': 'chat.abort', 'sessionId': currentSession}));
+    _setPhase(RunPhase.stopping);
+    _stopTimer?.cancel();
+    _stopTimer = Timer(const Duration(seconds: 20), () {
+      if (phase == RunPhase.stopping) {
+        _toast('停止指令 20 秒没有回应，正在重新同步状态');
+        subscribe();
+      }
+    });
+    notifyListeners();
+  }
+
+  void approve(String requestId, bool allow, {String? message}) {
+    if (_socketOpen) {
+      _socket!.add(jsonEncode({
         'type': 'chat.permission-response',
         'requestId': requestId,
         'allow': allow,
-      }),
-    );
+        if (message != null && message.isNotEmpty) 'message': message,
+      }));
+    } else {
+      _toast('连接断开，审批没发出去；重连后卡片会重新出现');
+    }
     permissions.removeWhere((e) => e['requestId'] == requestId);
     notifyListeners();
   }
 
   void subscribe() {
-    if (currentSession != null && _socket?.readyState == WebSocket.open) {
+    if (currentSession != null && _socketOpen) {
       _socket!.add(
         jsonEncode({
           'type': 'chat.subscribe',
@@ -352,101 +534,234 @@ class CloudClient extends ChangeNotifier {
     }
   }
 
+  // ------------------------------------------------------------ 连接
+
+  /// 断线后下一次重连的时刻（界面显示倒计时用）
+  DateTime? nextReconnectAt;
+
   void connectSocket() async {
     if (_closed || token.isEmpty) return;
     _reconnect?.cancel();
+    nextReconnectAt = null;
     try {
       final httpUri = uri('/ws?token=${Uri.encodeQueryComponent(token)}');
       final wsUri = httpUri.replace(
         scheme: httpUri.scheme == 'https' ? 'wss' : 'ws',
       );
-      _socket = await WebSocket.connect(wsUri.toString());
+      final socket = await WebSocket.connect(wsUri.toString())
+          .timeout(const Duration(seconds: 15));
+      socket.pingInterval = const Duration(seconds: 20);
+      _socket = socket;
       connected = true;
+      _reconnectAttempt = 0;
       error = null;
       notifyListeners();
       subscribe();
-      _socket!.listen(
+      socket.listen(
         _onEvent,
-        onDone: _disconnected,
-        onError: (_) => _disconnected(),
+        onDone: () => _disconnected(socket),
+        onError: (_) => _disconnected(socket),
       );
     } catch (e) {
       error = e.toString();
-      _disconnected();
+      _disconnected(null);
     }
   }
 
-  void _disconnected() {
+  /// 手动“立即重连”
+  void reconnectNow() {
+    _reconnect?.cancel();
+    connectSocket();
+  }
+
+  void _disconnected(WebSocket? socket) {
+    if (socket != null && !identical(socket, _socket)) return;
     connected = false;
     _socket = null;
-    notifyListeners();
+    // 已写出但没收到确认的那条：不确定是否送达，交给用户决定是否重发
+    final inflight = _inflightId;
+    if (inflight != null && phase == RunPhase.sending) {
+      _ackTimer?.cancel();
+      timeline.setUserState(inflight, SendState.failed, error: '连接中断，不确定是否送达');
+      _inflightId = null;
+      _setPhase(RunPhase.idle);
+    }
     if (!_closed && token.isNotEmpty) {
-      _reconnect = Timer(const Duration(seconds: 3), connectSocket);
+      final delay = Duration(seconds: [1, 2, 4, 8, 10][_reconnectAttempt.clamp(0, 4)]);
+      _reconnectAttempt++;
+      nextReconnectAt = DateTime.now().add(delay);
+      _reconnect = Timer(delay, connectSocket);
+    }
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ 事件
+
+  void _onEvent(dynamic raw) {
+    Map<String, dynamic> event;
+    try {
+      event = Map<String, dynamic>.from(jsonDecode(raw as String) as Map);
+    } catch (_) {
+      return;
+    }
+    final sid = event['sessionId'];
+    if (sid != null && sid != '' && sid != currentSession) return;
+    final seq = event['seq'];
+    if (seq is int) {
+      if (seq <= lastSeq) return;
+      lastSeq = seq;
+    }
+    try {
+      _apply(event);
+    } catch (e) {
+      debugPrint('chat event failed: $e');
+    }
+    notifyListeners();
+  }
+
+  void _markWorking() {
+    if (phase == RunPhase.sending || phase == RunPhase.accepted || phase == RunPhase.idle) {
+      _setPhase(RunPhase.working);
     }
   }
 
-  void _onEvent(dynamic raw) {
-    try {
-      final event = Map<String, dynamic>.from(jsonDecode(raw as String) as Map);
-      final sid = event['sessionId'];
-      if (sid != null && sid != currentSession) return;
-      if (event['seq'] is int && event['seq'] <= lastSeq) return;
-      if (event['seq'] is int && event['seq'] > lastSeq) {
-        lastSeq = event['seq'] as int;
-      }
-      switch (event['kind']) {
-        case 'message_accepted':
-          _deliveryTimer?.cancel();
-          deliveryStatus = '服务器已接收 · 正在启动 Codex';
-        case 'status':
-          if (event['text'] == 'model_routed') {
-            confirmedModel = event['model']?.toString() ?? '';
-            deliveryStatus = '正在生成 · 实际模型 $confirmedModel · 思考 $effort';
-          }
-        case 'chat_subscribed':
-          busy = event['isProcessing'] == true;
-          permissions = _maps(event['pendingPermissions']);
-        case 'protocol_error':
-          busy = false;
-          deliveryStatus = '发送失败：${event['error'] ?? event['message'] ?? '服务器拒绝请求'}';
-          messages.add({
-            'kind': 'error',
-            'content': event['message']?.toString() ?? '请求失败',
+  void _apply(Map<String, dynamic> event) {
+    switch (event['kind']) {
+      case 'message_accepted':
+        _ackTimer?.cancel();
+        final id = _inflightId;
+        if (id != null) timeline.setUserState(id, SendState.delivered);
+        _inflightId = null;
+        if (phase == RunPhase.sending || phase == RunPhase.idle) _setPhase(RunPhase.accepted);
+      case 'status':
+        if (event['text'] == 'model_routed') {
+          routedModel = event['model']?.toString() ?? '';
+          if (phase == RunPhase.accepted) _setPhase(RunPhase.working);
+        } else if (event['text'] == 'token_budget' && event['tokenBudget'] is Map) {
+          tokenBudget = Map<String, dynamic>.from(event['tokenBudget'] as Map);
+        }
+      case 'chat_subscribed':
+        permissions = _maps(event['pendingPermissions']);
+        final processing = event['isProcessing'] == true;
+        if (processing) {
+          if (phase == RunPhase.idle) _setPhase(RunPhase.working);
+        } else if (running && phase != RunPhase.sending) {
+          // 断线期间这一轮已经结束：补齐历史，再发排队的消息
+          timeline.flushStreaming();
+          _setPhase(RunPhase.idle);
+          _stopTimer?.cancel();
+          unawaited(loadHistory().catchError((_) {}).whenComplete(_flushOutbox));
+          return;
+        }
+        if (!processing) _flushOutbox();
+      case 'protocol_error':
+        _onProtocolError(event);
+      case 'stream_delta':
+        if (phase != RunPhase.stopping) _setPhase(RunPhase.replying);
+        timeline.appendDelta(event['content']?.toString() ?? '');
+      case 'stream_end':
+        timeline.flushStreaming();
+        if (phase == RunPhase.replying) _setPhase(RunPhase.working);
+      case 'permission_request':
+        final rid = event['requestId'];
+        if (!permissions.any((p) => p['requestId'] == rid)) permissions.add(event);
+      case 'permission_cancelled':
+      case 'permission_resolved':
+        permissions.removeWhere((p) => p['requestId'] == event['requestId']);
+      case 'complete':
+        _onComplete(event);
+      case 'thinking':
+      case 'tool_use':
+      case 'tool_result':
+      case 'error':
+      case 'text':
+      case 'message':
+      case 'assistant':
+        if (event['kind'] == 'tool_result') {
+          // 结果单独到达：并入对应工具卡
+          timeline.addLiveMessage({
+            'kind': 'tool_use',
+            'toolId': event['toolId'],
+            'toolName': '',
+            'output': event['content'],
+            'status': event['isError'] == true ? 'failed' : 'completed',
           });
-        case 'stream_delta':
-          deliveryStatus = '正在接收回复 · $confirmedModel';
-          streaming += event['content']?.toString() ?? '';
-        case 'stream_end':
-          if (streaming.isNotEmpty) {
-            messages.add({'kind': 'assistant', 'content': streaming});
-          }
-          streaming = '';
-          thinking = '';
-        case 'permission_request':
-          permissions.add(event);
-        case 'complete':
-          busy = false;
-          deliveryStatus = event['success'] == false ? '生成失败，请查看错误信息' : '回复完成';
-          if (event['success'] != false) unawaited(loadHistory());
-          unawaited(refresh());
-        case 'tool_use':
-        case 'error':
-        case 'thinking':
-          if (event['kind'] == 'error') deliveryStatus = '生成失败：${event['content'] ?? '未知错误'}';
-          if (event['kind'] == 'thinking') deliveryStatus = 'Codex 正在思考…';
-          if (event['kind'] == 'thinking') {
-            final text = event['content']?.toString() ?? event['text']?.toString() ?? '';
-            if (text.isNotEmpty) thinking = text;
-          }
-          messages.add(event);
-        case 'message':
-        case 'text':
-        case 'assistant':
-        case 'user':
-          messages.add(event);
+        } else {
+          timeline.addLiveMessage(event);
+        }
+        if (phase != RunPhase.stopping) _markWorking();
+    }
+  }
+
+  void _onProtocolError(Map<String, dynamic> event) {
+    final code = event['code']?.toString() ?? '';
+    final text = event['error']?.toString() ?? event['message']?.toString() ?? '服务器拒绝了请求';
+    final id = _inflightId;
+    if (code == 'NO_ACTIVE_RUN') {
+      // 点停止时其实已经结束了
+      _stopTimer?.cancel();
+      timeline.flushStreaming();
+      _setPhase(RunPhase.idle);
+      _flushOutbox();
+      return;
+    }
+    if (id != null) {
+      _ackTimer?.cancel();
+      _inflightId = null;
+      if (code == 'RUN_IN_PROGRESS') {
+        // 服务端还有一轮在跑（可能是别的设备发的）：排队等它结束
+        final item = timeline.userById(id);
+        if (item != null) {
+          timeline.setUserState(id, SendState.queued);
+          outbox.insert(0, OutgoingMessage(id, item.text, item.attachments));
+        }
+        _setPhase(RunPhase.working);
+        _toast('这个会话还有一轮在运行，你的消息已排队');
+        return;
       }
-      notifyListeners();
-    } catch (_) {}
+      timeline.setUserState(id, SendState.failed, error: _protocolText(code, text));
+      _setPhase(RunPhase.idle);
+      return;
+    }
+    timeline.addNotice(_protocolText(code, text));
+  }
+
+  String _protocolText(String code, String fallback) => switch (code) {
+        'SESSION_NOT_FOUND' => '服务器上找不到这个会话，可能已被删除',
+        'UNSUPPORTED_PROVIDER' => '服务器没有可用的 Codex',
+        'SESSION_ID_REQUIRED' => '会话还没准备好',
+        _ => fallback,
+      };
+
+  void _onComplete(Map<String, dynamic> event) {
+    _ackTimer?.cancel();
+    _stopTimer?.cancel();
+    final id = _inflightId;
+    if (id != null) timeline.setUserState(id, SendState.delivered);
+    _inflightId = null;
+    timeline.flushStreaming();
+    // 工具卡不会再更新了：仍显示运行中的统一收尾
+    for (var i = 0; i < timeline.items.length; i++) {
+      final t = timeline.items[i];
+      if (t is ToolItem && t.state == ToolState.running) {
+        timeline.items[i] = t.merge(state: event['aborted'] == true ? ToolState.failed : ToolState.done);
+      }
+    }
+    final last = timeline.items.isEmpty ? null : timeline.items.last;
+    if (event['aborted'] == true) {
+      timeline.addNotice('已停止生成', neutral: true);
+    } else if (event['success'] == false && !(last is NoticeItem && !last.neutral)) {
+      timeline.addNotice('这一轮没有正常结束，可以点重试再发一次', retryable: true);
+    }
+    permissions = [];
+    _setPhase(RunPhase.idle);
+    unawaited(refreshSessions().catchError((_) {}));
+    _flushOutbox();
+  }
+
+  static String _short(Object e) {
+    final s = e.toString().replaceFirst(RegExp(r'^(Exception|StateError|Bad state):\s*'), '');
+    return s.length > 120 ? '${s.substring(0, 120)}…' : s;
   }
 
   Future<Map<String, dynamic>> upload(
@@ -533,8 +848,11 @@ class CloudClient extends ChangeNotifier {
   void dispose() {
     _closed = true;
     _reconnect?.cancel();
+    _ackTimer?.cancel();
+    _stopTimer?.cancel();
     _socket?.close();
     _http.close();
+    _toasts.close();
     super.dispose();
   }
 }
