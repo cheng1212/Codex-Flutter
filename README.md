@@ -1,71 +1,117 @@
 # Codex Flutter
 
-Codex 的安卓客户端 + 配套服务端，从 [CloudCLI](https://github.com/cheng1212/CloudCLI) 中单独拆出，只保留 Codex 相关功能，后续只维护本仓库。
+把电脑上的 **Codex CLI** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
 
-| 目录 | 内容 | 技术 |
-| --- | --- | --- |
-| `mobile/` | 安卓客户端：Codex 会话、流式输出、工具调用与权限请求、模型选择、分块续传附件、项目文件与 Git Diff | Flutter |
-| `server/` | 服务端：登录鉴权、项目、Codex 会话与模型、附件上传、文件树、Git、WebSocket 聊天通道 | Node.js ≥ 20 + Express + ws + SQLite |
+功能与交互和 [Claude-Flutter](https://github.com/cheng1212/Claude-Flutter)（v1.5.41）保持一致，只是底层从 Claude Agent SDK 换成了 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)。
 
-和 CloudCLI 相比，去掉了网页前端 `web/`，服务端去掉了 Claude / Cursor / OpenCode 供应商以及 Task Master、浏览器、语音、定时任务、用量统计、worktree、Agent API 等客户端用不到的模块。
+## 功能一览
 
-## 服务端
+- **多会话管理**：会话列表 / 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步
+- **电脑端旧会话导入**：自动读 `~/.codex/sessions` 下的 rollout，手机上能看到也能接着聊电脑上的 Codex 对话
+- **流式对话**：text / reasoning 增量渲染、命令与补丁工具卡、计划面板（`update_plan`）、子代理面板（`spawn_agent`）
+- **权限模式**：工作区沙箱 / 计划模式 / 沙箱不提权 / 完全访问（见下文）；被沙箱拦下的操作回合末弹「放开沙箱」卡
+- **问询卡与定时任务**：服务端给 Codex 挂了一个手机桥 MCP，补上 `AskUserQuestion`（手机弹问询卡）与 `CronCreate / CronDelete / CronList`（服务端 30s 扫描调度）
+- **模型与推理强度**：模型目录读 `~/.codex/models_cache.json`，思考等级 = 该模型支持的 reasoning effort；可用 `codex-routes.json` 接第三方端点
+- **文件上传**：手机相册/文件 → 电脑项目目录，分块续传
+- **用量统计**：按会话 / 全局的 token 与上下文占用图表（Codex 不回报费用，只统计 token）
+- **通知**：息屏/锁屏全屏弹出，亮屏顶部 heads-up
+
+## 架构要点
+
+```
+app (Flutter)  ←─ WebSocket + REST ─→  server (Fastify + ws + SQLite)  ─→  @openai/codex-sdk (codex exec)
+```
+
+- **事件映射层**：Codex 的 `ThreadEvent`（agent_message / reasoning / command_execution / file_change / mcp_tool_call / web_search / todo_list / collab_tool_call）翻译成 App 已有的事件词汇；SDK 流里缺的用量、上下文、补丁 diff、沙箱拦截信息从 rollout 文件补齐
+- **seq 锁步**：服务端事件序号与 SQLite 严格一致，客户端按 `lastSeq` 去重；断线重连由环形缓冲 replay 补齐
+- **纯函数 Reducer**：对话状态机 = `（状态, 事件）→ 状态`，全路径可单测
+
+## 权限模式
+
+`codex exec`（SDK 底层）是非交互进程，**没有逐次审批回调**，所以手机上的权限模式对应的是 Codex 的沙箱：
+
+| 模式 | Codex 沙箱 | 行为 |
+|---|---|---|
+| 工作区沙箱（`default`） | `workspace-write` | 工作区内读写自动跑；越界写或联网被拦时，回合结束弹「放开沙箱」卡，批准后以完全访问重试这一轮；可选「本会话总是允许」 |
+| 计划模式（`plan`） | `read-only` | 只读调研并出计划，回合末弹「批准计划」卡；批准后会话切回工作区沙箱执行，不批准可写反馈让它改计划 |
+| 沙箱不提权（`dontAsk`） | `workspace-write` | 同工作区沙箱，但被拦就算了，不弹卡 |
+| 完全访问（`bypassPermissions`） | `danger-full-access` | 不设沙箱，MCP 工具自动批准，慎用 |
+
+旧版本存下的 `acceptEdits` / `auto` 一律按工作区沙箱处理。
+
+## 快速开始
+
+### 1. 准备 Codex CLI（电脑上）
+
+服务端直接复用本机 Codex 的登录与配置（`~/.codex/`，可用 `CODEX_HOME` 改位置）。先确保命令行能正常用：
+
+```bash
+codex login        # ChatGPT 账号或 API key 均可
+codex exec "hi"    # 能正常回复即可
+```
+
+### 2. 启动服务端
+
+要求 Node.js ≥ 20（CI 用 22）。
 
 ```bash
 cd server
 npm install
-npm run dev            # 开发模式（tsx）
-# 或
-npm start              # 编译后运行
+npm start          # tsx src/index.ts,监听 0.0.0.0:3005
 ```
 
-默认端口由 `SERVER_PORT` 环境变量决定（本项目惯例 3005），手机需能访问这台电脑的局域网地址。本机需已安装并登录 Codex CLI（`codex login`）。
+首次启动会在 `~/.codex-flutter-server/config.json` 生成随机访问令牌，并打印监听地址。手机登录需要 **电脑局域网 IP + 该令牌**。
 
-首次使用先注册管理员账号（只能注册一次）：
+常用环境变量（完整列表见 [server/README.md](server/README.md)）：
 
-```bash
-curl -X POST http://localhost:3005/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"你的密码"}'
-```
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `CODEXF_PORT` | `3005` | HTTP + WebSocket 端口 |
+| `CODEXF_TOKEN` | 自动生成 | 访问令牌（显式指定优先） |
+| `CODEXF_DATA_DIR` | `~/.codex-flutter-server` | 数据/配置目录（令牌、SQLite） |
+| `CODEXF_PROJECTS_ROOT` | `~/codex-projects` | 项目根目录（子文件夹 = 项目） |
+| `CODEXF_CODEX_ROUTES_PATH` | `~/litellm/codex-routes.json` | 自定义模型路由表（可选） |
 
-电脑上用 Codex 打开过的目录会自动同步成项目；也可以手动添加：
+### 3. 安装手机客户端
 
-```bash
-curl -X POST http://localhost:3005/api/projects/create-project \
-  -H "Authorization: Bearer <登录拿到的 token>" \
-  -H "Content-Type: application/json" \
-  -d '{"path":"/path/to/your/project"}'
-```
-
-健康检查：`GET /health`。
-
-## 安卓客户端
+自行构建 APK（需 Flutter SDK）：
 
 ```bash
-cd mobile
+cd app
 flutter pub get
-flutter run                  # 调试
-flutter build apk --release  # 打包 APK
+flutter build apk --release
 ```
 
-登录时填服务端地址（如 `http://192.168.1.10:3005`）、用户名和密码。局域网可用 HTTP，公网请配 HTTPS。
+安装后在登录页填入 `http://<电脑IP>:3005` 与令牌即可。
 
-## 客户端用到的接口
+## 开发与验证
 
-- `POST /api/auth/login`
-- `GET /api/projects`
-- `GET /api/providers/codex/models`
-- `GET|POST|PATCH|DELETE /api/providers/sessions…`
-- `/api/assets/uploads…`（4 MiB 分块、断点续传）
-- `GET /api/file-tree/projects/:id/files|file`
-- `GET /api/git/status|diff`
-- WebSocket `/ws`：`chat.send` / `chat.abort` / `chat.subscribe` / `chat.permission-response`
-
-## 测试
+合入 develop 前必须全绿（CI 同款，见 `.github/workflows/ci.yml`）：
 
 ```bash
-cd server
-npm run typecheck
-npm test
+# server
+cd server && npx tsc --noEmit && npx vitest run
+
+# app
+cd app && flutter analyze && flutter test
 ```
+
+分支模型与提交规范见 [AGENTS.md](AGENTS.md)。
+
+## 已知限制
+
+- **没有逐次审批**：exec 模式下工具调用不能在执行前拦下来问你；越界操作由沙箱先拦，回合结束后再通过「放开沙箱」卡整轮重试
+- **不回报费用**：Codex 只给 token，用量面板不显示费用；也没有「缓存写入」和「单轮输出上限」
+- **计划进度是推断的**：Codex 的 todo_list 只有完成/未完成，「进行中」取第一个未完成项
+- **换模型 / 换权限模式在下一阶段生效**：每阶段是一个新的 `codex exec` 进程，正在跑的那一段不会被热切换
+- **没有后台任务面板数据**：Codex 不产生 Claude Code 那种后台 Bash / task 事件，后台任务面板通常为空
+- **复制会话**靠拷贝 rollout 文件实现（SDK 没有 fork），**手动压缩**靠一轮带压缩阈值的特殊回合实现
+- 多代理协作事件（`collab_tool_call`）尚未进 SDK 类型，按 codex-cli 0.146.1 实测格式解析，CLI 升级后可能需要跟进
+
+## ⚠️ 安全提醒
+
+访问令牌是唯一凭证：持有令牌 = 可通过 Codex 在你的电脑上执行任意命令（尤其是完全访问模式）。服务默认监听 `0.0.0.0`，**请只在可信局域网使用，不要裸暴露到公网**；如需公网访问，请套反向代理 + TLS 并使用强令牌。
+
+## License
+
+[MIT](LICENSE)
