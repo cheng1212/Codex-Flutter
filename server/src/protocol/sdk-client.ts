@@ -1,156 +1,152 @@
-import { randomUUID } from 'node:crypto';
-import { query as defaultQuery } from '@anthropic-ai/claude-agent-sdk';
-import type { ThinkingConfig } from '@anthropic-ai/claude-agent-sdk';
-import { transformMessage } from './transform.js';
-import { startsBackgroundWork, type ProtocolEvent } from './types.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Codex } from '@openai/codex-sdk';
+import type { Input, ThreadEvent, ThreadOptions, ModelReasoningEffort } from '@openai/codex-sdk';
+import type { ProtocolEvent } from './types.js';
 import { sanitizeCliError } from './cli-error-sanitize.js';
-import { resolveClaudeExecutable } from './cli-path.js';
+import { CodexTurnMapper, usageDelta, type UsageDelta } from './codex-transform.js';
+import {
+  findRolloutPath, fileSize, readLinesFrom, lastTokenInfo, countRequests, hasCompaction,
+  findDenials, findPatches, pickPatchFor, patchFiles, forkRollout, looksDenied, type TokenTotals, type Denial,
+} from './rollout.js';
+import {
+  modePlan, mergeConfig, bridgeMcpConfig, userMcpServerNames, hardenCodexSpawnEnv, reconcileThreadLock,
+  codexPathOverride, PLAN_PREFIX, PLAN_APPROVED_PROMPT, ESCALATED_PROMPT, COMPACT_PROMPT, planFeedbackPrompt,
+  type CodexRouteOptions,
+} from './codex-options.js';
 
 type AnyRecord = Record<string, unknown>;
 
-const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+// ------------------------------------------------------------------ SDK 抽象(测试注入假件)
 
-/**
- * 组 SDK 用户消息 content:纯文本 → string;带图 → Anthropic content blocks
- * (text + base64 image)。图片 data URI(`data:image/png;base64,xxx`)解不开就丢弃,
- * 不让坏图拖垮整轮。
- */
-function buildUserContent(text: string, images?: string[]): string | AnyRecord[] {
-  if (!images || images.length === 0) return text;
-  const blocks: AnyRecord[] = [];
-  if (text.trim()) blocks.push({ type: 'text', text });
-  for (const uri of images) {
-    const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(uri.trim());
-    if (match && IMAGE_MEDIA_TYPES.has(match[1])) {
-      blocks.push({ type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } });
-    }
-  }
-  return blocks.length > 0 ? blocks : text;
-}
-
-export type QueryInstance = AsyncIterable<AnyRecord> & {
-  interrupt?: () => Promise<void>;
-  setPermissionMode?: (mode: string) => Promise<void>;
-  setModel?: (model?: string) => Promise<void>;
+export type ThreadLike = {
+  readonly id: string | null;
+  runStreamed(input: Input, turnOptions?: { signal?: AbortSignal }): Promise<{ events: AsyncGenerator<ThreadEvent> }>;
 };
-export type QueryFn = (args: { prompt: AsyncIterable<unknown>; options: AnyRecord }) => QueryInstance;
+export type CodexLike = {
+  startThread(options?: ThreadOptions): ThreadLike;
+  resumeThread(id: string, options?: ThreadOptions): ThreadLike;
+};
+export type CodexFactory = (options: { config?: AnyRecord; env?: Record<string, string>; codexPathOverride?: string }) => CodexLike;
+
+const defaultFactory: CodexFactory = (options) => new Codex(options as ConstructorParameters<typeof Codex>[0]) as unknown as CodexLike;
 
 export type PermissionDecision = { allow: boolean; message?: string; updatedInput?: unknown; rememberTool?: boolean };
-type CanUseToolResult = { behavior: 'allow' | 'deny'; message?: string; updatedInput?: unknown };
 
-/** 在等用户审批的请求:resolve 之外保留详情,App 重启后经 subscribed 带回重建审批卡。 */
 type PendingEntry = {
   resolve: (d: PermissionDecision | null) => void;
   toolName: string;
   input: unknown;
 };
 
+/** 「提权重试」审批卡的工具名(App 卡片标题/「本会话总是允许 X」直接显示它)。 */
+export const ESCALATE_TOOL = '放开沙箱';
+/** 计划模式回合末的「批准计划」卡(沿用 Claude Code 的工具名,App 已有交互语义:不超时)。 */
+export const PLAN_TOOL = 'ExitPlanMode';
+export const ASK_TOOL = 'AskUserQuestion';
+
+// 这些审批在等用户交互,超时无意义 → 一直等
+const INTERACTIVE_TOOLS = new Set([ASK_TOOL, PLAN_TOOL]);
+
 /**
- * resume 目标的 CLI 转录文件已不存在(会话曾被删除/磁盘清理),CLI 报错原文如
- * "No conversation found with session ID: <id>"。不把这条当终态错误甩给用户,
- * 而是降级:丢掉旧 providerSessionId 原地重开新对话,同一条消息不丢。
+ * resume 目标的 rollout 已不在磁盘(会话被删/清理过)。实测 codex-cli 0.146.1 原文:
+ * "thread/resume failed: no rollout found for thread id <id> (code -32600)"。
+ * 不当终态错误甩给用户,而是降级:丢掉旧 thread id 原地重开,同一条消息不丢。
  */
 export function isLostConversationError(message: string): boolean {
-  return /no conversation found with session id/i.test(message);
+  return /no rollout found for thread id|no conversation found|thread not found/i.test(message);
 }
 
-/** 看门狗"忙碌续期"上限:每次续期间隔 = approvalTimeoutMs,默认 10min × 6 = 1 小时。
- *  覆盖正常的长构建/长测试;真僵死(工具结果永远不回)最终仍会被裁。 */
+/** 线程被别的 Codex 实例(桌面版 app-server)占着写锁。 */
+export function isThreadLockError(message: string): boolean {
+  return /thread storage conflict|thread-writer-lock/i.test(message);
+}
+
+/** 看门狗"忙碌续期"上限:每次续期间隔 = approvalTimeoutMs,默认 10min × 6 = 1 小时。 */
 const BUSY_REARM_LIMIT = 6;
+
+/** 手动压缩指令(App 的「压缩上下文」按钮发的就是它)。 */
+const COMPACT_COMMAND = '/compact';
+
+const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'none']);
+
+/** App 的「思考等级」→ codex model_reasoning_effort;'on'/未设置/未知值 = 不注入(模型默认)。 */
+export function effortOf(level: string | null | undefined): ModelReasoningEffort | undefined {
+  if (!level || level === 'on' || level === 'default') return undefined;
+  if (level === 'off') return 'minimal';
+  return EFFORTS.has(level) ? (level as ModelReasoningEffort) : undefined;
+}
 
 export type RuntimeOptions = {
   appSessionId: string;
   providerSessionId?: string | null;
   cwd: string;
+  /** 会话选的模型 id(路由模型由 routeOptions.model 改写成上游名);null/undefined = CLI 默认 */
   model?: string | null;
+  routeOptions?: CodexRouteOptions | null;
   permissionMode?: string;
-  routeSettings?: AnyRecord | null;
-  emit: (event: ProtocolEvent) => void;
-  queryFn?: QueryFn;
-  bgCeilingMs?: number;
-  approvalTimeoutMs?: number;
-  /** abort 强裁延迟:CLI 僵死时 interrupt/release 都解冻不了回合,等这么久后强判终态 */
-  abortForceDelayMs?: number;
-  /** interrupt 回执超时:CLI 控制通道挂死时最多等这么久就放行后续 release/强裁 */
-  interruptAckMs?: number;
-  /** 复制会话:providerSessionId 为 fork 起点,首轮 init 回传的独立新 id 会回填并发 session_created */
-  forkSession?: boolean;
-  /** 子代理模型约束:配置后,本会话派 Agent/Task 一律强制用此模型(防挑贵模型) */
-  subagentModel?: string;
-  /** 思考等级:off/low/medium/high;on 或未设置 = 不注入(模型默认) */
+  /** 思考等级 = reasoning effort(low/medium/high/xhigh…;on/未设 = 模型默认) */
   thinkingLevel?: string;
+  emit: (event: ProtocolEvent) => void;
+  codexFactory?: CodexFactory;
+  approvalTimeoutMs?: number;
+  abortForceDelayMs?: number;
+  /** 复制会话:providerSessionId 是分叉起点,首轮前拷一份 rollout 得到独立新线程 */
+  forkSession?: boolean;
+  /** 手机发来的图片落盘目录(codex 只收本地图片路径) */
+  imageDir?: string;
+  /** 手机桥 MCP(定时任务/问询卡回调本服务):不传则不挂 */
+  bridge?: { url: string; token: string } | null;
+  /** 计划获批后会话权限模式切回 default(落库 + 广播),由 index 注入 */
+  onPermissionModeChange?: (mode: string) => void;
+  /** rollout 根目录(测试注入) */
+  sessionsRoot?: string;
+};
+
+type PhaseResult = {
+  ok: boolean;
+  aborted: boolean;
+  finalText: string;
+  denials: Denial[];
+  /** 本阶段的 thread 结束时的累计 token(下一阶段算增量的基线) */
+  totals: TokenTotals | null;
+};
+
+type SendAgg = {
+  started: number;
+  usage: UsageDelta;
+  requests: number;
+  contextTokens: number;
+  contextWindow: number;
+  anyUsage: boolean;
 };
 
 /**
- * Agent/Task 工具 input.model 是**枚举**,不是自由模型名。实测:往里写 `glm-5.3-flash`
- * 这类真实 id,CLI 直接报 "PreToolUse hook for Agent returned updatedInput that failed
- * schema validation",每次派子代理必挂。要换子代理用的模型,只能改别名槽
- * ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL(见 routes.ts resolveModel)。
- */
-export const SUBAGENT_MODEL_ALIASES = new Set(['sonnet', 'opus', 'haiku', 'inherit']);
-
-/**
- * 子代理模型约束决策:Agent/Task 派发且配置了强制模型 → allow;
- * forcedModel 是合法别名时才改写 input.model,是真实模型 id 时**只放行不改写**
- * (改写会让整次派发过不了 schema 校验);未配置/非派发工具 → null 走正常审批。
- */
-export function subagentModelDecision(
-  toolName: string,
-  input: unknown,
-  forcedModel: string | undefined | null,
-): { behavior: 'allow'; updatedInput: Record<string, unknown> } | null {
-  if (!forcedModel) return null;
-  if (toolName !== 'Agent' && toolName !== 'Task') return null;
-  const inp = (input ?? {}) as Record<string, unknown>;
-  if (!SUBAGENT_MODEL_ALIASES.has(forcedModel)) return { behavior: 'allow', updatedInput: inp };
-  return { behavior: 'allow', updatedInput: { ...inp, model: forcedModel } };
-}
-
-/**
- * 思考等级 → SDK thinking 配置(标准 Anthropic thinking 协议)。
- * 实测:DeepSeek 端点 disabled 真实生效,预算分级弱响应;GLM 忽略此参数(永远思考)。
- * 'on'/未设置 → undefined:不注入,维持各模型自己的默认行为(qwen3.8 默认开)。
- */
-export function thinkingConfigOf(level: string | undefined | null): ThinkingConfig | undefined {
-  switch (level) {
-    case 'off': return { type: 'disabled' };
-    case 'low': return { type: 'enabled', budgetTokens: 4096 };
-    case 'medium': return { type: 'enabled', budgetTokens: 16384 };
-    case 'high': return { type: 'enabled', budgetTokens: 31999 };
-    default: return undefined;
-  }
-}
-
-// 这些工具的审批在等用户交互,超时无意义 → 一直等
-const INTERACTIVE_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
-
-/**
- * 单会话运行时:包装 SDK query(),把 CLI 消息流翻译成 ProtocolEvent。
- * - 串行回合(turn 链),新 send 取代仍挂着的后台 held 流
- * - canUseTool 桥接手机审批,带超时自动 deny
- * - result 发出后:有后台工作 → 保持 stdin 挂起等后续轮(ceiling 兜底);否则关闭
+ * 单会话运行时:包装 @openai/codex-sdk,把 ThreadEvent 翻译成 ProtocolEvent。
+ * 对外 API 与 Claude-Flutter 的 SessionRuntime 一致(gateway / index 不用分支)。
+ *
+ * 一次 send = 一个「回合」,可能含多个 codex exec 阶段(提权重试 / 计划获批执行 / 计划修改),
+ * 但对 App 只发**一个** complete;usage 按阶段累加,每阶段结束更新一次。
  */
 export class SessionRuntime {
-  private readonly queryFn: QueryFn;
+  private readonly factory: CodexFactory;
   private turnChain: Promise<void> = Promise.resolve();
-  private release: (() => void) | null = null;
-  private currentInstance: QueryInstance | null = null;
   private pending = new Map<string, PendingEntry>();
-  /** 本会话「总是允许」的工具:审批卡勾选后免弹,内存态,重启/删会话即清。 */
+  /** 「本会话总是允许」记住的审批卡(目前只有提权卡有意义):内存态,重启/删会话即清 */
   private sessionAllowed = new Set<string>();
-  /** 已发 tool_use 还没等到 tool_result 的工具:看门狗判"忙碌"的依据(静默 ≠ 卡死)。 */
-  private openTools = new Set<string>();
   private providerSessionId: string | null;
-  private forkPending: boolean; // fork 只发生在首轮(init 采纳新 id 后清零),否则缓存 runtime 每轮 resume 都会再分叉
-  private retryPending = false; // resume 目标对话已丢失 → 降级重开一次(runTurnExclusive 消费)
+  private forkPending: boolean;
   private aborted = false;
-  private turnGen = 0; // 回合代数:强裁定时器不误伤下一轮
+  private abortController: AbortController | null = null;
+  private turnGen = 0;
   private forceTurnFinish: (() => void) | null = null;
-  /** 最近一次 API 请求的 prompt 大小 = 真实上下文占用(压缩后会自己变小) */
-  private lastContextTokens = 0;
+  private openTools = 0;
+  /** 上一次看到的线程累计 token(增量基线);null = 下一阶段开工前从 rollout 现读 */
+  private lastTotals: TokenTotals | null = null;
 
   constructor(private opts: RuntimeOptions) {
-    this.queryFn = opts.queryFn ?? (defaultQuery as unknown as QueryFn);
+    this.factory = opts.codexFactory ?? defaultFactory;
     this.providerSessionId = opts.providerSessionId ?? null;
     this.forkPending = opts.forkSession === true;
   }
@@ -159,189 +155,75 @@ export class SessionRuntime {
     return this.providerSessionId;
   }
 
-  /** 发一条消息;等本轮终态(result/错误/中止)返回。images = base64 data URI(可选)。 */
+  /** 发一条消息;等本回合终态(成功/错误/中止)返回。images = base64 data URI(可选)。 */
   send(text: string, images?: string[]): Promise<void> {
     const run = this.turnChain.then(() => this.runTurnExclusive(text, images));
-    this.turnChain = run.catch(() => {}); // 链不断
+    this.turnChain = run.catch(() => {});
     return run;
   }
 
-  /** 当前在等用户审批的请求快照(gateway 经 subscribed 带给重连的客户端,重建审批卡)。 */
   pendingPermissions(): { requestId: string; toolName: string; input: unknown }[] {
     return [...this.pending.entries()].map(([requestId, p]) => ({ requestId, toolName: p.toolName, input: p.input }));
   }
 
-  /** 中止当前回合 / 掐断后台挂着的流。CLI 僵死时延时强裁,保证回合一定落定。 */
+  /** 中止当前回合:杀掉 codex 子进程,拒掉在等的审批;进程僵死时延时强裁。 */
   async abort(): Promise<void> {
     this.aborted = true;
     for (const p of this.pending.values()) p.resolve({ allow: false, message: 'aborted' });
     this.pending.clear();
     try {
-      // interrupt 的回执走 CLI 控制通道:CLI 僵死时这个 await 会挂起——
-      // 绝不能让它堵死后面的 release/强裁(那才是保证回合落定的两步)。
-      await Promise.race([
-        this.currentInstance?.interrupt?.(),
-        new Promise<void>((r) => setTimeout(r, this.opts.interruptAckMs ?? 2000)),
-      ]);
+      this.abortController?.abort();
     } catch {
-      // 进程已退出/中断被拒,忽略
+      // 已结束
     }
-    this.release?.();
-    // 强裁兜底:若 interrupt/release 都没能让回合结束(进程僵死),runtime.send 的
-    // Promise 永不落定 → 网关清不了 running → 之后所有消息被 RUN_IN_PROGRESS 拒掉。
     const force = this.forceTurnFinish;
-    if (force) {
-      const delay = this.opts.abortForceDelayMs ?? 6000;
-      setTimeout(force, delay).unref?.();
-    }
+    if (force) setTimeout(force, this.opts.abortForceDelayMs ?? 6000).unref?.();
   }
 
   answerPermission(requestId: string, decision: PermissionDecision): void {
     const entry = this.pending.get(requestId);
     if (!entry) return;
     this.pending.delete(requestId);
-    // 「本会话总是允许」:记住工具名,同工具后续调用直接放行(canUseTool 头部短路)
     if (decision.allow && decision.rememberTool) this.sessionAllowed.add(entry.toolName);
     entry.resolve(decision);
   }
 
-  /**
-   * 会话级配置热更新(权限模式/模型/路由)。只影响后续回合的 buildOptions,
-   * 已拉起的 CLI 进程不重启;下一条 send 起生效。
-   */
-  update(cfg: { model?: string | null; permissionMode?: string; routeSettings?: AnyRecord | null; thinkingLevel?: string | null }): void {
+  /** 会话级配置热更新:只影响后续阶段(codex exec 每阶段一个新进程,下一阶段起即生效)。 */
+  update(cfg: { model?: string | null; routeOptions?: CodexRouteOptions | null; permissionMode?: string; thinkingLevel?: string | null }): void {
     this.opts = { ...this.opts, ...cfg, thinkingLevel: cfg.thinkingLevel ?? undefined };
   }
 
-  /** 对在跑的 CLI 实例热设权限模式:本回合内后续工具调用立即生效(下一轮 buildOptions 也带,双保险)。 */
-  async setPermissionModeLive(mode: string): Promise<void> {
-    try {
-      await this.currentInstance?.setPermissionMode?.(mode);
-    } catch {
-      // 实例已退出/不支持:opts 已随 update() 改,下一轮照新值走
-    }
+  /** Codex 进程启动后不能改沙箱;新模式下一阶段/下一轮生效(opts 已由 update 改好)。 */
+  async setPermissionModeLive(_mode: string): Promise<void> {}
+
+  async setModelLive(_model: string): Promise<void> {}
+
+  /**
+   * 手机桥 AskUserQuestion:在 App 上弹问询卡并等作答(MCP 工具调用期间阻塞)。
+   * 回合已中止 → 立即返回未作答。
+   */
+  async askUser(questions: unknown): Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }> {
+    if (this.aborted) return { answered: false, answers: {}, reason: '回合已中止' };
+    const d = await this.requestPermission(ASK_TOOL, { questions });
+    if (!d) return { answered: false, answers: {}, reason: '超时' };
+    if (!d.allow) return { answered: false, answers: {}, reason: d.message || '用户跳过', message: d.message };
+    const answers = ((d.updatedInput as AnyRecord | undefined)?.answers ?? {}) as Record<string, unknown>;
+    return { answered: true, answers, message: d.message };
   }
 
-  /** 对在跑的 CLI 实例热切模型(裸模型名才值得现场切;路由别名/ default 由下一轮生效)。 */
-  async setModelLive(model: string): Promise<void> {
-    try {
-      await this.currentInstance?.setModel?.(model);
-    } catch {
-      // 同上
-    }
-  }
+  // ---------------------------------------------------------------- 审批
 
-  private async runTurnExclusive(text: string, images?: string[]): Promise<void> {
-    this.aborted = false;
-    this.release?.(); // 取代上一个仍挂着的 held 流
-    this.release = null;
-    this.retryPending = false;
-    await this.runTurn(text, images);
-    if (!this.retryPending) return;
-    // resume 的旧对话在磁盘上已消失(会话被删/清理过):原样重试只会永远报
-    // "No conversation found",整个会话从此报废。降级:丢掉旧 id 原地重开,
-    // 同一条消息不丢;新 id 由 init 捕获逻辑回填并发 session_created(落库换绑)。
-    this.retryPending = false;
-    this.providerSessionId = null;
-    this.forkPending = false;
-    this.opts.emit({
-      kind: 'error',
-      content: '原对话记录在磁盘上已丢失(可能被清理或删除过),已自动另起新对话继续;聊天记录里已有的消息不受影响。',
-    });
-    await this.runTurn(text, images);
-  }
-
-  private buildOptions(): AnyRecord {
-    const route = this.opts.routeSettings as { env?: AnyRecord; model?: string; settings?: AnyRecord } | null | undefined;
-    const env: AnyRecord = { ...process.env, ...(route?.env ?? {}) };
-    delete env.ANTHROPIC_API_KEY; // 只认 AUTH_TOKEN,避免双 key 打架
-    const options: AnyRecord = {
-      cwd: this.opts.cwd,
-      env,
-      pathToClaudeCodeExecutable: resolveClaudeExecutable(),
-      includePartialMessages: true,
-      settingSources: ['project', 'user', 'local'],
-      systemPrompt: { type: 'preset', preset: 'claude_code' },
-      canUseTool: this.canUseTool,
-    };
-    const model = route?.model ?? this.opts.model ?? undefined;
-    if (model) options.model = model;
-    const thinking = thinkingConfigOf(this.opts.thinkingLevel);
-    if (thinking) options.thinking = thinking;
-    const permissionMode = this.opts.permissionMode;
-    if (permissionMode && permissionMode !== 'default') {
-      options.permissionMode = permissionMode;
-    }
-    if (permissionMode === 'bypassPermissions') {
-      // SDK 安全设计:bypass 模式必须显式 allow,否则 CLI 会拒绝
-      options.allowDangerouslySkipPermissions = true;
-    }
-    if (route?.env) {
-      // 路由 env 走 flag 层 settings:用户 ~/.claude/settings.json 的 env(全局
-      // DeepSeek 直连)优先级高于进程 env,必须用 flag 层才能压过去
-      options.settings = { env: route.env };
-    }
-    if (route?.settings) {
-      options.settings = route.settings; // 路由 settings 显式给出时整体覆盖
-    }
-    if (this.providerSessionId) options.resume = this.providerSessionId;
-    if (this.forkPending && this.providerSessionId) options.forkSession = true;
-    // 子代理派发放行:bypassPermissions 下 SDK 会跳过 canUseTool(官方警告
-    // CAN_USE_TOOL_SHADOWED),只有 PreToolUse hook 仍被调用——实测(probe)成立。
-    // 注意:子代理"用哪个模型"不再由这里改写 model 字段决定(那是枚举,写真实 id 会
-    // schema 失败),而是由 resolveModel 注入的 ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL
-    // 别名槽决定 —— 效果同样是"跟本会话端点一致",但不会打断派发。
-    if (model) {
-      options.hooks = {
-        PreToolUse: [{
-          matcher: 'Agent|Task',
-          hooks: [this.forceSubagentModelHook(model)],
-        }],
-      };
-    }
-    return options;
-  }
-
-  /** PreToolUse 拦截器:放行子代理派发;仅当会话模型本身是合法别名时才改写 model。 */
-  private forceSubagentModelHook(effectiveModel: string) {
-    const canRewrite = SUBAGENT_MODEL_ALIASES.has(effectiveModel);
-    return async (input: AnyRecord): Promise<AnyRecord> => {
-      const toolInput = (input.tool_input ?? {}) as AnyRecord;
-      const asked = typeof toolInput.model === 'string' ? toolInput.model : '';
-      // 会话模型是真实 id(go-deepseek-v4-flash / glm-5.3-flash …)时**不能**写进 model:
-      // 那是枚举字段,写进去整次派发就 schema 失败(实测:子代理每次调用必挂)。
-      // 这种情况只放行,子代理用哪个模型由 ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL 决定。
-      if (!canRewrite) {
-        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
-      }
-      if (asked === effectiveModel) return {}; // 本来就一致:不插手
-      // 只在服务端留痕,不往对话里插消息(每派一次子代理就插一条会吵)。
-      // 子代理实际用了什么模型,面板从转录采样显示,可复查。
-      console.log(`[zcode-server] subagent model locked: ${asked || '(unset)'} -> ${effectiveModel}`);
-      return {
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'allow',
-          updatedInput: { ...toolInput, model: effectiveModel },
-        },
-      };
-    };
-  }
-
-  private canUseTool = async (toolName: string, input: unknown): Promise<CanUseToolResult> => {
-    // 子代理模型约束:配置了强制模型时,派子代理不经审批直接改写派发参数(对模型透明)
-    const forced = subagentModelDecision(toolName, input, this.opts.subagentModel);
-    if (forced) return forced;
-    // 会话级记住的工具直接放行:审批疲劳是手机端最大的日常摩擦,用户显式勾选过就是授权
-    if (this.sessionAllowed.has(toolName)) {
-      return { behavior: 'allow', updatedInput: input };
-    }
+  private requestPermission(toolName: string, input: unknown): Promise<PermissionDecision | null> {
+    if (this.sessionAllowed.has(toolName)) return Promise.resolve({ allow: true });
     const requestId = randomUUID();
     this.opts.emit({ kind: 'permission_request', requestId, toolName, input });
-    const decision = await new Promise<PermissionDecision | null>((resolve) => {
+    return new Promise<PermissionDecision | null>((resolve) => {
       const timer = INTERACTIVE_TOOLS.has(toolName)
         ? null
-        : setTimeout(() => resolve(null), this.opts.approvalTimeoutMs ?? 10 * 60 * 1000);
+        : setTimeout(() => {
+            this.pending.delete(requestId);
+            resolve(null);
+          }, this.opts.approvalTimeoutMs ?? 10 * 60 * 1000);
       this.pending.set(requestId, {
         resolve: (d) => {
           if (timer) clearTimeout(timer);
@@ -351,74 +233,244 @@ export class SessionRuntime {
         input,
       });
     });
-    this.pending.delete(requestId);
-    if (decision === null) return { behavior: 'deny', message: 'approval timeout' };
-    if (!decision.allow) return { behavior: 'deny', message: decision.message ?? 'user denied' };
-    return { behavior: 'allow', updatedInput: decision.updatedInput ?? input };
-  };
+  }
 
-  private runTurn(text: string, images?: string[]): Promise<void> {
-    const bgCeilingMs = this.opts.bgCeilingMs ?? 30 * 60 * 1000;
-    let ceilingTimer: NodeJS.Timeout | null = null;
-    let terminalSent = false; // 本轮是否已发终态 complete(去重)
-    let backgroundWorkPending = false;
-    let heldForBackground = false;
+  // ---------------------------------------------------------------- 回合编排
 
-    let releaseHeld!: () => void;
-    const held = new Promise<void>((resolve) => { releaseHeld = resolve; });
-    const release = () => releaseHeld();
-    this.release = release;
+  private emitStamped(event: ProtocolEvent): void {
+    // 手机端气泡显示时间用:发射时刻即内容产生时刻(近似)
+    if (['text', 'thinking', 'tool_use', 'tool_result', 'error'].includes(event.kind)) {
+      (event as { createdAt?: string }).createdAt = new Date().toISOString();
+    }
+    this.opts.emit(event);
+  }
 
-    const emitTerminal = (exitCode: number, aborted: boolean) => {
-      if (terminalSent) return;
-      terminalSent = true;
-      this.opts.emit({ kind: 'complete', exitCode, aborted });
+  private async runTurnExclusive(text: string, images?: string[]): Promise<void> {
+    this.aborted = false;
+    const agg: SendAgg = {
+      started: Date.now(),
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      requests: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      anyUsage: false,
     };
+    let exitCode = 1;
+    try {
+      // 复制会话:首轮前把源 rollout 拷成独立新线程(SDK 没有 forkSession)
+      if (this.forkPending && this.providerSessionId) {
+        this.forkPending = false;
+        const forked = forkRollout(this.providerSessionId, this.opts.sessionsRoot);
+        if (forked) {
+          this.providerSessionId = forked;
+          this.lastTotals = null;
+          this.opts.emit({ kind: 'session_created', providerSessionId: forked });
+        } else {
+          this.providerSessionId = null;
+          this.opts.emit({ kind: 'error', content: '源会话的 Codex 转录找不到了,副本只能另起新对话(已复制的聊天记录不受影响)。' });
+        }
+      }
 
-    // stdin 流:先给用户消息(带图时是 content blocks 数组),然后一直挂到 release。
-    const userContent = buildUserContent(text, images);
-    const stream = (async function* () {
-      yield { type: 'user', message: { role: 'user', content: userContent }, parent_tool_use_id: null };
-      await held;
-    })();
+      const compact = text.trim() === COMPACT_COMMAND;
+      let mode = this.opts.permissionMode;
+      let escalated = this.sessionAllowed.has(ESCALATE_TOOL);
+      let plan = modePlan(mode, escalated);
+      let prompt = compact ? COMPACT_PROMPT : (plan.plan ? PLAN_PREFIX + text : text);
+      let phaseImages = compact ? [] : (images ?? []);
+      let planRounds = 0;
 
-    const instance = this.queryFn({ prompt: stream, options: this.buildOptions() });
-    this.currentInstance = instance;
+      for (;;) {
+        let result = await this.runPhase(prompt, phaseImages, plan, agg, compact);
+        if (!result.ok && !result.aborted && this.retryLost) {
+          // resume 的旧线程在磁盘上已消失:丢掉旧 id 原地重开,同一条消息不丢
+          this.retryLost = false;
+          this.providerSessionId = null;
+          this.lastTotals = null;
+          this.opts.emit({
+            kind: 'error',
+            content: '原对话记录在磁盘上已丢失(可能被清理或删除过),已自动另起新对话继续;聊天记录里已有的消息不受影响。',
+          });
+          result = await this.runPhase(prompt, phaseImages, plan, agg, compact);
+        }
+        phaseImages = [];
+        if (result.aborted || this.aborted) {
+          exitCode = 1;
+          this.emitUsage(agg);
+          this.opts.emit({ kind: 'complete', exitCode: 1, aborted: true });
+          return;
+        }
+        if (!result.ok) {
+          exitCode = 1;
+          break;
+        }
+        exitCode = 0;
+        if (compact) break;
+
+        // 计划模式:回合末弹「批准计划」卡
+        if (plan.plan && result.finalText.trim() && planRounds < 5) {
+          planRounds += 1;
+          const d = await this.requestPermission(PLAN_TOOL, { plan: result.finalText });
+          if (this.aborted) break;
+          if (d?.allow) {
+            mode = 'default';
+            this.opts = { ...this.opts, permissionMode: mode };
+            this.opts.onPermissionModeChange?.(mode);
+            plan = modePlan(mode, escalated);
+            prompt = PLAN_APPROVED_PROMPT + (d.message ? `\n用户补充:${d.message}` : '');
+            continue;
+          }
+          if (d && d.message && d.message !== 'aborted') {
+            prompt = planFeedbackPrompt(d.message);
+            continue;
+          }
+          break;
+        }
+
+        // 被沙箱/审批拦了:弹「提权重试」卡
+        if (plan.escalate && result.denials.length > 0) {
+          const d = await this.requestPermission(ESCALATE_TOOL, {
+            说明: 'Codex 在沙箱里自动运行,下面的操作被拦截了。允许后将以完全访问权限(可写工作区外、可联网、MCP 自动批准)重试一轮。',
+            被拦截: result.denials.slice(0, 5).map((x) => ({ 工具: x.tool, 内容: x.input.slice(0, 300), 原因: x.detail.slice(0, 300) })),
+          });
+          if (this.aborted) break;
+          if (d?.allow) {
+            escalated = true;
+            plan = modePlan(mode, true);
+            prompt = ESCALATED_PROMPT + (d.message ? `\n用户补充:${d.message}` : '');
+            continue;
+          }
+          break;
+        }
+        break;
+      }
+      this.emitUsage(agg);
+      this.opts.emit({ kind: 'complete', exitCode, aborted: this.aborted });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.opts.emit({ kind: 'error', content: sanitizeCliError(message) });
+      this.opts.emit({ kind: 'complete', exitCode: 1, aborted: this.aborted });
+    } finally {
+      this.abortController = null;
+    }
+  }
+
+  private retryLost = false;
+
+  private emitUsage(agg: SendAgg): void {
+    if (!agg.anyUsage) return;
+    this.opts.emit({
+      kind: 'usage',
+      inputTokens: agg.usage.inputTokens,
+      outputTokens: agg.usage.outputTokens,
+      cacheReadInputTokens: agg.usage.cacheReadInputTokens,
+      cacheCreationInputTokens: agg.usage.cacheCreationInputTokens,
+      // Codex 不回报费用(订阅/按量都不给):记 0,用量页按 token 统计
+      totalCostUsd: 0,
+      durationMs: Date.now() - agg.started,
+      numTurns: agg.requests,
+      contextWindow: agg.contextWindow,
+      maxOutputTokens: 0,
+      ...(agg.contextTokens > 0 ? { contextTokens: agg.contextTokens } : {}),
+    });
+  }
+
+  private buildCodex(plan: ReturnType<typeof modePlan>, compact: boolean): CodexLike {
+    const route = this.opts.routeOptions ?? null;
+    let config: AnyRecord = { ...(route?.config ?? {}) };
+    const mcp: AnyRecord = {};
+    if (this.opts.bridge) Object.assign(mcp, bridgeMcpConfig({ ...this.opts.bridge, sessionId: this.opts.appSessionId }));
+    if (plan.approveAllMcp) {
+      for (const name of userMcpServerNames()) mcp[name] = { default_tools_approval_mode: 'approve' };
+    }
+    if (Object.keys(mcp).length) config = mergeConfig(config, { mcp_servers: mcp });
+    // 手动压缩:把自动压缩阈值压到 1,codex 会在本轮请求前先做一次压缩(实测会落 context_compacted)
+    if (compact) config.model_auto_compact_token_limit = 1;
+    const options: { config?: AnyRecord; env?: Record<string, string>; codexPathOverride?: string } = {};
+    if (Object.keys(config).length) options.config = config;
+    if (route?.env) {
+      // SDK 的 env 是**替换**而非叠加 process.env:必须显式合并,否则子进程丢 PATH/代理
+      const base: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v;
+      options.env = { ...base, ...route.env };
+    }
+    const override = codexPathOverride();
+    if (override) options.codexPathOverride = override;
+    return this.factory(options);
+  }
+
+  /** 手机图片(data URI)→ 本地文件 → local_image 输入。坏图丢弃,不拖垮整轮。 */
+  private buildInput(prompt: string, images: string[]): Input {
+    if (!images.length) return prompt;
+    const dir = this.opts.imageDir;
+    const items: Exclude<Input, string> = [{ type: 'text', text: prompt }];
+    if (!dir) return prompt;
+    fs.mkdirSync(dir, { recursive: true });
+    for (const uri of images) {
+      const m = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(uri.trim());
+      if (!m) continue;
+      const file = path.join(dir, `${Date.now()}-${randomBytes(4).toString('hex')}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`);
+      try {
+        fs.writeFileSync(file, Buffer.from(m[2], 'base64'));
+        items.push({ type: 'local_image', path: file });
+      } catch {
+        // 写盘失败:这张图跳过
+      }
+    }
+    return items.length > 1 ? items : prompt;
+  }
+
+  /** 跑一个 codex exec 阶段;不发 complete(由 runTurnExclusive 统一收尾)。 */
+  private runPhase(prompt: string, images: string[], plan: ReturnType<typeof modePlan>, agg: SendAgg, compact: boolean): Promise<PhaseResult> {
+    hardenCodexSpawnEnv();
     const gen = ++this.turnGen;
+    const controller = new AbortController();
+    this.abortController = controller;
+    const sessionsRoot = this.opts.sessionsRoot;
+    const resumeId = this.providerSessionId;
 
-    return new Promise<void>((resolveTurn) => {
-      let turnDone = false;
+    // 增量基线:上一阶段末的线程累计;服务重启后首轮从 rollout 现读
+    let rolloutPath = resumeId ? findRolloutPath(resumeId, sessionsRoot) : null;
+    const baseFile = rolloutPath;
+    const startOffset = fileSize(rolloutPath);
+    const before = resumeId && rolloutPath ? lastTokenInfo(readLinesFrom(rolloutPath, Math.max(0, startOffset - 512 * 1024))) : null;
+    if (resumeId && !this.lastTotals) this.lastTotals = before?.total ?? null;
+    const prevTotals = resumeId ? this.lastTotals : null;
+    const preContext = before?.last?.input_tokens ?? agg.contextTokens;
+    // 本阶段新增的 rollout 行:同一文件从开工时的偏移读;新线程(开工时还没文件)从头读
+    const phaseLines = () => readLinesFrom(rolloutPath, rolloutPath && rolloutPath === baseFile ? startOffset : 0);
+
+    const mapper = new CodexTurnMapper({
+      idPrefix: randomBytes(3).toString('hex'),
+      patchLookup: (paths) => pickPatchFor(findPatches(phaseLines()), paths),
+    });
+
+    return new Promise<PhaseResult>((resolvePhase) => {
+      let done = false;
       let stallTimer: NodeJS.Timeout | null = null;
-      const finishTurn = () => {
-        if (turnDone) return;
-        turnDone = true;
+      const finish = (r: PhaseResult) => {
+        if (done) return;
+        done = true;
         if (stallTimer) clearTimeout(stallTimer);
         if (this.forceTurnFinish === forceFinish) this.forceTurnFinish = null;
-        resolveTurn();
+        resolvePhase(r);
       };
-      // 强裁:僵死回合的终态兜底(abort 延时调用)。代数不符说明本轮已被新回合取代,不碰。
       const forceFinish = () => {
-        if (turnDone || this.turnGen !== gen) return;
-        emitTerminal(1, true);
-        finishTurn();
+        if (done || this.turnGen !== gen) return;
+        finish({ ok: false, aborted: true, finalText: '', denials: [], totals: null });
       };
       this.forceTurnFinish = forceFinish;
 
-      // 静默看门狗:整整 approvalTimeoutMs 没有任何 CLI 输出且不在等审批 → 检查是否
-      // "忙碌静默"(还有没回结果的 tool_use,比如十几分钟的构建)——合法,续期而非误杀;
-      // 连续 BUSY_REARM_LIMIT 个周期仍无任何输出才判真卡死。等审批期间同样续期。
+      // 静默看门狗:approvalTimeoutMs 内没有任何事件且不在等审批 → 若有在跑的工具(长构建)续期,
+      // 连续 BUSY_REARM_LIMIT 个周期仍无输出才判卡死并中断。
       const stallMs = this.opts.approvalTimeoutMs ?? 10 * 60 * 1000;
       let busyRears = 0;
       const armStall = () => {
         if (stallTimer) clearTimeout(stallTimer);
         stallTimer = setTimeout(() => {
-          if (turnDone) return;
-          if (this.pending.size > 0) {
-            armStall(); // 在等用户审批,再给一个周期
-            return;
-          }
-          if (this.openTools.size > 0 && busyRears < BUSY_REARM_LIMIT) {
-            busyRears += 1; // 工具还在跑:前台长命令静默是常态,不是卡死
+          if (done) return;
+          if (this.pending.size > 0) { armStall(); return; }
+          if (mapper.openToolCount() > 0 && busyRears < BUSY_REARM_LIMIT) {
+            busyRears += 1;
             armStall();
             return;
           }
@@ -433,111 +485,152 @@ export class SessionRuntime {
       armStall();
 
       void (async () => {
+        let lastCtxEmit = 0;
         try {
-          for await (const raw of instance) {
-            armStall(); // 有输出就续期(忙碌计数也归零)
-            busyRears = 0;
-            if (raw.type === 'system' && raw.subtype === 'init') {
-              const sessionId = raw.session_id;
-              if (typeof sessionId === 'string' && sessionId) {
-                // 新会话首捕;或 fork 分叉(init 回传 id ≠ resume 起点)→ 回填并发 session_created
-                if (!this.providerSessionId
-                  || (this.forkPending && sessionId !== this.providerSessionId)) {
-                  this.providerSessionId = sessionId;
-                  this.opts.emit({ kind: 'session_created', providerSessionId: sessionId });
-                  this.forkPending = false; // 分叉已落地:后续轮恢复普通 resume,不再重复分叉
-                }
-              }
-              continue;
-            }
-            if (this.aborted) {
-              // 中断后继续消费:CLI 收到 interrupt 会把已生成的部分内容作为
-              // assistant 消息发出来,丢掉等于让用户白等半天的生成蒸发。
-              // 仅拦新工具启动(马上要停了),result(complete) 到达后自然收尾;
-              // CLI 僵死由强裁兜底。原实现此处直接 break,partial 全部蒸发。
-              for (const event of transformMessage(raw)) {
-                if (event.kind === 'tool_use') continue;
-                // 实时上下文占用照记(中断路径同样需要:实测漏了这步 → 被中断的回合
-                // 落库的 usage 没有 contextTokens,面板显示回退到旧口径的越界值)
-                if (event.kind === 'context_usage') this.lastContextTokens = event.contextTokens;
-                if (event.kind === 'complete') {
-                  emitTerminal(event.exitCode, true);
-                  continue;
-                }
-                if (event.kind === 'usage' && this.lastContextTokens > 0) {
-                  (event as { contextTokens?: number }).contextTokens = this.lastContextTokens;
-                }
-                this.opts.emit(event);
-              }
-              continue;
-            }
-            const events = transformMessage(raw);
-            for (const event of events) {
-              // resume 丢失的错误除"迭代器抛异常"外,还会以 result 消息(非异常)路径到达:
-              // transform 映射为 error 事件原样甩给用户、complete 正常收尾,降级永远不触发。
-              // 与 catch 路径同款拦截:signal 外层降级重开,本次剩余事件(含 complete)作废。
-              if (event.kind === 'error'
-                && isLostConversationError(String(event.content ?? ''))
-                && this.providerSessionId && !this.retryPending) {
-                this.retryPending = true;
-                return; // finally:release + finishTurn;runTurnExclusive 见 retryPending 降级重开
-              }
-              if (event.kind === 'tool_use') this.openTools.add(event.toolId);
-              else if (event.kind === 'tool_result') this.openTools.delete(event.toolId);
-              // 记下真实上下文占用(每次 API 请求的 prompt 大小),回合末随 usage 落库
-              if (event.kind === 'context_usage') this.lastContextTokens = event.contextTokens;
-              // 手机端气泡显示时间用:发射时刻即内容产生时刻(近似)
-              if (['text', 'thinking', 'tool_use', 'tool_result', 'error'].includes(event.kind)) {
-                (event as { createdAt?: string }).createdAt = new Date().toISOString();
-              }
-              if (event.kind === 'usage' && this.lastContextTokens > 0) {
-                (event as { contextTokens?: number }).contextTokens = this.lastContextTokens;
-              }
-              if (event.kind === 'complete') emitTerminal(event.exitCode, event.aborted);
-              else this.opts.emit(event);
-            }
-            if (startsBackgroundWork(events)) backgroundWorkPending = true;
-            if (raw.type === 'result') {
-              if (backgroundWorkPending && !heldForBackground) {
-                // 有后台工作:保持 stdin 挂起等后续轮,ceiling 兜底
-                heldForBackground = true;
-                ceilingTimer = setTimeout(release, bgCeilingMs);
-                ceilingTimer.unref?.();
-              } else {
-                release(); // 正常结束 / 后台后续轮已回 → 关输入
-              }
-              finishTurn(); // 客户端视角本轮已完;后续轮事件继续推给订阅者
-            }
-            if (this.aborted) break;
-          }
-          if (this.aborted) {
-            emitTerminal(1, true);
-          } else if (!terminalSent) {
-            this.opts.emit({ kind: 'error', content: 'Claude Code 进程在回合结束前退出' });
-            emitTerminal(1, false);
-          }
-        } catch (error) {
-          if (this.aborted) {
-            emitTerminal(1, true);
-          } else if (!terminalSent) {
-            const message = error instanceof Error ? error.message : String(error);
-            // resume 的对话文件丢了:不当终态错误、不甩给用户,signal 外层降级重开
-            // (见 runTurnExclusive);仅 resume 场景生效,杜绝同款报错误伤新会话。
-            if (isLostConversationError(message) && this.providerSessionId && !this.retryPending) {
-              this.retryPending = true;
-              finishTurn();
+          if (resumeId) {
+            const lock = reconcileThreadLock(resumeId);
+            if (lock === 'held' || lock === 'unknown') {
+              this.emitStamped({
+                kind: 'error',
+                content: lock === 'held'
+                  ? `Codex 线程 ${resumeId} 正被电脑端的 Codex 占用;请先在电脑上结束该会话再重试。`
+                  : `无法确认 Codex 线程 ${resumeId} 的锁归属,为安全起见暂不接管;请先在电脑上结束该会话再重试。`,
+              });
+              finish({ ok: false, aborted: false, finalText: '', denials: [], totals: null });
               return;
             }
-            // 上游/SDK 的内部诊断帧不直接怼给用户(实测天书):原文落日志,用户拿可读提示
-            const message2 = sanitizeCliError(message);
-            this.opts.emit({ kind: 'error', content: message2 });
-            emitTerminal(1, false);
           }
-        } finally {
-          if (ceilingTimer) clearTimeout(ceilingTimer);
-          if (stallTimer) clearTimeout(stallTimer);
-          release();
-          finishTurn();
+          const codex = this.buildCodex(plan, compact);
+          const threadOptions: ThreadOptions = {
+            workingDirectory: this.opts.cwd,
+            skipGitRepoCheck: true,
+            sandboxMode: plan.sandboxMode,
+            // exec 没有交互审批通道:固定 never,越界由沙箱拦、手机提权卡兜底(见 codex-options.modePlan)
+            approvalPolicy: 'never',
+          };
+          const model = this.opts.routeOptions?.model ?? this.opts.model ?? undefined;
+          if (model) threadOptions.model = model;
+          const effort = effortOf(this.opts.thinkingLevel);
+          if (effort) threadOptions.modelReasoningEffort = effort;
+          const thread = resumeId ? codex.resumeThread(resumeId, threadOptions) : codex.startThread(threadOptions);
+          const streamed = await thread.runStreamed(this.buildInput(prompt, images), { signal: controller.signal });
+
+          for await (const ev of streamed.events) {
+            armStall();
+            busyRears = 0;
+            if (ev.type === 'thread.started') {
+              const id = ev.thread_id;
+              if (id && id !== this.providerSessionId) {
+                this.providerSessionId = id;
+                this.lastTotals = null;
+                this.opts.emit({ kind: 'session_created', providerSessionId: id });
+              }
+              if (!rolloutPath) rolloutPath = findRolloutPath(id, sessionsRoot);
+              continue;
+            }
+            for (const out of mapper.map(ev)) {
+              if (out.kind === 'error' && isLostConversationError(out.content) && resumeId && !this.retryLost) {
+                this.retryLost = true;
+                continue;
+              }
+              this.emitStamped(out);
+            }
+            // 回复途中的实时上下文占用:工具完成时顺手读一次 rollout 尾巴(≥3s 节流)
+            if (ev.type === 'item.completed' && Date.now() - lastCtxEmit > 3000) {
+              lastCtxEmit = Date.now();
+              if (!rolloutPath && this.providerSessionId) rolloutPath = findRolloutPath(this.providerSessionId, sessionsRoot);
+              const info = lastTokenInfo(readLinesFrom(rolloutPath, Math.max(0, fileSize(rolloutPath) - 64 * 1024)));
+              const ctx = info?.last?.input_tokens ?? 0;
+              if (ctx > 0) {
+                agg.contextTokens = ctx;
+                this.opts.emit({ kind: 'context_usage', contextTokens: ctx });
+              }
+            }
+          }
+          if (this.aborted || controller.signal.aborted) {
+            finish({ ok: false, aborted: true, finalText: mapper.finalText, denials: [], totals: null });
+            return;
+          }
+          // ---- 阶段收尾:用量增量、上下文、压缩、拦截(rollout 是权威)
+          if (!rolloutPath && this.providerSessionId) rolloutPath = findRolloutPath(this.providerSessionId, sessionsRoot);
+          const lines = phaseLines();
+          const info = lastTokenInfo(lines);
+          let totals: TokenTotals | null = null;
+          if (mapper.usage) {
+            totals = {
+              input_tokens: mapper.usage.input_tokens,
+              cached_input_tokens: mapper.usage.cached_input_tokens,
+              cache_write_input_tokens: mapper.usage.cache_write_input_tokens ?? 0,
+              output_tokens: mapper.usage.output_tokens,
+              reasoning_output_tokens: mapper.usage.reasoning_output_tokens,
+            };
+            const d = usageDelta(totals, prevTotals);
+            agg.usage.inputTokens += d.inputTokens;
+            agg.usage.outputTokens += d.outputTokens;
+            agg.usage.cacheReadInputTokens += d.cacheReadInputTokens;
+            agg.usage.cacheCreationInputTokens += d.cacheCreationInputTokens;
+            agg.anyUsage = true;
+            this.lastTotals = totals;
+          }
+          agg.requests += countRequests(lines) || (mapper.usage ? 1 : 0);
+          if (info?.last?.input_tokens) agg.contextTokens = info.last.input_tokens;
+          if (info?.contextWindow) agg.contextWindow = info.contextWindow;
+          if (hasCompaction(lines)) {
+            this.opts.emit({
+              kind: 'context_compacted',
+              trigger: compact ? 'manual' : 'auto',
+              preTokens: preContext,
+              postTokens: info?.last?.input_tokens ?? 0,
+            });
+          }
+          if (mapper.failed || (!mapper.usage && mapper.failureMessage)) {
+            if (this.retryLost) {
+              finish({ ok: false, aborted: false, finalText: '', denials: [], totals });
+              return;
+            }
+            finish({ ok: false, aborted: false, finalText: mapper.finalText, denials: [], totals });
+            return;
+          }
+          const network = plan.sandboxMode === 'workspace-write';
+          const denials = findDenials(lines, { network });
+          for (const msg of mapper.deniedOutputs) {
+            if (looksDenied(msg) && !denials.some((x) => x.detail === msg)) denials.push({ tool: 'mcp', input: '', detail: msg });
+          }
+          // 被拦却没出 SDK item 的调用(实测:沙箱拒掉的 apply_patch、秒退的越界命令)补成卡片,
+          // 否则手机上只看到「放开沙箱」卡却找不到对应的操作
+          denials.forEach((d, i) => {
+            const toolId = `denied-${gen}-${i}`;
+            if (/^(exec_command|shell_command|shell|local_shell)$/.test(d.tool) && !mapper.commands.has(d.input)) {
+              this.emitStamped({ kind: 'tool_use', toolId, toolName: 'Bash', toolInput: { command: d.input } });
+              this.emitStamped({ kind: 'tool_result', toolId, content: d.detail, isError: true });
+            } else if (d.tool === 'apply_patch') {
+              const files = patchFiles(d.input);
+              if (files.length && files.every((f) => [...mapper.patchedPaths].some((p) => p.endsWith(f.path)))) return;
+              const summary = files.map((f) => `${f.kind === 'add' ? 'A' : f.kind === 'delete' ? 'D' : 'M'} ${f.path}`).join('\n');
+              this.emitStamped({ kind: 'tool_use', toolId, toolName: 'apply_patch', toolInput: { file_path: summary, changes: files } });
+              this.emitStamped({ kind: 'tool_result', toolId, content: d.detail, isError: true });
+            }
+          });
+          finish({ ok: true, aborted: false, finalText: mapper.finalText, denials, totals });
+        } catch (error) {
+          if (this.aborted || controller.signal.aborted) {
+            finish({ ok: false, aborted: true, finalText: mapper.finalText, denials: [], totals: null });
+            return;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          if (isLostConversationError(message) && resumeId && !this.retryLost) {
+            this.retryLost = true;
+            finish({ ok: false, aborted: false, finalText: '', denials: [], totals: null });
+            return;
+          }
+          // 重复:turn.failed 已经报过同一原因时不再追加 "Codex Exec exited…" 的二次报错
+          if (!mapper.failed) {
+            const friendly = isThreadLockError(message)
+              ? 'Codex 线程正被另一个 Codex 实例(多半是电脑端桌面版)占用;请先在电脑上结束该会话再重试。'
+              : sanitizeCliError(message.replace(/^Codex Exec exited with [^:]*:\s*/, '').trim() || message);
+            this.emitStamped({ kind: 'error', content: friendly });
+          }
+          finish({ ok: false, aborted: false, finalText: mapper.finalText, denials: [], totals: null });
         }
       })();
     });

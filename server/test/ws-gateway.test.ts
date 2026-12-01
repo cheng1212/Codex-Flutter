@@ -5,7 +5,9 @@ import { buildApp } from '../src/http.js';
 import { attachWsGateway } from '../src/gateway/ws-gateway.js';
 import { RunRegistry } from '../src/runs/run-registry.js';
 import { openDb, createSession, updateSession } from '../src/db.js';
-import { SessionRuntime, type QueryFn } from '../src/protocol/sdk-client.js';
+import { SessionRuntime } from '../src/protocol/sdk-client.js';
+import type { ThreadEvent } from '@openai/codex-sdk';
+import { makeFactory, untilAborted } from './helpers/fake-codex.js';
 import { createAuthThrottle } from '../src/auth-throttle.js';
 import type { ProtocolEvent } from '../src/protocol/types.js';
 
@@ -59,8 +61,12 @@ describe('ws gateway', () => {
     const app = await buildApp({ token: 't' });
     const registry = new RunRegistry();
     const runtimes = new Map<string, SessionRuntime>();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let captured: any = null;
+    let started = false;
+    const { factory } = makeFactory(async function* (call) {
+      started = true;
+      yield { type: 'thread.started', thread_id: '11111111-2222-3333-4444-555555555555' } as ThreadEvent;
+      await untilAborted(call.signal); // 回合挂住:等问询卡作答
+    });
     attachWsGateway(app.server, {
       db, token: 't', registry,
       runtimeFor(sessionId: string, opts: { model?: string | null; permissionMode?: string }) {
@@ -73,12 +79,8 @@ describe('ws gateway', () => {
           permissionMode: opts.permissionMode,
           approvalTimeoutMs: 60000,
           emit: (e) => registry.push(sessionId, e),
-          queryFn: ({ options, prompt }) => {
-            captured = options;
-            return (async function* () {
-              for await (const _ of prompt) void _; // 回合挂住:等审批,永不 result
-            })();
-          },
+          codexFactory: factory,
+          sessionsRoot: 'Z:/none',
         });
         runtimes.set(sessionId, rt);
         return rt;
@@ -92,11 +94,12 @@ describe('ws gateway', () => {
     a.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
     await a.next();
     a.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: '构建 apk' }));
-    await waitFor(() => captured !== null);
-    const allowing = (captured as { canUseTool: (t: string, i: unknown) => Promise<{ behavior: string }> })
-      .canUseTool('Bash', { command: 'flutter build apk' });
+    await waitFor(() => started);
+    // Codex 回合中的交互审批只有一条通路:手机桥 MCP 的 AskUserQuestion(经 /ask → runtime.askUser)
+    const allowing = runtimes.get(s.id)!.askUser([{ question: '用哪个构建?', options: [{ label: 'debug' }, { label: 'release' }] }]);
     await waitFor(() =>
-      (db.prepare('SELECT COUNT(*) AS c FROM messages WHERE session_id=?').get(s.id) as { c: number }).c === 1);
+      (db.prepare('SELECT COUNT(*) AS c FROM messages WHERE session_id=?').get(s.id) as { c: number }).c >= 1);
+    await waitFor(() => runtimes.get(s.id)!.pendingPermissions().length === 1);
     a.ws.close();
 
     // 第二台"手机":REST 只能锚到 DB max(permission_request 占号不落库),重连订阅
@@ -108,10 +111,10 @@ describe('ws gateway', () => {
     const sub = await b.next();
     expect(sub).toMatchObject({ kind: 'subscribed', isProcessing: true });
     const pendings = sub.pending as { requestId: string; toolName: string }[];
-    expect(pendings.some((p) => p.toolName === 'Bash')).toBe(true);
-    // 通道一(确定性):pending 里的 requestId 直接应答,CLI 侧放行
-    b.ws.send(JSON.stringify({ type: 'chat.permission-response', sessionId: s.id, requestId: pendings[0].requestId, allow: true }));
-    await expect(allowing).resolves.toEqual(expect.objectContaining({ behavior: 'allow' }));
+    expect(pendings.some((p) => p.toolName === 'AskUserQuestion')).toBe(true);
+    // 通道一(确定性):pending 里的 requestId 直接应答,问询放行
+    b.ws.send(JSON.stringify({ type: 'chat.permission-response', sessionId: s.id, requestId: pendings[0].requestId, allow: true, updatedInput: { answers: { '用哪个构建?': 'release' } } }));
+    await expect(allowing).resolves.toEqual(expect.objectContaining({ answered: true, answers: { '用哪个构建?': 'release' } }));
     // 通道二(缓冲补发):permission_request 占号进环形缓冲,replay 会重放它
     const replay = await b.next();
     expect(replay.kind).toBe('replay');
@@ -504,18 +507,15 @@ describe('ws gateway', () => {
     await app.close();
   });
 
-  it('权限模式 PATCH 后,已建运行时的下一轮 query 收到新 permissionMode(不重启生效)', async () => {
+  it('权限模式 PATCH 后,已建运行时的下一轮 codex exec 用新沙箱(不重启生效)', async () => {
     const db = openDb(':memory:');
     const app = await buildApp({ token: 't' });
     const registry = new RunRegistry();
-    const seenOptions: Array<Record<string, unknown>> = [];
     const runtimes = new Map<string, SessionRuntime>();
-    const queryFn: QueryFn = ({ options }) => {
-      seenOptions.push(options as Record<string, unknown>);
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: '11111111-2222-3333-4444-666666666666' } as ThreadEvent;
+      yield { type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } } as ThreadEvent;
+    });
     attachWsGateway(app.server, {
       db, token: 't', registry,
       // 镜像 index.ts runtimeFor:每次 send 都读 DB 现值,已建实例 update() 后复用
@@ -524,7 +524,7 @@ describe('ws gateway', () => {
           | { provider_session_id: string | null; permission_mode: string }
           | undefined;
         if (!session) throw new Error(`session not found: ${sessionId}`);
-        const cfg = { model: undefined, permissionMode: session.permission_mode, routeSettings: null };
+        const cfg = { model: null, permissionMode: session.permission_mode, routeOptions: null };
         const existing = runtimes.get(sessionId);
         if (existing) { existing.update(cfg); return existing; }
         const runtime = new SessionRuntime({
@@ -533,7 +533,8 @@ describe('ws gateway', () => {
           cwd: process.cwd(),
           ...cfg,
           emit: (e) => registry.push(sessionId, e),
-          queryFn,
+          codexFactory: factory,
+          sessionsRoot: 'Z:/none',
         });
         runtimes.set(sessionId, runtime);
         return runtime;
@@ -547,17 +548,18 @@ describe('ws gateway', () => {
 
     ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: 'a' }));
     await next(); // user text
+    await next(); // session_created
     await next(); // usage
     await next(); // complete
-    expect(seenOptions[0].permissionMode).toBeUndefined(); // default → 不传
+    expect(calls[0].threadOptions.sandboxMode).toBe('workspace-write'); // default → 工作区沙箱
 
-    updateSession(db, s.id, { permissionMode: 'acceptEdits' }); // 等价手机端 PATCH /api/sessions/:id
+    updateSession(db, s.id, { permissionMode: 'bypassPermissions' }); // 等价手机端 PATCH /api/sessions/:id
     ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: 'b' }));
     await next(); // user text
     await next(); // usage
     await next(); // complete
-    expect(seenOptions).toHaveLength(2);
-    expect(seenOptions[1].permissionMode).toBe('acceptEdits'); // 第二轮就热更新到位
+    expect(calls).toHaveLength(2);
+    expect(calls[1].threadOptions.sandboxMode).toBe('danger-full-access'); // 第二轮就热更新到位
     ws.close();
     await app.close();
   });

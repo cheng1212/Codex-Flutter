@@ -1,477 +1,411 @@
-import { describe, expect, it } from 'vitest';
-import { SessionRuntime, type QueryFn, type QueryInstance } from '../src/protocol/sdk-client.js';
+// SessionRuntime(Codex 版)回合编排:session_created / 用量增量 / 单一 complete / 中止 /
+// 丢失线程降级 / 提权重试卡 / 计划模式批准卡 / 问询卡 / 手动压缩 / 复制会话 / 图片 / 看门狗。
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { ThreadEvent } from '@openai/codex-sdk';
+import { SessionRuntime, ESCALATE_TOOL, PLAN_TOOL, ASK_TOOL, effortOf, isLostConversationError } from '../src/protocol/sdk-client.js';
+import { PLAN_PREFIX, PLAN_APPROVED_PROMPT, ESCALATED_PROMPT, COMPACT_PROMPT } from '../src/protocol/codex-options.js';
+import { clearRolloutPathCache } from '../src/protocol/rollout.js';
 import type { ProtocolEvent } from '../src/protocol/types.js';
+import { makeFactory, untilAborted, appendRollout, line, tokenCount, usage } from './helpers/fake-codex.js';
 
-const base = { cwd: 'C:/tmp' };
+let root: string;
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'codexf-rt-'));
+  clearRolloutPathCache();
+});
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
-function collector() {
+function collect() {
   const events: ProtocolEvent[] = [];
   return { events, emit: (e: ProtocolEvent) => events.push(e) };
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 20));
+const waitFor = async (pred: () => boolean, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error('waitFor timeout');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
 
-describe('SessionRuntime', () => {
-  it('完整一轮:session_created→text→usage→complete,prompt 流在 result 后关闭', async () => {
-    const { events, emit } = collector();
-    let promptEnded = false;
-    const queryFn: QueryFn = ({ prompt }) => (async function* () {
-      yield { type: 'system', subtype: 'init', session_id: 'prov-1' };
-      yield {
-        type: 'assistant', session_id: 'prov-1',
-        message: { role: 'assistant', content: [{ type: 'text', text: '你好' }] },
-      };
-      yield {
-        type: 'result', subtype: 'success', session_id: 'prov-1',
-        usage: { input_tokens: 3, output_tokens: 2 }, total_cost_usd: 0.01, duration_ms: 9,
-      };
-      for await (const _ of prompt) void _;
-      promptEnded = true;
-    })();
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', emit, queryFn });
-    await runtime.send('hi');
-    expect(events.map((e) => e.kind)).toEqual(['session_created', 'text', 'usage', 'complete']);
-    expect(events[0]).toMatchObject({ kind: 'session_created', providerSessionId: 'prov-1' });
-    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0, aborted: false });
-    await settle();
-    expect(promptEnded).toBe(true); // result 已发 → 释放 prompt → fake 消费循环退出
-  });
+const kinds = (events: ProtocolEvent[]) => events.map((e) => e.kind);
 
-  it('resume:构造时带 providerSessionId → 不发 session_created,options.resume 传入', async () => {
-    const { events, emit } = collector();
-    const seen: { options: Record<string, unknown> | null } = { options: null };
-    const queryFn: QueryFn = ({ options }) => {
-      seen.options = options as Record<string, unknown>;
-      return (async function* () {
-        yield {
-          type: 'result', subtype: 'success', session_id: 'prov-1',
-          usage: {}, total_cost_usd: 0, duration_ms: 1,
-        };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', providerSessionId: 'prov-1', emit, queryFn });
-    await runtime.send('继续');
-    expect(events.some((e) => e.kind === 'session_created')).toBe(false);
-    expect(seen.options?.resume).toBe('prov-1');
-  });
-
-  it('resume 目标丢失 → 丢旧 id 降级重开:发提示、不带 resume 重试、回填新 session_created', async () => {
-    const { events, emit } = collector();
-    const calls: Record<string, unknown>[] = [];
-    let attempt = 0;
-    const queryFn: QueryFn = ({ options }) => {
-      calls.push(options as Record<string, unknown>);
-      const n = ++attempt;
-      return (async function* () {
-        if (n === 1) throw new Error('No conversation found with session ID: prov-old');
-        yield { type: 'system', subtype: 'init', session_id: 'prov-new' };
-        yield {
-          type: 'result', subtype: 'success', session_id: 'prov-new',
-          usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0, duration_ms: 1,
-        };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', providerSessionId: 'prov-old', emit, queryFn });
-    await runtime.send('继续');
-    expect(calls).toHaveLength(2);
-    expect(calls[0].resume).toBe('prov-old');
-    expect(calls[1].resume).toBeUndefined(); // 降级后不再 resume,原地重开
-    expect(events.map((e) => e.kind)).toEqual(['error', 'session_created', 'usage', 'complete']);
-    expect((events[0] as { content: string }).content).toContain('已丢失');
-    expect(events[1]).toMatchObject({ kind: 'session_created', providerSessionId: 'prov-new' });
-    expect(runtime.currentProviderSessionId()).toBe('prov-new');
-  });
-
-  it('resume 丢失错误从 result 消息路径到达(非异常)→ 同款降级,不甩裸英文', async () => {
-    const { events, emit } = collector();
-    const calls: Record<string, unknown>[] = [];
-    let attempt = 0;
-    const queryFn: QueryFn = ({ options }) => {
-      calls.push(options as Record<string, unknown>);
-      const n = ++attempt;
-      return (async function* () {
-        if (n === 1) {
-          // CLI 某些版本把该错误作为 result 消息吐出(迭代器不抛异常)
-          yield {
-            type: 'result', subtype: 'error_during_execution', session_id: 'prov-old',
-            errors: ['No conversation found with session ID: prov-old'],
-          };
-          return;
-        }
-        yield { type: 'system', subtype: 'init', session_id: 'prov-new' };
-        yield {
-          type: 'result', subtype: 'success', session_id: 'prov-new',
-          usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0, duration_ms: 1,
-        };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', providerSessionId: 'prov-old', emit, queryFn });
-    await runtime.send('继续');
-    expect(calls).toHaveLength(2);
-    expect(calls[1].resume).toBeUndefined(); // 降级后不再 resume
-    expect(events.map((e) => e.kind)).toEqual(['error', 'session_created', 'usage', 'complete']);
-    expect((events[0] as { content: string }).content).toContain('已丢失'); // 用户看到的是友好提示
-    expect(runtime.currentProviderSessionId()).toBe('prov-new');
-  });
-
-  it('非 resume 场景出现同款报错不降级(防误伤、防循环)', async () => {
-    const { events, emit } = collector();
-    let calls = 0;
-    const queryFn: QueryFn = () => {
-      calls += 1;
-      return (async function* () {
-        throw new Error('No conversation found with session ID: x');
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a2', emit, queryFn });
-    await runtime.send('hi');
-    expect(calls).toBe(1);
-    expect(events.filter((e) => e.kind === 'error')).toHaveLength(1);
-  });
-
-  it('canUseTool → permission_request;allow / deny 应答各自生效', async () => {
-    const { events, emit } = collector();
-    let captured: Record<string, unknown> | null = null;
-    const queryFn: QueryFn = ({ options }) => {
-      captured = options as Record<string, unknown>;
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a2', emit, queryFn, approvalTimeoutMs: 5000 });
-    await runtime.send('go');
-    const options = captured as unknown as { canUseTool: (t: string, i: unknown) => Promise<{ behavior: string; message?: string }> };
-
-    const allowing = options.canUseTool('Bash', { command: 'dir' });
-    const request1 = events.find((e) => e.kind === 'permission_request') as { requestId: string; toolName: string; input: unknown };
-    expect(request1.requestId).toBeTruthy();
-    expect(request1.toolName).toBe('Bash');
-    expect(request1.input).toEqual({ command: 'dir' });
-    runtime.answerPermission(request1.requestId, { allow: true });
-    await expect(allowing).resolves.toEqual(expect.objectContaining({ behavior: 'allow' }));
-
-    const denying = options.canUseTool('Bash', { command: 'rm -rf /' });
-    const request2 = (events.filter((e) => e.kind === 'permission_request') as { requestId: string }[])[1];
-    runtime.answerPermission(request2.requestId, { allow: false, message: '不许删库' });
-    await expect(denying).resolves.toEqual({ behavior: 'deny', message: '不许删库' });
-  });
-
-  it('审批超时 → 自动 deny(message=approval timeout)', async () => {
-    const { events, emit } = collector();
-    let captured: Record<string, unknown> | null = null;
-    const queryFn: QueryFn = ({ options }) => {
-      captured = options as Record<string, unknown>;
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a2', emit, queryFn, approvalTimeoutMs: 30 });
-    await runtime.send('go');
-    const options = captured as unknown as { canUseTool: (t: string, i: unknown) => Promise<{ behavior: string; message?: string }> };
-    await expect(options.canUseTool('Bash', {})).resolves.toEqual({ behavior: 'deny', message: 'approval timeout' });
-  });
-
-  it('pendingPermissions 暴露等待中的审批详情;abort 一并拒绝', async () => {
-    let captured: Record<string, unknown> | null = null;
-    const queryFn: QueryFn = ({ options }) => {
-      captured = options as Record<string, unknown>;
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const { events, emit } = collector();
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a3', emit, queryFn, approvalTimeoutMs: 60000 });
-    await runtime.send('go');
-    const options = captured as unknown as { canUseTool: (t: string, i: unknown) => Promise<{ behavior: string; message?: string }> };
-    const asking = options.canUseTool('PowerShell', { command: 'npm test' });
-    expect(runtime.pendingPermissions()).toHaveLength(1);
-    expect(runtime.pendingPermissions()[0]).toMatchObject({ toolName: 'PowerShell', input: { command: 'npm test' } });
-    expect(events.filter((e) => e.kind === 'permission_request')).toHaveLength(1);
-    await runtime.abort();
-    await expect(asking).resolves.toEqual({ behavior: 'deny', message: 'aborted' });
-    expect(runtime.pendingPermissions()).toHaveLength(0);
-  });
-
-  it('看门狗不误杀:前台工具静默期(有 tool_use 未回结果)续期,结果回来照常完成', async () => {
-    const { events, emit } = collector();
-    const queryFn: QueryFn = ({ prompt }) => (async function* () {
-      yield {
-        type: 'assistant', session_id: 'p',
-        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'long-build' } }] },
-      };
-      // 静默 150ms ≈ 3 个看门狗周期(50ms):旧逻辑第 2 个周期就误杀了
-      await new Promise((r) => setTimeout(r, 150));
-      yield {
-        type: 'user', session_id: 'p',
-        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Built in 150ms' }] },
-      };
-      yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      for await (const _ of prompt) void _;
-    })();
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'w1', emit, queryFn, approvalTimeoutMs: 50 });
-    await runtime.send('go');
-    const kinds = events.map((e) => e.kind);
-    expect(kinds).toContain('tool_use');
-    expect(kinds).toContain('tool_result');
-    expect(kinds).not.toContain('error'); // 没被看门狗打断
-    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0 });
-  });
-
-  it('后台工作:result 后 prompt 流仍挂;下一轮 send 取代旧流', async () => {
-    const { events, emit } = collector();
-    const ended: number[] = [];
-    let turn = 0;
-    const queryFn: QueryFn = ({ prompt }) => {
-      const n = ++turn;
-      return (async function* () {
-        if (n === 1) {
-          yield {
-            type: 'assistant', session_id: 'p',
-            message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command: 'sleep 30', run_in_background: true } }] },
-          };
-        }
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-        for await (const _ of prompt) void _;
-        ended.push(n);
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a3', emit, queryFn });
-    await runtime.send('bg');
-    expect(events.some((e) => e.kind === 'complete')).toBe(true); // 客户端视角本轮已完
-    await settle();
-    expect(ended).toEqual([]); // 流仍挂:等后台工作
-    await runtime.send('next'); // 新一轮取代旧 held 流
-    await settle();
-    expect(ended).toContain(1);
-    expect(ended).toContain(2);
-  });
-
-  it('update():权限模式热更新到下一轮;bypassPermissions 自动补 allowDangerouslySkipPermissions', async () => {
-    const { events, emit } = collector();
-    const seen: Array<Record<string, unknown>> = [];
-    const queryFn: QueryFn = ({ options }) => {
-      seen.push(options as Record<string, unknown>);
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'u1', permissionMode: 'default', emit, queryFn });
-    await runtime.send('第一轮');
-    expect(seen[0].permissionMode).toBeUndefined(); // default → 不传,CLI 走本机默认
-    expect(seen[0].allowDangerouslySkipPermissions).toBeUndefined();
-
-    runtime.update({ permissionMode: 'acceptEdits' });
-    await runtime.send('第二轮');
-    expect(seen[1].permissionMode).toBe('acceptEdits');
-    expect(seen[1].allowDangerouslySkipPermissions).toBeUndefined();
-
-    runtime.update({ permissionMode: 'bypassPermissions' });
-    await runtime.send('第三轮');
-    expect(seen[2].permissionMode).toBe('bypassPermissions');
-    expect(seen[2].allowDangerouslySkipPermissions).toBe(true);
-    expect(events.filter((e) => e.kind === 'complete')).toHaveLength(3);
-  });
-
-  it('abort → complete(aborted:true),不产生 error 事件', async () => {
-    const { events, emit } = collector();
-    const queryFn: QueryFn = () => {
-      let crash: () => void = () => {};
-      const gen = (async function* () {
-        yield {
-          type: 'assistant', session_id: 'p',
-          message: { role: 'assistant', content: [{ type: 'text', text: '.' }] },
-        };
-        await new Promise<void>((_, reject) => { crash = () => reject(new Error('interrupted')); });
-      })();
-      (gen as unknown as { interrupt: () => void }).interrupt = () => crash();
-      return gen;
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a4', emit, queryFn });
-    const running = runtime.send('long');
-    await settle(); // 让 pump 挂在 await 上
-    await runtime.abort();
-    await running;
-    expect(events.some((e) => e.kind === 'complete' && (e as { aborted: boolean }).aborted)).toBe(true);
-    expect(events.some((e) => e.kind === 'error')).toBe(false);
-  });
-
-  it('setPermissionModeLive/setModelLive 转发到活实例;无实例时不炸', async () => {
-    const { events, emit } = collector();
-    const seen: { mode?: string; model?: string } = {};
-    let promptEnded = false;
-    const queryFn: QueryFn = ({ prompt }) => {
-      const gen = (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-        for await (const _ of prompt) void _;
-        promptEnded = true;
-      })();
-      (gen as unknown as { setPermissionMode: (m: string) => Promise<void> }).setPermissionMode = async (m) => { seen.mode = m; };
-      (gen as unknown as { setModel: (m?: string) => Promise<void> }).setModel = async (m) => { seen.model = m; };
-      return gen as unknown as QueryInstance;
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'lv', emit, queryFn });
-    await runtime.setPermissionModeLive('acceptEdits'); // 无实例:静默不炸
-    await runtime.setModelLive('glm-x');
-    expect(seen.mode).toBeUndefined();
-    expect(seen.model).toBeUndefined();
-
-    await runtime.send('起一轮,result 后挂住');
-    await runtime.setPermissionModeLive('plan');
-    await runtime.setModelLive('glm-x');
-    expect(seen).toEqual({ mode: 'plan', model: 'glm-x' });
-
-    await runtime.send('下一轮取代旧流'); // 收尾释放
-    await settle();
-    expect(promptEnded).toBe(true);
-    expect(events.filter((e) => e.kind === 'complete')).toHaveLength(2);
-  });
-
-  it('rememberTool:本会话记住的工具后续自动放行,其他工具照旧弹审批', async () => {
-    const { events, emit } = collector();
-    let captured: Record<string, unknown> | null = null;
-    const queryFn: QueryFn = ({ options }) => {
-      captured = options as Record<string, unknown>;
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'rm', emit, queryFn, approvalTimeoutMs: 5000 });
-    await runtime.send('go');
-    const options = captured as unknown as { canUseTool: (t: string, i: unknown) => Promise<{ behavior: string; message?: string; updatedInput?: unknown }> };
-    const ask = (n: number) => (events.filter((e) => e.kind === 'permission_request') as { requestId: string }[])[n];
-
-    // 第一次 Bash:弹审批,允许时勾「本会话记住」
-    const first = options.canUseTool('Bash', { command: 'npm test' });
-    runtime.answerPermission(ask(0).requestId, { allow: true, rememberTool: true });
-    await expect(first).resolves.toEqual(expect.objectContaining({ behavior: 'allow' }));
-    expect(events.filter((e) => e.kind === 'permission_request')).toHaveLength(1);
-
-    // 第二次同工具:不再弹审批直接放行(带原 input)
-    await expect(options.canUseTool('Bash', { command: 'dir' })).resolves.toEqual({
-      behavior: 'allow', updatedInput: { command: 'dir' },
+describe('SessionRuntime · 基本回合', () => {
+  it('新线程:session_created → 映射事件 → 一条 usage(新线程无基线)→ 单一 complete', async () => {
+    const tid = randomUUID();
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      appendRollout(root, tid, [tokenCount([1200, 400, 50], [1200, 400, 50])]);
+      yield { type: 'turn.started' } as ThreadEvent;
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'reasoning', text: 'think' } } as ThreadEvent;
+      yield { type: 'item.started', item: { id: 'item_1', type: 'command_execution', command: "/bin/bash -lc 'ls'", aggregated_output: '', status: 'in_progress' } } as ThreadEvent;
+      yield { type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: "/bin/bash -lc 'ls'", aggregated_output: 'a\n', exit_code: 0, status: 'completed' } } as ThreadEvent;
+      yield { type: 'item.completed', item: { id: 'item_2', type: 'agent_message', text: '完成' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1200, 400, 50) } as ThreadEvent;
     });
-    expect(events.filter((e) => e.kind === 'permission_request')).toHaveLength(1);
-
-    // 其他工具不受影响,照旧弹
-    const third = options.canUseTool('Write', { file_path: 'x' });
-    expect(events.filter((e) => e.kind === 'permission_request')).toHaveLength(2);
-    runtime.answerPermission(ask(1).requestId, { allow: false, message: '不写' });
-    await expect(third).resolves.toEqual({ behavior: 'deny', message: '不写' });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/work/demo', emit, codexFactory: factory, sessionsRoot: root, model: 'gpt-5.5', thinkingLevel: 'high' });
+    await rt.send('hi');
+    // context_usage 是瞬态实时上下文(item 完成时读 rollout 尾),不参与顺序断言
+    expect(kinds(events).filter((k) => k !== 'context_usage')).toEqual(['session_created', 'thinking', 'tool_use', 'tool_result', 'text', 'usage', 'complete']);
+    expect(events.find((e) => e.kind === 'context_usage')).toEqual({ kind: 'context_usage', contextTokens: 1200 });
+    expect(rt.currentProviderSessionId()).toBe(tid);
+    expect(events.find((e) => e.kind === 'tool_use')).toMatchObject({ toolName: 'Bash', toolInput: { command: 'ls' } });
+    const u = events.find((e) => e.kind === 'usage') as Extract<ProtocolEvent, { kind: 'usage' }>;
+    expect(u).toMatchObject({ inputTokens: 800, cacheReadInputTokens: 400, outputTokens: 50, contextTokens: 1200, contextWindow: 258400, numTurns: 1, totalCostUsd: 0 });
+    expect(events.at(-1)).toEqual({ kind: 'complete', exitCode: 0, aborted: false });
+    expect(calls[0].threadOptions).toMatchObject({ sandboxMode: 'workspace-write', approvalPolicy: 'never', model: 'gpt-5.5', modelReasoningEffort: 'high', workingDirectory: '/work/demo', skipGitRepoCheck: true });
+    expect(calls[0].resumeId).toBeNull();
   });
 
-  it('CLI 僵死(interrupt 无效):abort 强裁兜底让回合落定,下一轮可继续', async () => {
-    const { events, emit } = collector();
-    let turn = 0;
-    const queryFn: QueryFn = () => {
-      if (++turn === 1) {
-        // 僵死 CLI:永不产出、永不结束、interrupt 也没用
-        const gen = (async function* (): AsyncGenerator<Record<string, unknown>> {
-          await new Promise<void>(() => {});
-        })();
-        (gen as unknown as { interrupt: () => Promise<void> }).interrupt = async () => {};
-        return gen as unknown as QueryInstance;
+  it('resume:turn.completed 的累计用量减去 rollout 里上轮末的累计 = 本轮增量', async () => {
+    const tid = randomUUID();
+    appendRollout(root, tid, [tokenCount([3000, 1200, 150], [1000, 400, 50])]);
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      appendRollout(root, tid, [tokenCount([4000, 1600, 200], [1000, 400, 50])]);
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'ok' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(4000, 1600, 200) } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', providerSessionId: tid, cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('继续');
+    expect(calls[0].resumeId).toBe(tid);
+    expect(kinds(events)).not.toContain('session_created'); // 同一线程不重复发
+    const u = events.find((e) => e.kind === 'usage');
+    expect(u).toMatchObject({ inputTokens: 600, cacheReadInputTokens: 400, outputTokens: 50, numTurns: 1 });
+  });
+
+  it('turn.failed:错误只报一次(顶层 error 同文去重,Reconnecting 噪音不报),complete exitCode=1', async () => {
+    const { factory } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'error', message: 'Reconnecting... 1/5 (unexpected status 401)' } as ThreadEvent;
+      yield { type: 'error', message: 'unexpected status 401 Unauthorized' } as ThreadEvent;
+      yield { type: 'turn.failed', error: { message: 'unexpected status 401 Unauthorized' } } as ThreadEvent;
+      throw new Error('Codex Exec exited with code 1: boom');
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('x');
+    const errs = events.filter((e) => e.kind === 'error');
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatchObject({ content: 'unexpected status 401 Unauthorized' });
+    expect(events.filter((e) => e.kind === 'complete')).toEqual([{ kind: 'complete', exitCode: 1, aborted: false }]);
+  });
+
+  it('进程异常退出(无 turn.failed):剥掉 "Codex Exec exited" 前缀报给用户', async () => {
+    const { factory } = makeFactory(async function* () {
+      throw new Error('Codex Exec exited with code 1: Error loading config.toml: bad');
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('x');
+    expect(events.find((e) => e.kind === 'error')).toMatchObject({ content: 'Error loading config.toml: bad' });
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 1 });
+  });
+
+  it('中止:杀进程 → complete{aborted:true} 恰好一条;回合落定,下一轮可再发', async () => {
+    let n = 0;
+    const { factory } = makeFactory(async function* (call) {
+      n += 1;
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      if (n === 1) {
+        yield { type: 'item.started', item: { id: 'item_0', type: 'command_execution', command: 'sleep 99', aggregated_output: '', status: 'in_progress' } } as ThreadEvent;
+        await untilAborted(call.signal);
       }
-      return (async function* () {
-        yield { type: 'result', subtype: 'success', session_id: 'p', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a5', emit, queryFn, abortForceDelayMs: 30 });
-    const first = runtime.send('卡死');
-    await settle();
-    await runtime.abort(); // interrupt 无效 → 30ms 后强裁
-    await first; // 不挂死:强裁把回合结算了
-    expect(events.filter((e) => e.kind === 'complete').at(-1)).toMatchObject({ aborted: true });
-    await runtime.send('再来'); // turnChain 已推进,新一轮正常跑完
-    expect(events.filter((e) => e.kind === 'complete').at(-1)).toMatchObject({ aborted: false });
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('long');
+    await waitFor(() => events.some((e) => e.kind === 'tool_use'));
+    await rt.abort();
+    await p;
+    expect(events.filter((e) => e.kind === 'complete')).toEqual([{ kind: 'complete', exitCode: 1, aborted: true }]);
+    await rt.send('again');
+    expect(events.at(-1)).toEqual({ kind: 'complete', exitCode: 0, aborted: false });
   });
 
-  it('interrupt 挂起永不返回:abort 不被堵死,release/强裁照常落定回合', async () => {
-    const { events, emit } = collector();
-    const queryFn: QueryFn = () => {
-      // 真实世界的僵死形态:interrupt 回执走 CLI 控制通道,CLI 挂死时永远不来
-      const gen = (async function* (): AsyncGenerator<Record<string, unknown>> {
-        await new Promise<void>(() => {});
-      })();
-      (gen as unknown as { interrupt: () => Promise<void> }).interrupt = () => new Promise<void>(() => {});
-      return gen as unknown as QueryInstance;
-    };
-    const runtime = new SessionRuntime({
-      ...base, appSessionId: 'a5b', emit, queryFn,
-      interruptAckMs: 20, abortForceDelayMs: 30,
+  it('resume 的线程在磁盘上丢了:提示一次,丢掉旧 id 另起新线程重发同一条消息', async () => {
+    const newId = randomUUID();
+    const { factory, calls } = makeFactory(async function* (call) {
+      if (call.resumeId) throw new Error('Codex Exec exited with code 1: Error: thread/resume: thread/resume failed: no rollout found for thread id deadbeef (code -32600)');
+      yield { type: 'thread.started', thread_id: newId } as ThreadEvent;
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'fresh' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(10, 0, 1) } as ThreadEvent;
     });
-    const turn = runtime.send('卡死且 interrupt 挂起');
-    await settle();
-    await runtime.abort(); // interrupt 挂起 20ms 放行 → 30ms 强裁
-    await turn; // 不挂死:abort 链不再被一个挂起的 interrupt 堵死
-    expect(events.filter((e) => e.kind === 'complete').at(-1)).toMatchObject({ aborted: true });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', providerSessionId: randomUUID(), cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('同一条');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].resumeId).toBeNull();
+    expect(calls[1].input).toBe('同一条');
+    expect(events.filter((e) => e.kind === 'error')).toHaveLength(1);
+    expect(events.find((e) => e.kind === 'session_created')).toMatchObject({ providerSessionId: newId });
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0 });
+    expect(isLostConversationError('no rollout found for thread id x')).toBe(true);
   });
 
-  it('静默看门狗:整轮无输出超时 → error + 自动中断落定', async () => {
-    const { events, emit } = collector();
-    const queryFn: QueryFn = () => {
-      const gen = (async function* (): AsyncGenerator<Record<string, unknown>> {
-        await new Promise<void>(() => {});
-      })();
-      (gen as unknown as { interrupt: () => Promise<void> }).interrupt = async () => {};
-      return gen as unknown as QueryInstance;
-    };
-    const runtime = new SessionRuntime({
-      ...base, appSessionId: 'a6', emit, queryFn,
-      approvalTimeoutMs: 40, // 看门狗阈值(测试用极小值)
-      abortForceDelayMs: 30,
+  it('看门狗:整段静默且无在跑工具 → 报错并中断,回合落定', async () => {
+    const { factory } = makeFactory(async function* (call) {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      await untilAborted(call.signal);
     });
-    await runtime.send('挂机'); // 40ms 看门狗触发 error+abort → 30ms 强裁 → 落定
-    expect(events.some((e) => e.kind === 'error')).toBe(true);
-    expect(events.filter((e) => e.kind === 'complete').at(-1)).toMatchObject({ aborted: true });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, approvalTimeoutMs: 40 });
+    await rt.send('x');
+    expect(events.some((e) => e.kind === 'error' && /没有任何输出/.test(e.content))).toBe(true);
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', aborted: true });
   });
 });
 
-describe('SessionRuntime · fork', () => {
-  it('forkSession 预置 → options 带 resume+forkSession,init 返回新 id 并发 session_created', async () => {
-    const { events, emit } = collector();
-    const seen: { options: Record<string, unknown> | null } = { options: null };
-    const queryFn: QueryFn = ({ options }) => {
-      seen.options = options as Record<string, unknown>;
-      return (async function* () {
-        yield { type: 'system', subtype: 'init', session_id: 'fork-new' };
-        yield { type: 'result', subtype: 'success', session_id: 'fork-new', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', providerSessionId: 'prov-old', forkSession: true, emit, queryFn });
-    await runtime.send('复制后续');
-    expect(seen.options?.resume).toBe('prov-old');
-    expect(seen.options?.forkSession).toBe(true);
-    expect(events[0]).toMatchObject({ kind: 'session_created', providerSessionId: 'fork-new' });
-    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0 });
+describe('SessionRuntime · 权限等价设计', () => {
+  it('沙箱拦截(rollout 里的拒绝输出,SDK 不出 item)→ 弹「放开沙箱」卡;允许 → 完全访问续跑一轮;单一 complete', async () => {
+    const tid = randomUUID();
+    const { factory, calls } = makeFactory(async function* (_call, i) {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      if (i === 0) {
+        appendRollout(root, tid, [
+          line('response_item', { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'touch /etc/x' }) }),
+          line('response_item', { type: 'function_call_output', call_id: 'c1', output: "Chunk ID: 1\nWall time: 0 seconds\nProcess exited with code 1\nOriginal token count: 9\nOutput:\ntouch: cannot touch '/etc/x': Read-only file system\n" }),
+          tokenCount([1000, 0, 10], [1000, 0, 10]),
+        ]);
+        yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '被拦了' } } as ThreadEvent;
+        yield { type: 'turn.completed', usage: usage(1000, 0, 10) } as ThreadEvent;
+      } else {
+        appendRollout(root, tid, [tokenCount([2500, 500, 30], [1500, 500, 20])]);
+        yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '重试成功' } } as ThreadEvent;
+        yield { type: 'turn.completed', usage: usage(2500, 500, 30) } as ThreadEvent;
+      }
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('建文件');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    const req = rt.pendingPermissions()[0];
+    expect(req.toolName).toBe(ESCALATE_TOOL);
+    expect(JSON.stringify(req.input)).toContain('touch /etc/x');
+    expect(kinds(events)).not.toContain('complete'); // 等卡期间回合不收尾(App 显示「待确认」)
+    // SDK 没出 item 的被拦命令补成卡片(失败态),排在审批卡之前
+    const hidden = events.filter((e) => e.kind === 'tool_use' && (e as { toolName: string }).toolName === 'Bash');
+    expect(hidden).toEqual([expect.objectContaining({ toolInput: { command: 'touch /etc/x' } })]);
+    expect(events.find((e) => e.kind === 'tool_result')).toMatchObject({ isError: true, content: expect.stringContaining('Read-only file system') });
+    rt.answerPermission(req.requestId, { allow: true });
+    await p;
+    expect(calls).toHaveLength(2);
+    expect(calls[1].threadOptions.sandboxMode).toBe('danger-full-access');
+    expect(calls[1].resumeId).toBe(tid);
+    expect(String(calls[1].input)).toContain(ESCALATED_PROMPT);
+    expect(events.filter((e) => e.kind === 'complete')).toEqual([{ kind: 'complete', exitCode: 0, aborted: false }]);
+    // 两阶段用量累加成一条
+    const u = events.filter((e) => e.kind === 'usage');
+    expect(u).toHaveLength(1);
+    expect(u[0]).toMatchObject({ inputTokens: 1000 + 1000, cacheReadInputTokens: 500, outputTokens: 30, numTurns: 2 });
   });
 
-  it('fork 只分叉一次:首轮采纳新 id 后,后续轮恢复普通 resume(不再 fork、不再发 session_created)', async () => {
-    const { events, emit } = collector();
-    const optionss: Record<string, unknown>[] = [];
-    const queryFn: QueryFn = ({ options }) => {
-      optionss.push(options as Record<string, unknown>);
-      return (async function* () {
-        yield { type: 'system', subtype: 'init', session_id: 'fork-new' };
-        yield { type: 'result', subtype: 'success', session_id: 'fork-new', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-      })();
-    };
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', providerSessionId: 'prov-old', forkSession: true, emit, queryFn });
-    await runtime.send('第一轮');
-    await runtime.send('第二轮');
-    expect(optionss[0].forkSession).toBe(true);
-    expect(optionss[1].forkSession).toBeUndefined(); // 分叉已落地,不再重复分叉
-    expect(optionss[1].resume).toBe('fork-new');
-    expect(events.filter((e) => e.kind === 'session_created')).toHaveLength(1);
+  it('提权卡勾「本会话总是允许」→ 之后的回合直接完全访问,不再弹卡;拒绝 → 不续跑', async () => {
+    const tid = randomUUID();
+    const deny = "Output:\npatch rejected: writing outside of the project; rejected by user approval settings";
+    const { factory, calls } = makeFactory(async function* (_call, i) {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      if (i === 0) {
+        appendRollout(root, tid, [
+          line('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'p1', input: '*** Begin Patch\n*** Add File: /etc/a\n+x\n*** End Patch\n' }),
+          line('response_item', { type: 'custom_tool_call_output', call_id: 'p1', output: deny }),
+        ]);
+      }
+      yield { type: 'turn.completed', usage: usage(10, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('x');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: true, rememberTool: true });
+    await p;
+    expect(calls).toHaveLength(2);
+    await rt.send('y');
+    expect(calls).toHaveLength(3);
+    expect(calls[2].threadOptions.sandboxMode).toBe('danger-full-access');
+    // 跳过确认模式下用户 MCP 服务器也自动批准;手机桥 MCP 始终挂着
+    expect(rt.pendingPermissions()).toHaveLength(0);
   });
 
-  it('非 fork 的 resume:init 回同一 id,不发 session_created(原语义不变)', async () => {
-    const { events, emit } = collector();
-    const queryFn: QueryFn = () => (async function* () {
-      yield { type: 'system', subtype: 'init', session_id: 'prov-1' };
-      yield { type: 'result', subtype: 'success', session_id: 'prov-1', usage: {}, total_cost_usd: 0, duration_ms: 1 };
-    })();
-    const runtime = new SessionRuntime({ ...base, appSessionId: 'a1', providerSessionId: 'prov-1', emit, queryFn });
-    await runtime.send('继续');
-    expect(events.some((e) => e.kind === 'session_created')).toBe(false);
+  it('dontAsk:被拦也不弹卡;bypassPermissions:danger-full-access', async () => {
+    const tid = randomUUID();
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      appendRollout(root, tid, [
+        line('response_item', { type: 'function_call', name: 'exec_command', call_id: 'c9', arguments: '{"cmd":"curl x"}' }),
+        line('response_item', { type: 'function_call_output', call_id: 'c9', output: 'Output:\ncurl: (6) Could not resolve host: x' }),
+      ]);
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, permissionMode: 'dontAsk' });
+    await rt.send('x');
+    expect(events.some((e) => e.kind === 'permission_request')).toBe(false);
+    rt.update({ permissionMode: 'bypassPermissions' });
+    await rt.send('y');
+    expect(calls[1].threadOptions.sandboxMode).toBe('danger-full-access');
+    expect(events.some((e) => e.kind === 'permission_request')).toBe(false);
+  });
+
+  it('计划模式:只读沙箱 + 前缀约束;回合末弹 ExitPlanMode 卡;批准 → 切回 default 并执行', async () => {
+    const tid = randomUUID();
+    const { factory, calls } = makeFactory(async function* (_call, i) {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: i === 0 ? '计划:1. 改 a 2. 测试' : '已执行' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(10, 0, 1) } as ThreadEvent;
+    });
+    const modes: string[] = [];
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({
+      appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root,
+      permissionMode: 'plan', onPermissionModeChange: (m) => modes.push(m),
+    });
+    const p = rt.send('重构 a');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    const req = rt.pendingPermissions()[0];
+    expect(req.toolName).toBe(PLAN_TOOL);
+    expect(req.input).toEqual({ plan: '计划:1. 改 a 2. 测试' });
+    expect(calls[0].threadOptions.sandboxMode).toBe('read-only');
+    expect(calls[0].input).toBe(PLAN_PREFIX + '重构 a');
+    rt.answerPermission(req.requestId, { allow: true });
+    await p;
+    expect(modes).toEqual(['default']);
+    expect(calls[1].threadOptions.sandboxMode).toBe('workspace-write');
+    expect(calls[1].input).toBe(PLAN_APPROVED_PROMPT);
+    expect(events.filter((e) => e.kind === 'complete')).toHaveLength(1);
+  });
+
+  it('计划模式:拒绝并留言 → 带反馈再出一版计划(仍只读);拒绝不留言 → 结束', async () => {
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '计划' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(10, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, permissionMode: 'plan' });
+    const p = rt.send('x');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: false, message: '别动数据库' });
+    await waitFor(() => calls.length === 2 && rt.pendingPermissions().length === 1);
+    expect(calls[1].threadOptions.sandboxMode).toBe('read-only');
+    expect(String(calls[1].input)).toContain('别动数据库');
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: false });
+    await p;
+    expect(calls).toHaveLength(2);
+  });
+
+  it('问询卡(手机桥 AskUserQuestion):弹卡等作答,返回 answers;中止后不再弹', async () => {
+    const { factory } = makeFactory(async function* (call) {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      await untilAborted(call.signal);
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('x');
+    await new Promise((r) => setTimeout(r, 10));
+    const asking = rt.askUser([{ question: 'Q?', options: [{ label: 'A' }, { label: 'B' }] }]);
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    const req = rt.pendingPermissions()[0];
+    expect(req.toolName).toBe(ASK_TOOL);
+    rt.answerPermission(req.requestId, { allow: true, updatedInput: { answers: { 'Q?': 'A' } } });
+    await expect(asking).resolves.toEqual({ answered: true, answers: { 'Q?': 'A' }, message: undefined });
+    await rt.abort();
+    await p;
+    await expect(rt.askUser([])).resolves.toMatchObject({ answered: false });
+  });
+});
+
+describe('SessionRuntime · 压缩 / 复制 / 图片 / 参数', () => {
+  it('/compact:压缩阈值压到 1 + 固定确认提示;rollout 出现 context_compacted → 发 manual 压缩事件', async () => {
+    const tid = randomUUID();
+    appendRollout(root, tid, [tokenCount([90000, 0, 100], [90000, 0, 100])]);
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      appendRollout(root, tid, [line('event_msg', { type: 'context_compacted' }), tokenCount([95000, 0, 110], [5000, 0, 10])]);
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '已压缩' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(95000, 0, 110) } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', providerSessionId: tid, cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('/compact');
+    expect(calls[0].options.config).toMatchObject({ model_auto_compact_token_limit: 1 });
+    expect(calls[0].input).toBe(COMPACT_PROMPT);
+    expect(events.find((e) => e.kind === 'context_compacted')).toEqual({ kind: 'context_compacted', trigger: 'manual', preTokens: 90000, postTokens: 5000 });
+  });
+
+  it('复制会话:首轮前拷 rollout 得到新线程,session_created 回填,resume 新 id', async () => {
+    const src = randomUUID();
+    appendRollout(root, src, [line('event_msg', { type: 'user_message', message: 'old' })]);
+    let resumed: string | null = null;
+    const { factory } = makeFactory(async function* (call) {
+      resumed = call.resumeId;
+      yield { type: 'thread.started', thread_id: call.resumeId! } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', providerSessionId: src, forkSession: true, cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('分叉后第一句');
+    const created = events.filter((e) => e.kind === 'session_created');
+    expect(created).toHaveLength(1);
+    const forked = (created[0] as { providerSessionId: string }).providerSessionId;
+    expect(forked).not.toBe(src);
+    expect(resumed).toBe(forked);
+    const files = fs.readdirSync(path.join(root, '2026', '12', '01'));
+    expect(files.some((f) => f.includes(forked))).toBe(true);
+  });
+
+  it('图片:data URI 落盘成 local_image 输入;坏图丢弃', async () => {
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const imageDir = path.join(root, 'img');
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, imageDir });
+    await rt.send('看图', ['data:image/png;base64,iVBORw0KGgo=', 'data:text/plain;base64,AAAA']);
+    const input = calls[0].input as { type: string; path?: string; text?: string }[];
+    expect(input[0]).toEqual({ type: 'text', text: '看图' });
+    expect(input).toHaveLength(2);
+    expect(input[1].type).toBe('local_image');
+    expect(fs.existsSync(input[1].path!)).toBe(true);
+  });
+
+  it('路由模型 + 手机桥 MCP:config 深合并,env 叠加 process.env,上游模型名改写', async () => {
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({
+      appSessionId: 'sess-1', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root, model: 'my-glm',
+      routeOptions: { config: { model_provider: 'glm', model_providers: { glm: { name: 'glm', base_url: 'http://x' } } }, env: { CODEX_API_KEY: 'k' }, model: 'glm-5' },
+      bridge: { url: 'http://127.0.0.1:3005', token: 'tok' },
+    });
+    await rt.send('x');
+    const cfg = calls[0].options.config as Record<string, Record<string, Record<string, unknown>>>;
+    expect(cfg.model_provider).toBe('glm');
+    expect(cfg.mcp_servers.codex_flutter).toMatchObject({
+      default_tools_approval_mode: 'approve', tool_timeout_sec: 3600,
+      env: { CODEXF_URL: 'http://127.0.0.1:3005', CODEXF_TOKEN: 'tok', CODEXF_SESSION_ID: 'sess-1' },
+    });
+    expect(calls[0].options.env?.CODEX_API_KEY).toBe('k');
+    expect(calls[0].options.env?.PATH).toBe(process.env.PATH);
+    expect(calls[0].threadOptions.model).toBe('glm-5');
+  });
+
+  it('effortOf:on/未设 = 不注入;合法强度透传;未知值丢弃', () => {
+    expect(effortOf(undefined)).toBeUndefined();
+    expect(effortOf('on')).toBeUndefined();
+    expect(effortOf('xhigh')).toBe('xhigh');
+    expect(effortOf('bogus')).toBeUndefined();
   });
 });
