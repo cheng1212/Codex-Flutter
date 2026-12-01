@@ -134,13 +134,26 @@ void main() {
     });
   });
 
-  group('thinkingOptionsFor', () {
-    test('deepseek 系三档(低/中/高);qwen 与其他 开/关', () {
-      expect(thinkingOptionsFor('deepseek-v4-flash'), [('低', 'low'), ('中', 'medium'), ('高', 'high')]);
-      expect(thinkingOptionsFor('DeepSeek-V4-Pro'), [('低', 'low'), ('中', 'medium'), ('高', 'high')]);
-      expect(thinkingOptionsFor('go-qwen3.8-flash'), orderedEquals([('开', 'on'), ('关', 'off')]));
-      expect(thinkingOptionsFor('glm-5.3-flash'), orderedEquals([('开', 'on'), ('关', 'off')]));
-      expect(thinkingOptionsFor('default'), orderedEquals([('开', 'on'), ('关', 'off')]));
+  group('thinkingOptionsFor / effortsOf(Codex 推理强度)', () {
+    final groups = <Map<String, dynamic>>[
+      {
+        'id': 'openai',
+        'models': [
+          {'id': 'gpt-5.6-sol', 'efforts': ['low', 'high', 'xhigh']},
+          {'id': 'gpt-5.4-mini'},
+        ],
+      },
+    ];
+    test('服务端声明了 efforts 就按它出选项,中文标签', () {
+      expect(effortsOf(groups, 'gpt-5.6-sol'), ['low', 'high', 'xhigh']);
+      expect(thinkingOptionsFor('gpt-5.6-sol', efforts: effortsOf(groups, 'gpt-5.6-sol')),
+          [('低', 'low'), ('高', 'high'), ('极高', 'xhigh')]);
+    });
+    test('没声明/找不到模型 → 退回 低/中/高/极高;未知取值原样显示', () {
+      expect(effortsOf(groups, 'gpt-5.4-mini'), isNull);
+      expect(effortsOf(groups, 'nope'), isNull);
+      expect(thinkingOptionsFor('default'), [('低', 'low'), ('中', 'medium'), ('高', 'high'), ('极高', 'xhigh')]);
+      expect(thinkingOptionsFor('x', efforts: ['weird']), [('weird', 'weird')]);
     });
   });
 }

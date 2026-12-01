@@ -2401,7 +2401,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final options = thinkingOptionsFor(_model);
+    final options = thinkingOptionsFor(_model, efforts: effortsOf(widget.groups, _model));
     // 换了模型后原档位不在新选项里 → 回落默认
     final selected = options.any((o) => o.$2 == _thinking) ? _thinking : null;
     return Column(
@@ -2413,7 +2413,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
             current: _model,
             onPick: (m) => setState(() {
               _model = m;
-              if (!thinkingOptionsFor(m).any((o) => o.$2 == _thinking)) _thinking = null;
+              if (!thinkingOptionsFor(m, efforts: effortsOf(widget.groups, m)).any((o) => o.$2 == _thinking)) _thinking = null;
             }),
           ),
         ),

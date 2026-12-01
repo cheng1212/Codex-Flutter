@@ -155,13 +155,38 @@ String joinProjectCwd(String root, String name) {
   return '$root$sep$name';
 }
 
-/// 思考等级选项随模型变:deepseek 系三档(低/中/高),qwen 系与其他 开/关。
-/// value:low/medium/high = SDK thinking 预算分级;'on' = 不注入(模型默认开);
-/// 'off' = 注入 disabled。实测 DeepSeek 开关真实生效、预算弱分级;GLM 忽略参数。
-List<(String, String)> thinkingOptionsFor(String modelId) {
-  final id = modelId.toLowerCase();
-  if (id.contains('deepseek')) {
-    return [('低', 'low'), ('中', 'medium'), ('高', 'high')];
+/// 推理强度中文标签(Codex model_reasoning_effort 取值)。
+const Map<String, String> kEffortLabels = {
+  'none': '关',
+  'minimal': '最低',
+  'low': '低',
+  'medium': '中',
+  'high': '高',
+  'xhigh': '极高',
+  'max': '最大',
+  'ultra': '超高',
+};
+
+/// 服务端 /api/models/grouped 里该模型声明的推理强度(efforts);找不到返回 null。
+List<String>? effortsOf(List<Map<String, dynamic>> groups, String modelId) {
+  for (final g in groups) {
+    final models = g['models'];
+    if (models is! List) continue;
+    for (final m in models) {
+      if (m is Map && '${m['id']}' == modelId) {
+        final e = m['efforts'];
+        if (e is List) return [for (final x in e) if (x is String && x.isNotEmpty) x];
+        return null;
+      }
+    }
   }
-  return [('开', 'on'), ('关', 'off')];
+  return null;
+}
+
+/// 「思考等级」= Codex 的推理强度(reasoning effort),选项随模型变:
+/// 优先用服务端给的该模型可选值(来自 ~/.codex/models_cache.json),拿不到退回 低/中/高/极高。
+/// value 原样随 chat.send 的 options.thinking 发给服务端;不选(null)= 模型默认强度。
+List<(String, String)> thinkingOptionsFor(String modelId, {List<String>? efforts}) {
+  final list = (efforts == null || efforts.isEmpty) ? const ['low', 'medium', 'high', 'xhigh'] : efforts;
+  return [for (final e in list) (kEffortLabels[e] ?? e, e)];
 }
