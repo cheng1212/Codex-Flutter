@@ -2740,270 +2740,266 @@ class _ChatPageState extends State<ChatPage> {
 
   /// data URI 预览:88px 缩略图条,点选某张 -> 全屏预览,左右滑看上一张/下一张。
 
+  /// 输入区:一个大圆角卡片(Muse / ChatGPT 式)——已选图片/文件排在卡片
+  /// 内部上方,下方一行是 + 附件、输入框、圆形发送键。没有整宽大按钮、
+  /// 没有计数徽章行;计数/总大小/压缩开关收成缩略图下一行小字。
   Widget _composer() {
     return Container(
       decoration: BoxDecoration(
         color: ZT.bg,
         border: Border(top: BorderSide(width: 1.2, color: ZT.edge)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        // 已选文件附件条:文件图标卡 + 大小,点 X 移除
-        ValueListenableBuilder<List<({String name, String path, int size})>>(
-          valueListenable: _pendingFiles,
-          builder: (context, files, _) {
-            if (files.isEmpty) return const SizedBox.shrink();
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: files.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, i) => Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: ShapeDecoration(
-                      color: ZT.surface,
-                      shape: StadiumBorder(side: ZT.inkSide(w: 1.2)),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.insert_drive_file_rounded, size: 15, color: ZT.aqua),
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 160),
-                        child: Text('${files[i].name} · ${UploadTask.formatBytes(files[i].size)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.ink)),
-                      ),
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        onTap: () {
-                          final next = [...files]..removeAt(i);
-                          _pendingFiles.value = next;
-                        },
-                        child: Icon(Icons.close_rounded, size: 14, color: ZT.inkSoft),
-                      ),
-                    ]),
-                  ),
-                ),
-              ),
-            );
-          },
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: ZT.surface,
+          borderRadius: BorderRadius.circular(ZT.radiusDrawer),
+          border: Border.all(color: ZT.edge, width: 1.2),
+          boxShadow: ZT.softShadow,
         ),
-        // 已选图片暂存条:压缩开关 + 总大小,64px 缩略图(只存路径不存 bytes),
-        // 长按拖动排序,点开放大预览,右上角 × 移除,右端 + 继续添加,N/30 徽章
-        ValueListenableBuilder<List<_StagedImage>>(
-          valueListenable: _pendingImages,
-          builder: (context, images, _) {
-            if (images.isEmpty) return const SizedBox.shrink();
-            final total = images.fold<int>(0, (a, i) => a + i.activeSize(_compressImages));
-            final dpr = MediaQuery.devicePixelRatioOf(context);
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Row(children: [
-                  // 总数徽章 N/30
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: ShapeDecoration(
-                      color: ZT.surface,
-                      shape: StadiumBorder(side: ZT.inkSide(w: 1.1)),
-                    ),
-                    child: Text('${images.length}/$kMaxStagedImages',
-                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
-                  ),
-                  const SizedBox(width: 10),
-                  Text('压缩发送', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
-                  Switch(
-                    value: _compressImages,
-                    onChanged: _setCompressImages,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  Text(_compressImages ? '长边 2048 · JPEG 80' : '原图',
-                      style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-                  const Spacer(),
-                  Text('共 ${UploadTask.formatBytes(total)}',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
-                ]),
-                const SizedBox(height: 6),
-                SizedBox(
-                  height: 64,
-                  child: Row(children: [
-                    Expanded(
-                      child: ReorderableListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: images.length,
-                        onReorderItem: (oldIndex, newIndex) {
-                          final next = [...images];
-
-                          final moved = next.removeAt(oldIndex);
-                          next.insert(newIndex, moved);
-                          _pendingImages.value = next;
-                        },
-                        itemBuilder: (context, i) => ReorderableDragStartListener(
-                          key: ValueKey(images[i].path),
-                          index: i,
-                          child: Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: Stack(children: [
-                              GestureDetector(
-                                onTap: () => showChatImageViewer(
-                                    context, [for (final im in images) im.path], initialIndex: i),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: chatImageThumb(images[i].path, size: 64, cacheWidth: (64 * dpr).round()),
-                                ),
-                              ),
-                              Positioned(
-                                top: 2,
-                                right: 2,
-                                child: GestureDetector(
-                                  onTap: () {
-                                    final next = [...images]..removeAt(i);
-                                    _pendingImages.value = next;
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.all(3),
-                                    decoration: BoxDecoration(
-                                      color: ZT.ink.withValues(alpha: 0.6),
-                                      shape: BoxShape.circle,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          // 已选附件区(卡片内部上方):图片大缩略图 + 文件卡片 + 一行小字
+          ValueListenableBuilder<List<({String name, String path, int size})>>(
+            valueListenable: _pendingFiles,
+            builder: (context, files, _) =>
+                ValueListenableBuilder<List<_StagedImage>>(
+              valueListenable: _pendingImages,
+              builder: (context, images, _) {
+                if (files.isEmpty && images.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                final total = files.fold<int>(0, (a, f) => a + f.size) +
+                    images.fold<int>(
+                        0, (a, i) => a + i.activeSize(_compressImages));
+                final preparing = images.where((i) => i.compressing).length;
+                final dpr = MediaQuery.devicePixelRatioOf(context);
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // 已选图片:96px 大缩略图横向滚动,点开全屏预览,
+                      // 长按拖动排序,右上角深色圆底 × 移除
+                      if (images.isNotEmpty)
+                        SizedBox(
+                          height: 96,
+                          child: ReorderableListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: images.length,
+                            onReorderItem: (oldIndex, newIndex) {
+                              final next = [...images];
+                              final moved = next.removeAt(oldIndex);
+                              next.insert(newIndex, moved);
+                              _pendingImages.value = next;
+                            },
+                            itemBuilder: (context, i) =>
+                                ReorderableDragStartListener(
+                              key: ValueKey(images[i].path),
+                              index: i,
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Stack(children: [
+                                  GestureDetector(
+                                    onTap: () => showChatImageViewer(context,
+                                        [for (final im in images) im.path],
+                                        initialIndex: i),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(16),
+                                      child: chatImageThumb(images[i].path,
+                                          size: 96,
+                                          cacheWidth: (96 * dpr).round()),
                                     ),
-                                    child: Icon(Icons.close_rounded, size: 13, color: ZT.onInk),
                                   ),
-                                ),
+                                  Positioned(
+                                    top: 6,
+                                    right: 6,
+                                    child: GestureDetector(
+                                      onTap: () {
+                                        final next = [...images]
+                                          ..removeAt(i);
+                                        _pendingImages.value = next;
+                                      },
+                                      child: Container(
+                                        width: 24,
+                                        height: 24,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: ZT.ink
+                                              .withValues(alpha: 0.65),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(Icons.close_rounded,
+                                            size: 15, color: ZT.onInk),
+                                      ),
+                                    ),
+                                  ),
+                                ]),
                               ),
-                            ]),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                    // 右端 + 继续添加
-                    GestureDetector(
-                      onTap: _pickImagesFromGallery,
-                      child: Container(
-                        width: 64,
-                        height: 64,
-                        decoration: BoxDecoration(
-                          color: ZT.surface,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: ZT.edge, width: 1.2),
+                      if (images.isNotEmpty && files.isNotEmpty)
+                        const SizedBox(height: 8),
+                      // 已选文件:图标 + 名字 + 大小 + ×,横向滚动
+                      if (files.isNotEmpty)
+                        SizedBox(
+                          height: 40,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: files.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (context, i) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              decoration: ShapeDecoration(
+                                color: ZT.surfaceSoft,
+                                shape: StadiumBorder(
+                                    side: ZT.inkSide(w: 1.2)),
+                              ),
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.insert_drive_file_rounded,
+                                        size: 15, color: ZT.aqua),
+                                    const SizedBox(width: 6),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                          maxWidth: 160),
+                                      child: Text(
+                                          '${files[i].name} · ${UploadTask.formatBytes(files[i].size)}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: ZT.ink)),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    GestureDetector(
+                                      onTap: () {
+                                        final next = [...files]
+                                          ..removeAt(i);
+                                        _pendingFiles.value = next;
+                                      },
+                                      child: Icon(Icons.close_rounded,
+                                          size: 14, color: ZT.inkSoft),
+                                    ),
+                                  ]),
+                            ),
+                          ),
                         ),
-                        child: Icon(Icons.add_rounded, size: 24, color: ZT.inkSoft),
-                      ),
-                    ),
-                  ]),
-                ),
-              ]),
-            );
-          },
-        ),
-        // 暂存区发送按钮:有附件就出现,点它调 _send() 才开始传(输入框箭头键保留,
-        // 两处都能发)。文案带数量和总大小;图片还在后台压缩时也能点,未压好的
-        // 用原图,旁边小字提示正在准备几张。
-        ValueListenableBuilder<List<({String name, String path, int size})>>(
-          valueListenable: _pendingFiles,
-          builder: (context, files, _) => ValueListenableBuilder<List<_StagedImage>>(
-            valueListenable: _pendingImages,
-            builder: (context, images, _) {
-              if (files.isEmpty && images.isEmpty) return const SizedBox.shrink();
-              final count = files.length + images.length;
-              final total = files.fold<int>(0, (a, f) => a + f.size) +
-                  images.fold<int>(0, (a, i) => a + i.activeSize(_compressImages));
-              final preparing = images.where((i) => i.compressing).length;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  GestureDetector(
-                    onTap: _send,
-                    child: Container(
-                      height: 46,
-                      alignment: Alignment.center,
-                      decoration: ShapeDecoration(
-                        color: ZT.primary,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(ZT.radiusButton),
-                          side: ZT.inkSide(w: 1.8, color: ZT.primary),
+                      // 一行小字:计数/总大小/压缩准备提示 + 紧凑压缩开关。
+                      // 图片还在后台压缩时也能点发送,未压好的用原图。
+                      Row(children: [
+                        Expanded(
+                          child: Text(
+                            [
+                              if (images.isNotEmpty)
+                                '${images.length}/$kMaxStagedImages',
+                              if (files.isNotEmpty) '${files.length} 个文件',
+                              '共 ${UploadTask.formatBytes(total)}',
+                              if (preparing > 0)
+                                '正在准备 $preparing 张图片…',
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                TextStyle(fontSize: 11.5, color: ZT.inkFaint),
+                          ),
                         ),
-                        shadows: ZT.hard(dx: 2.5, dy: 2.5),
-                      ),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.send_rounded,
-                            size: 18,
-                            color: ZT.palette.neoShadow ? ZT.ink : ZT.onInk),
-                        const SizedBox(width: 8),
-                        Text('发送 · $count 个附件 · ${UploadTask.formatBytes(total)}',
-                            style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                                color: ZT.palette.neoShadow ? ZT.ink : ZT.onInk)),
+                        if (images.isNotEmpty) ...[
+                          Text(_compressImages ? '压缩 · 长边 2048' : '原图',
+                              style: TextStyle(
+                                  fontSize: 11.5, color: ZT.inkFaint)),
+                          Switch(
+                            value: _compressImages,
+                            onChanged: _setCompressImages,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                          ),
+                        ],
                       ]),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          // 卡片内部下方一行:+ 附件 / 无边框输入框 / 圆形发送键
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 2, 6, 6),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              IconButton(
+                tooltip: '添加附件(图片/拍照/文件)',
+                onPressed: _showAttachSheet,
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 40, minHeight: 40),
+                icon: Icon(Icons.add_rounded, size: 26, color: ZT.inkSoft),
+              ),
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  minLines: 1,
+                  maxLines: 5,
+                  textInputAction: TextInputAction.newline,
+                  style: TextStyle(
+                      fontSize: 16, fontFamily: ZT.sans, color: ZT.ink),
+                  decoration: InputDecoration(
+                    hintText: '让它干活…',
+                    hintStyle: TextStyle(
+                        fontSize: 16,
+                        fontFamily: ZT.sans,
+                        color: ZT.inkFaint),
+                    filled: false,
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 4, vertical: 10),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              // 逐字刷新:不依赖页面重建;再叠一层监听已选附件——只选图
+              // 不输字时,单靠 _input 不会重建按钮,发送键会一直灰着。
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _input,
+                builder: (context, value, _) =>
+                    ValueListenableBuilder<List<_StagedImage>>(
+                  valueListenable: _pendingImages,
+                  builder: (context, images, _) => ValueListenableBuilder<
+                      List<({String name, String path, int size})>>(
+                    valueListenable: _pendingFiles,
+                    builder: (context, files, _) => _SendOrStop(
+                      // 断线时 running 可能是冻结的假象(complete 到不了):
+                      // 只认"在线且在跑"
+                      canStop: chat.running &&
+                          app.socket.state == ZSocketState.open,
+                      stopping: _stopping && chat.running,
+                      hasText: value.text.trim().isNotEmpty ||
+                          images.isNotEmpty ||
+                          files.isNotEmpty,
+                      onSend: _send,
+                      onStop: () {
+                        HapticFeedback.mediumImpact();
+                        setState(
+                            () => _stopping = true); // 乐观反馈,不等 CLI 掐断流
+                        app.abort();
+                      },
                     ),
                   ),
-                  if (preparing > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text('正在准备 $preparing 张图片…可先点发送，未压好的用原图',
-                          style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-                    ),
-                ]),
-              );
-            },
-          ),
-        ),
-        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          // + 附件按钮(图片/拍照/文件)
-          IconButton(
-            tooltip: '添加附件(图片/拍照/文件)',
-            onPressed: _showAttachSheet,
-            icon: Icon(Icons.add_rounded, size: 24, color: ZT.inkSoft),
-          ),
-          Expanded(
-            child: TextField(
-              controller: _input,
-              minLines: 1,
-              maxLines: 5,
-              textInputAction: TextInputAction.newline,
-              style: TextStyle(fontSize: 16, fontFamily: ZT.sans, color: ZT.ink),
-              decoration: const InputDecoration(
-                hintText: '让它干活…',
-                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // 逐字刷新:不依赖页面重建;再叠一层监听已选图片——只选图不输字时,
-          // 单靠 _input 不会重建按钮,发送键会一直灰着发不出去。
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: _input,
-            builder: (context, value, _) => ValueListenableBuilder<List<_StagedImage>>(
-              valueListenable: _pendingImages,
-              builder: (context, images, _) => ValueListenableBuilder<
-                  List<({String name, String path, int size})>>(
-                valueListenable: _pendingFiles,
-                builder: (context, files, _) => _SendOrStop(
-                // 断线时 running 可能是冻结的假象(complete 到不了):只认"在线且在跑"
-                canStop: chat.running && app.socket.state == ZSocketState.open,
-                stopping: _stopping && chat.running,
-                hasText: value.text.trim().isNotEmpty ||
-                    images.isNotEmpty ||
-                    files.isNotEmpty,
-                onSend: _send,
-                onStop: () {
-                  HapticFeedback.mediumImpact();
-                  setState(() => _stopping = true); // 乐观反馈:别等 CLI 掐断流才给动静
-                  app.abort();
-                },
                 ),
               ),
-            ),
+            ]),
           ),
         ]),
-      ]),
+      ),
     );
   }
-
   // ---------------------------------------------------------------- 上传队列
 
   /// 发送后输入框上方的总进度条(字节加权,不是按文件个数):
@@ -4074,25 +4070,22 @@ class _SendOrStopState extends State<_SendOrStop> {
       onTap: stopping ? null : widget.onStop,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 90),
-        width: 46,
-        height: 46,
-        transform: Matrix4.translationValues(
-            _pressed ? 2.5 : 0, _pressed ? 2.5 : 0, 0),
-        decoration: ShapeDecoration(
+        width: 40,
+        height: 40,
+        transform: Matrix4.diagonal3Values(
+            _pressed ? 0.92 : 1, _pressed ? 0.92 : 1, 1),
+        transformAlignment: Alignment.center,
+        decoration: BoxDecoration(
           color: ZT.rose,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ZT.radius),
-            side: ZT.inkSide(w: 1.8, color: ZT.rose),
-          ),
-          shadows: _pressed ? const [] : ZT.hard(dx: 2.5, dy: 2.5, color: ZT.rose),
+          shape: BoxShape.circle,
         ),
         child: stopping
             ? SizedBox(
-                width: 18,
-                height: 18,
+                width: 16,
+                height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2.2, color: ZT.onInk),
               )
-            : Icon(Icons.stop_rounded, color: ZT.onInk, size: 26),
+            : Icon(Icons.stop_rounded, color: ZT.onInk, size: 20),
       ),
     );
   }
@@ -4105,26 +4098,22 @@ class _SendOrStopState extends State<_SendOrStop> {
       onTap: enabled ? widget.onSend : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 90),
-        width: 46,
-        height: 46,
-        transform: Matrix4.translationValues(
-            enabled && _pressed ? 2.5 : 0, enabled && _pressed ? 2.5 : 0, 0),
-        decoration: ShapeDecoration(
+        width: 40,
+        height: 40,
+        transform: Matrix4.diagonal3Values(
+            enabled && _pressed ? 0.92 : 1, enabled && _pressed ? 0.92 : 1, 1),
+        transformAlignment: Alignment.center,
+        decoration: BoxDecoration(
           color: enabled ? ZT.primary : ZT.line,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ZT.radius),
-            side: ZT.inkSide(
-                w: 1.8, color: enabled ? ZT.primary : ZT.edge),
-          ),
-          shadows: enabled && !_pressed ? ZT.hard(dx: 2.5, dy: 2.5) : null,
+          shape: BoxShape.circle,
         ),
-        // 发送键:品牌底 + 对比安全的图标色(与 BigButton 同规则:鲜橘底配墨字,
-        // 深底配白字,白字对鲜橘只有 2.66:1 不可用)。
+        // 圆形上箭头发送键:有内容实心高亮,无内容灰色不可点。品牌底 +
+        // 对比安全的图标色(鲜橘底配墨字,深底配白字)。
         child: Icon(Icons.arrow_upward_rounded,
             color: enabled
                 ? (ZT.palette.neoShadow ? ZT.ink : ZT.onInk)
                 : ZT.inkFaint,
-            size: 24),
+            size: 22),
       ),
     );
   }

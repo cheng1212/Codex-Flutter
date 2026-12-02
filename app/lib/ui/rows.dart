@@ -189,7 +189,7 @@ Widget _viewerDataImage(String uri) {
 }
 
 /// 用户气泡里的图片:一张一张独立块(对齐 zremote imageBlocks 微信式编排)——
-/// 等比显示、无边框无底色,竖图高 300 封顶收窄,横图随宽等比;
+/// 等比显示、无边框无底色,竖图高 340 封顶收窄,横图随宽等比;
 /// 点任意一张画廊滑动看全部。
 class _UserImageCard extends StatelessWidget {
   final List<String> images;
@@ -198,7 +198,7 @@ class _UserImageCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maxW = MediaQuery.of(context).size.width * 0.82;
+    final maxW = MediaQuery.of(context).size.width * 0.88;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
@@ -209,9 +209,9 @@ class _UserImageCard extends StatelessWidget {
             child: GestureDetector(
               onTap: () => showChatImageViewer(context, images, initialIndex: i),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(16),
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxW, maxHeight: 300),
+                  constraints: BoxConstraints(maxWidth: maxW, maxHeight: 340),
                   child: _chatImageAuto(images[i]),
                 ),
               ),
@@ -221,7 +221,7 @@ class _UserImageCard extends StatelessWidget {
     );
   }
 
-  /// 等比回显:约束内 contain(竖图高 300 封顶,横图随宽等比),不裁剪。
+  /// 等比回显:约束内 contain(竖图高 340 封顶,横图随宽等比),不裁剪。
   Widget _chatImageAuto(String uri) {
     // 文件路径:乐观行是本地副本,历史行是服务端路径——后者经回显映射
     // 换成本地副本再读,没映射的(别的设备发的图)读不到走占位。
@@ -636,6 +636,15 @@ class _MiniCopyButtonState extends State<MiniCopyButton> {
   }
 }
 
+/// 只发附件不写字时自动补的默认指令(与 chat_page 的 _send 三种文案一致)。
+/// 这句话仍照常发给模型,只是图片消息在界面上不露出来——只显示图片,
+/// 和 Muse / ChatGPT 的图片消息一样。用户自己打的文字不受影响。
+const Set<String> kAutoAttachmentInstructions = {
+  '请查看我上传的图片，并确认你能打开它们。',
+  '请查看我上传的文件，并确认你能打开它们。',
+  '请查看我上传的图片和文件，并确认你能打开它们。',
+};
+
 /// 用户消息:右侧气泡。纯文字 = ink 深色气泡;
 /// 带图片 = 白卡即气泡(无深色底/描边,参考 zremote),文字另起 ink 小气泡。
 class UserBubble extends StatefulWidget {
@@ -665,15 +674,18 @@ class _UserBubbleState extends State<UserBubble> {
         ),
       );
 
-  Widget _sending() => Row(mainAxisSize: MainAxisSize.min, children: [
+  Widget _sending({Color? color}) => Row(mainAxisSize: MainAxisSize.min, children: [
         SizedBox(
           width: 9,
           height: 9,
-          child: CircularProgressIndicator(strokeWidth: 1.6, color: ZT.onInk),
+          child: CircularProgressIndicator(
+              strokeWidth: 1.6, color: color ?? ZT.onInk),
         ),
         const SizedBox(width: 5),
         Text('发送中',
-            style: TextStyle(fontSize: 12, color: ZT.onInk.withValues(alpha: 0.8))),
+            style: TextStyle(
+                fontSize: 12,
+                color: (color ?? ZT.onInk).withValues(alpha: 0.8))),
       ]);
 
   Widget _inkChild() => Column(
@@ -730,7 +742,10 @@ class _UserBubbleState extends State<UserBubble> {
         ),
       );
     }
-    // 图片消息:白卡直接当气泡,外面不再套深色底
+    // 图片消息:白卡直接当气泡,外面不再套深色底。内容正好是自动补的
+    // 默认指令时只显示图片,不挂文字气泡和复制按钮(pending 指示保留)。
+    final hideAutoText =
+        kAutoAttachmentInstructions.contains(widget.row.content);
     return Align(
       alignment: Alignment.centerRight,
       child: Opacity(
@@ -742,7 +757,8 @@ class _UserBubbleState extends State<UserBubble> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _UserImageCard(widget.row.images),
-              if (widget.row.content.isNotEmpty || widget.row.pending) ...[
+              if (!hideAutoText &&
+                  (widget.row.content.isNotEmpty || widget.row.pending)) ...[
                 const SizedBox(height: 6),
                 Container(
                   constraints: BoxConstraints(
@@ -753,6 +769,9 @@ class _UserBubbleState extends State<UserBubble> {
                 ),
                 if (widget.row.content.isNotEmpty)
                   Align(alignment: Alignment.centerRight, child: MiniCopyButton(text: widget.row.content)),
+              ] else if (hideAutoText && widget.row.pending) ...[
+                const SizedBox(height: 6),
+                _sending(color: ZT.inkFaint),
               ],
             ],
           ),
