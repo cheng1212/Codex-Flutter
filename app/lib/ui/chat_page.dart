@@ -2817,9 +2817,9 @@ class _ChatPageState extends State<ChatPage> {
                       child: ReorderableListView.builder(
                         scrollDirection: Axis.horizontal,
                         itemCount: images.length,
-                        onReorder: (oldIndex, newIndex) {
+                        onReorderItem: (oldIndex, newIndex) {
                           final next = [...images];
-                          if (newIndex > oldIndex) newIndex -= 1;
+
                           final moved = next.removeAt(oldIndex);
                           next.insert(newIndex, moved);
                           _pendingImages.value = next;
@@ -4130,3 +4130,5 @@ class _QuickTile extends StatelessWidget {
     );
   }
 }
+
+

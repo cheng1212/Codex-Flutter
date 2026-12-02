@@ -136,8 +136,8 @@ export function cleanupExpiredUploads(dataDir: string, now = Date.now()): number
     if (!st.isDirectory()) continue;
     const meta = readMeta(dataDir, name);
     const born = meta ? meta.createdAt : st.mtimeMs;
-    const done = meta?.status === 'complete';
-    if (!done && now - born > UPLOAD_TTL_MS) {
+
+    if (now - born > UPLOAD_TTL_MS) {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
         removed++;
@@ -209,7 +209,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
     const body = (req.body ?? {}) as { fileName?: unknown; size?: unknown; sha256?: unknown; kind?: unknown; mimeType?: unknown };
     const fileName = sanitizeFileName(String(body.fileName ?? 'file'));
     const size = Number(body.size);
-    if (!Number.isFinite(size) || size <= 0 || size > kMaxUploadBytes) {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > kMaxUploadBytes) {
       return reply.code(400).send({ error: size > kMaxUploadBytes ? `文件是 ${(size / (1024 * 1024 * 1024)).toFixed(2)}GB,单个文件最大 1GB` : '文件大小非法(需大于 0 且不超过 1GB)' });
     }
     const totalChunks = Math.ceil(size / kUploadChunkBytes);
@@ -368,11 +368,10 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
       fs.renameSync(part, target);
     } catch {
       // 跨盘 rename 失败时退回拷贝(不同挂载点的 upload-tmp 与 cwd)
-      fs.copyFileSync(part, target);
-      fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
-      return { ok: true, path: target, fileName: meta.fileName, size: meta.size };
+      await fs.promises.copyFile(part, target);
+      await fs.promises.unlink(part);
     }
-    fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
+    writeMeta(dataDir, { ...meta, status: 'complete', path: target });
     return { ok: true, path: target, fileName: meta.fileName, size: meta.size };
   });
 

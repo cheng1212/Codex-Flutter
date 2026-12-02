@@ -491,6 +491,9 @@ describe('分块上传 v1(init → chunks → complete,断点续传)', () => {
     const { path: p } = done.json() as { path: string };
     expect(p.startsWith(path.join(cwd, 'uploads'))).toBe(true);
     expect(fs.readFileSync(p).equals(buf)).toBe(true);
+    const repeated = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toEqual(done.json());
     await app.close();
   });
 
