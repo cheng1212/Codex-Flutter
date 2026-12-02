@@ -135,6 +135,16 @@ describe('辅助函数', () => {
   it('isNoiseMessage', () => {
     expect(isNoiseMessage('Reconnecting... 2/5 (unexpected status 401)')).toBe(true);
     expect(isNoiseMessage('unexpected status 401')).toBe(false);
+    // 换模型续聊提醒:非致命,不当红字错误
+    expect(isNoiseMessage("This session was recorded with model `gpt-6.1-sol` but is resuming with `gpt-6-luna`. Consider switching back to `gpt-6.1-sol` as it may affect Codex performance.")).toBe(true);
+  });
+
+  it('换模型续聊警告不产出 error 事件(error 事件与 error item 两条路)', () => {
+    const msg = "This session was recorded with model `gpt-6.1-sol` but is resuming with `gpt-6-luna`. Consider switching back to `gpt-6.1-sol` as it may affect Codex performance.";
+    const m = new CodexTurnMapper({ idPrefix: 't' });
+    expect(m.map({ type: 'error', message: msg } as never)).toEqual([]);
+    expect(m.map({ type: 'item.completed', item: { id: 'e1', type: 'error', message: msg } } as never)).toEqual([]);
+    expect(m.failed).toBe(false);
   });
 
   it('cleanExecOutput:剥 exec_command / apply_patch 输出头,取退出码(实测格式)', () => {

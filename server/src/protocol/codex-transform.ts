@@ -53,11 +53,13 @@ export function todoItemsToPlan(items: { text: string; completed: boolean }[]): 
   });
 }
 
-/** 已知不该当错误怼给用户的提示(实测):重连进度、WebSocket 回落 HTTPS、长线程提醒。 */
+/** 已知不该当错误怼给用户的提示(实测):重连进度、WebSocket 回落 HTTPS、长线程提醒、
+ * 换模型续聊提醒(非致命,回合照常跑;用户自己切的模型,不必红字警告)。 */
 export function isNoiseMessage(message: string): boolean {
   return /^Reconnecting\.\.\./.test(message)
     || /^Falling back from WebSockets to HTTPS/i.test(message)
-    || /^Heads up: Long threads/i.test(message);
+    || /^Heads up: Long threads/i.test(message)
+    || /^This session was recorded with model .+ but is resuming with /i.test(message);
 }
 
 function mcpResultText(item: Extract<ThreadItem, { type: 'mcp_tool_call' }>): string {
