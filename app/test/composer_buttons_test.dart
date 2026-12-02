@@ -20,4 +20,21 @@ void main() {
     // canStop 已由调用方按「在线且在跑」算好;断线时传 false → 不该出停止键
     expect(composerButtonsOf(canStop: false, hasText: true), ComposerButtons.send);
   });
+
+  group('remainingAfterSent:只清已发附件,等待期间新加的保留', () {
+    test('移除已发项,保留新加项', () {
+      expect(remainingAfterSent(['a', 'b', 'c'], ['a', 'b'], (x, y) => x == y), ['c']);
+    });
+    test('重复项只移除已发的个数', () {
+      expect(remainingAfterSent(['a', 'a'], ['a'], (x, y) => x == y), ['a']);
+    });
+    test('已发项不在列表里不报错', () {
+      expect(remainingAfterSent(['x'], ['y'], (x, y) => x == y), ['x']);
+    });
+    test('按身份匹配:同值不同对象不误删', () {
+      final sent = Object();
+      final other = Object();
+      expect(remainingAfterSent([sent, other], [sent], identical), [other]);
+    });
+  });
 }

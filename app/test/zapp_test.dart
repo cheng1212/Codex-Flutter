@@ -440,7 +440,7 @@ void main() {
       'message': 'ok',
     });
     expect(app.chat.pendingPermission, isNull);
-    app.abort();
+    expect(app.abort(), isTrue);
     expect(channel.sent.last, {'type': 'chat.abort', 'sessionId': 's1'});
 
     // 「本会话总是允许」:rememberTool 透传上服务器

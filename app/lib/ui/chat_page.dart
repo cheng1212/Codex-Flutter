@@ -144,6 +144,7 @@ class _ChatPageState extends State<ChatPage> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _cronsOn = false; // 会话里有活跃定时任务时点亮
   bool _stopping = false; // 已点停止、在等 CLI 落定的窗口期(乐观反馈)
+  Timer? _stopTimer; // 停止兜底:超时仍在跑就恢复停止键,允许再按
   String? _thinking; // 思考等级:low/medium/high/off;null = 模型默认(on)
   List<PlanStep>? _stickyPlan; // 计划弹层的粘性缓存:工具行被翻篇也不闪没
   bool _queueExpanded = false; // 排队面板折叠/展开(折叠只显示第一条)
@@ -355,6 +356,7 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   void dispose() {
+    _stopTimer?.cancel();
     app.removeListener(_onApp);
     _input.dispose();
     _pendingImages.dispose();
@@ -584,6 +586,10 @@ class _ChatPageState extends State<ChatPage> {
   /// 先起跑全部上传(队列条实时显示进度),全部就绪后把服务端路径随消息发出,
   /// 失败/暂停的留在队列里给重试,不静默丢附件。
   Future<void> _send() async {
+    if (_sendingAttachments) {
+      showToast(context, '附件发送处理中,请稍候');
+      return;
+    }
     final text = _input.text.trim();
     final stagedImages = List.of(_pendingImages.value);
     final stagedFiles = List.of(_pendingFiles.value);
@@ -598,7 +604,6 @@ class _ChatPageState extends State<ChatPage> {
                 ? '请查看我上传的图片，并确认你能打开它们。'
                 : '请查看我上传的文件，并确认你能打开它们。')
         : text;
-    if (_sendingAttachments) return;
     // >100MB 先确认:本机无移动数据探针,>100MB 一律先问一句(宁可多问,不断流量)。
     final totalBytes = stagedFiles.fold<int>(0, (a, f) => a + f.size) +
         stagedImages.fold<int>(0, (a, i) => a + i.activeSize(_compressImages));
@@ -629,7 +634,7 @@ class _ChatPageState extends State<ChatPage> {
         // 没有附件(或全部起跑失败):按纯文本走老路;空文字且无附件可发时直接返回,
         // 不把空 prompt 发给模型。
         if (effectiveText.isEmpty) return;
-        _sendTextOnly(effectiveText);
+        _sendTextOnly(effectiveText, capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles);
         return;
       }
       // 等全部就绪(中途失败/暂停也落定,不无限等)
@@ -651,21 +656,16 @@ class _ChatPageState extends State<ChatPage> {
       final echoImages = [for (final pair in imagePairs) pair.local];
       final readyCount = filePaths.length + imagePaths.length;
       if (chat.running) {
-        // 正在回复:附件已就绪,整条消息(含路径字段)进队列等回复结束自动推
-        final r = app.enqueue(effectiveText, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
-        if (r == 'duplicate') {
-          showToast(context, '队列里已有相同消息,没有重复加入');
-          return;
-        }
-        _clearComposer();
-        app.noteUploadsReady(readyCount);
-        showToast(context, '已排队,回复结束后自动发送');
+        // 正在回复:与纯文本一致,弹排队/打断二选一(附件已传完,路径随消息走)
+        final consumed = await _showRunConflictDialog(effectiveText, filePaths, imagePaths,
+            echoImages: echoImages, capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles);
+        if (consumed) app.noteUploadsReady(readyCount);
         return;
       }
       final ok = app.sendChat(effectiveText,
           model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
       if (ok) {
-        _clearComposer();
+        _clearSentComposer(sentText: text, sentImages: stagedImages, sentFiles: stagedFiles);
         app.noteUploadsReady(readyCount);
         // 不弹“发送成功”:消息出现在列表里本身就是确认,不用再浮一层。
       } else {
@@ -677,15 +677,19 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 纯文本发送(无附件时 _send 的快路):正在回复则弹排队/打断二选一。
-  void _sendTextOnly(String text) {
+  void _sendTextOnly(String text,
+      {required String capturedText,
+      List<_StagedImage> sentImages = const [],
+      List<({String name, String path, int size})> sentFiles = const []}) {
     if (chat.running) {
-      _showRunConflictDialog(text, const [], const []);
+      _showRunConflictDialog(text, const [], const [],
+          capturedText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
       return;
     }
     _stopping = false;
     final ok = app.sendChat(text, model: _model, permissionMode: _mode, thinking: _thinking);
     if (ok) {
-      _clearComposer();
+      _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
     } else {
       showToast(context, '发送失败:原文已留在输入框');
     }
@@ -713,24 +717,35 @@ class _ChatPageState extends State<ChatPage> {
     return go == true;
   }
 
-  /// 清空输入区(发出去或已入队后调用)。
-  void _clearComposer() {
-    _input.clear();
-    _pendingImages.value = const [];
-    _pendingFiles.value = const [];
+  /// 只清掉已发出的那部分:上传等待期间用户新打的字/新选的附件保留。
+  /// 文本:当前输入与发送时捕获一致才清,改过就整段保留。
+  /// 附件:按身份(图片)/值(文件)逐个移除已发的,新加的留下。
+  void _clearSentComposer(
+      {required String sentText,
+      List<_StagedImage> sentImages = const [],
+      List<({String name, String path, int size})> sentFiles = const []}) {
+    if (_input.text.trim() == sentText) _input.clear();
+    if (sentImages.isNotEmpty) {
+      _pendingImages.value = remainingAfterSent(_pendingImages.value, sentImages, identical);
+    }
+    if (sentFiles.isNotEmpty) {
+      _pendingFiles.value = remainingAfterSent(_pendingFiles.value, sentFiles, (a, b) => a == b);
+    }
     HapticFeedback.lightImpact();
-    FocusScope.of(context).unfocus(); // 收起键盘,别压着半屏看回复
-  }
-
-  /// 先执行 [action],再清空输入区(发出去或已入队后调用)。
-  void _consumeComposer(VoidCallback action) {
-    action();
-    _clearComposer();
+    // 输入区真空了才收键盘;还有新内容就别打断用户继续打字
+    if (_input.text.isEmpty && _pendingImages.value.isEmpty && _pendingFiles.value.isEmpty) {
+      FocusScope.of(context).unfocus();
+    }
   }
 
   /// 正在回复时点发送:中央弹窗二选一——排队(等回复结束自动推)或立即发送(打断当前)。
   /// 附件已在 _send 里传完(路径字段随消息进队),这里只处理文本与路径字段。
-  Future<void> _showRunConflictDialog(String text, List<String> filePaths, List<String> imagePaths, {List<String> echoImages = const []}) async {
+  /// 返回消息是否已被消费(排队/发出);取消或重复入队返回 false,输入区原样保留。
+  Future<bool> _showRunConflictDialog(String text, List<String> filePaths, List<String> imagePaths,
+      {List<String> echoImages = const [],
+      required String capturedText,
+      List<_StagedImage> sentImages = const [],
+      List<({String name, String path, int size})> sentFiles = const []}) async {
     final choice = await showDialog<String>(
       context: context,
       barrierDismissible: true,
@@ -747,27 +762,31 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    if (!mounted || choice == null) return;
+    if (!mounted || choice == null) return false;
     if (choice == 'queue') {
       final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
       if (r == 'duplicate') {
         showToast(context, '队列里已有相同消息,没有重复加入');
-        return;
+        return false;
       }
-      _consumeComposer(() {});
+      _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
       showToast(context, '已排队,回复结束后自动发送');
+      return true;
     } else if (choice == 'now') {
       // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
       final ok = await app.interruptAndSend(text,
           model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
-      if (!mounted) return;
+      if (!mounted) return false;
       if (ok) {
-        _consumeComposer(() {});
+        _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
         showToast(context, '正在打断当前回复…');
+        return true;
       } else {
         showToast(context, '发送失败:原文已留在输入框');
+        return false;
       }
     }
+    return false;
   }
 
   /// 附件入口弹层:拍照 / 相册 / 文件 三选一(点选即执行)。
@@ -2988,7 +3007,19 @@ class _ChatPageState extends State<ChatPage> {
                         HapticFeedback.mediumImpact();
                         setState(
                             () => _stopping = true); // 乐观反馈,不等 CLI 掐断流
-                        app.abort();
+                        if (!app.abort()) {
+                          // 指令没发出去:立刻恢复停止键并把原因告诉用户,可重试
+                          setState(() => _stopping = false);
+                          showToast(context, app.error ?? '停止失败,请稍后再按');
+                          return;
+                        }
+                        // 兜底:服务端约 6s 强制收尾,10s 后仍在跑就恢复停止键
+                        _stopTimer?.cancel();
+                        _stopTimer = Timer(const Duration(seconds: 10), () {
+                          if (mounted && _stopping && chat.running) {
+                            setState(() => _stopping = false);
+                          }
+                        });
                       },
                     ),
                   ),
@@ -4036,6 +4067,17 @@ enum ComposerButtons {
 /// - [canStop] = 在线且在跑(断线时 running 可能是冻结假象,不认);
 /// - 运行中只要有输入就给发送键——否则用户打了字/选了图却没有入口发出去
 ///   (原来运行中整个按钮被停止键取代,排队/插话功能等于摸不到)。
+/// 从当前暂存列表里移除已发出的项(每个已发项只移除一个匹配),其余保留。
+/// 发送等待期间新加的附件不在 [sent] 里,不会被误删。
+List<T> remainingAfterSent<T>(List<T> current, List<T> sent, bool Function(T, T) same) {
+  final remaining = List<T>.of(current);
+  for (final item in sent) {
+    final idx = remaining.indexWhere((e) => same(e, item));
+    if (idx >= 0) remaining.removeAt(idx);
+  }
+  return remaining;
+}
+
 ComposerButtons composerButtonsOf({required bool canStop, required bool hasText}) {
   if (!canStop) return ComposerButtons.send;
   return hasText ? ComposerButtons.sendAndStop : ComposerButtons.stop;

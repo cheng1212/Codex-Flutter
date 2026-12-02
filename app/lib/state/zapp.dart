@@ -1392,19 +1392,22 @@ class ZApp extends ChangeNotifier {
     }
   }
 
-  void abort() {
+  /// 返回停止指令是否真的发出去;失败时 error 带原因,页面据此恢复停止键。
+  bool abort() {
     final sid = currentSessionId;
     if (sid == null) {
       // 原来这里静默 return:用户点了没反应也查不到原因
       error = '停止失败:当前没有打开的会话';
       notifyListeners();
-      return;
+      return false;
     }
     try {
       _socket.abort(sid);
+      return true;
     } on Object {
       error = '停止失败:连接未就绪(正在自动重连),请稍后再按';
       notifyListeners();
+      return false;
     }
   }
 
