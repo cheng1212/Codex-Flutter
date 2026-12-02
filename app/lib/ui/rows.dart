@@ -557,7 +557,7 @@ class _CodeBlockState extends State<_CodeBlock> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                     letterSpacing: 0.8,
                     color: ZT.onInk.withValues(alpha: 0.55),
                   ),
@@ -876,7 +876,7 @@ class _ReasoningCardState extends State<ReasoningCard> {
                   Text('思考过程',
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w600,
                         color: ZT.grape,
                         letterSpacing: 0.4,
                       )),
@@ -1003,7 +1003,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w600,
                         color: accent == ZT.aqua ? ZT.ink : accent,
                         fontFamily: ZT.mono,
                       ),
@@ -1130,7 +1130,7 @@ class _DiffView extends StatelessWidget {
         Text('输出(diff)',
             style: TextStyle(
                 fontSize: 12,
-                fontWeight: FontWeight.w900,
+                fontWeight: FontWeight.w700,
                 letterSpacing: 1.2,
                 color: ZT.inkFaint)),
         const SizedBox(height: 3),
@@ -1179,7 +1179,7 @@ class _MonoSection extends StatelessWidget {
           Text(title,
               style: TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w900,
+                  fontWeight: FontWeight.w700,
                   letterSpacing: 1.2,
                   color: ZT.inkFaint)),
           const SizedBox(height: 3),
@@ -1469,7 +1469,7 @@ class _PlanPanelState extends State<PlanPanel> {
                   Text('执行计划 · $completed/${widget.steps.length}',
                       style: TextStyle(
                           fontSize: 13,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           fontFamily: ZT.mono)),
                   const Spacer(),
                   Icon(_open ? Icons.expand_less : Icons.expand_more,

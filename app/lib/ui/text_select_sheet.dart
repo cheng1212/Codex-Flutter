@@ -24,8 +24,8 @@ Future<void> showTextSelectSheet(
     backgroundColor: ZT.bg,
     isScrollControlled: true,
     shape: RoundedRectangleBorder(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-      side: BorderSide(color: ZT.edge, width: 1.2),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      side: BorderSide(color: ZT.edge, width: 1),
     ),
     builder: (_) => _TextSelectSheet(title: title, text: text),
   );
@@ -56,7 +56,7 @@ class _TextSelectSheet extends StatelessWidget {
                 child: Text(title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               _CopyAllButton(text: text),
               const SizedBox(width: 4),
@@ -137,7 +137,7 @@ class _CopyAllButtonState extends State<_CopyAllButton> {
           size: 15, color: _copied ? ZT.aquaText : ZT.primaryText),
       label: Text(_copied ? '已复制' : '复制全部',
           style: TextStyle(
-              fontSize: 12, fontWeight: FontWeight.w800,
+              fontSize: 12, fontWeight: FontWeight.w600,
               color: _copied ? ZT.aquaText : ZT.primaryText)),
       style: TextButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 8),

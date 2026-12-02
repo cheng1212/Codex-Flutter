@@ -73,7 +73,7 @@ class _UsagePageState extends State<UsagePage> {
     return Scaffold(
       backgroundColor: ZT.bg,
       appBar: AppBar(
-        title: const Text('用量信息', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+        title: Text('用量信息', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
         actions: [
           IconButton(
             tooltip: '刷新',
@@ -146,7 +146,7 @@ class _UsagePageState extends State<UsagePage> {
             child: Row(children: [
               Icon(Icons.calendar_month_rounded, size: 16, color: ZT.primary),
               const SizedBox(width: 7),
-              const Text('时间范围', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+              const Text('时间范围', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
               const Spacer(),
               Text(_rangeTitle, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               AnimatedRotation(
@@ -206,7 +206,7 @@ class _UsagePageState extends State<UsagePage> {
         child: Text(c.label,
             style: TextStyle(
                 fontSize: 13,
-                fontWeight: selected ? FontWeight.w900 : FontWeight.w600,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                 color: selected ? ZT.ink : ZT.inkSoft)),
       ),
     );
@@ -243,7 +243,7 @@ class _UsagePageState extends State<UsagePage> {
           Text(selected ? _rangeTitle : '自定义',
               style: TextStyle(
                   fontSize: 13,
-                  fontWeight: selected ? FontWeight.w900 : FontWeight.w600,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                   color: selected ? ZT.ink : ZT.inkSoft)),
         ]),
       ),
@@ -261,7 +261,7 @@ class _UsagePageState extends State<UsagePage> {
         child: Row(children: [
           Icon(Icons.category_rounded, size: 15, color: ZT.aqua),
           const SizedBox(width: 7),
-          const Text('模型', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+          const Text('模型', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           const Spacer(),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -285,8 +285,8 @@ class _UsagePageState extends State<UsagePage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Container(
@@ -299,7 +299,7 @@ class _UsagePageState extends State<UsagePage> {
               Icon(Icons.category_rounded, size: 18, color: ZT.aqua),
               const SizedBox(width: 8),
               const Expanded(
-                  child: Text('模型类型', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+                  child: Text('模型类型', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
               IconButton(
                 tooltip: '关闭',
                 icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
@@ -358,13 +358,13 @@ class _UsagePageState extends State<UsagePage> {
         Row(children: [
           Icon(Icons.trending_up_rounded, size: 16, color: ZT.primary),
           const SizedBox(width: 7),
-          const Text('总览', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+          const Text('总览', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           const Spacer(),
           Text('$_rangeTitle · 更新于 $updated', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
         const SizedBox(height: 10),
         Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
-          Text(formatTokens(total), style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: ZT.ink)),
+          Text(formatTokens(total), style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700, color: ZT.ink)),
           const SizedBox(width: 8),
           Text('tokens', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.inkSoft)),
         ]),
@@ -420,7 +420,7 @@ class _UsagePageState extends State<UsagePage> {
         Text(value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink)),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ZT.ink)),
       ]),
     );
   }
@@ -478,7 +478,7 @@ class _UsagePageState extends State<UsagePage> {
     return Row(children: [
       Icon(Icons.bar_chart_rounded, size: 16, color: ZT.grape),
       const SizedBox(width: 7),
-      const Text('每日用量(tokens)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+      const Text('每日用量(tokens)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
     ]);
   }
 
@@ -509,7 +509,7 @@ class _UsagePageState extends State<UsagePage> {
         Row(children: [
           Icon(Icons.donut_small_rounded, size: 16, color: ZT.aqua),
           const SizedBox(width: 7),
-          const Text('模型明细', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+          const Text('模型明细', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           const Spacer(),
           Text('${models.length} 个模型', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         ]),
@@ -575,10 +575,10 @@ class _UsagePageState extends State<UsagePage> {
           child: Text(m.modelId,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ZT.ink, fontFamily: ZT.mono)),
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: ZT.ink, fontFamily: ZT.mono)),
         ),
         const SizedBox(width: 8),
-        Text(formatTokens(m.totalTokens), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: ZT.ink)),
+        Text(formatTokens(m.totalTokens), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.ink)),
         const SizedBox(width: 8),
         SizedBox(
           width: 42,

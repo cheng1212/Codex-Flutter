@@ -56,7 +56,7 @@ class _TasksSheetState extends State<TasksSheet> {
               Icon(Icons.checklist_rounded, size: 18, color: ZT.primary),
               const SizedBox(width: 8),
               const Expanded(
-                  child: Text('任务中心', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+                  child: Text('任务中心', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
               IconButton(
                 tooltip: '关闭',
                 icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
@@ -99,17 +99,17 @@ class _TasksSheetState extends State<TasksSheet> {
         Icon(icon, size: 17, color: color),
         const SizedBox(width: 4),
         Text(label,
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: color)),
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: color)),
         if (count > 0) ...[
           const SizedBox(width: 4),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
             decoration: ShapeDecoration(
-              color: ZT.primary.withValues(alpha: 0.12),
+              color: ZT.primaryTint,
               shape: const StadiumBorder(),
             ),
             child: Text('$count',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.primaryText)),
           ),
         ],
       ]),

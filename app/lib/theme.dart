@@ -70,6 +70,8 @@ class ZPalette {
   final Color? surfaceMuted; // 弱化面(中性徽章/禁用底);null = 回落 surfaceHi
   final Color? primaryPressed; // 主操作按压态;null = 回落 primaryDeep
   final Color? onBrand; // 品牌填充上的文字(浅=白,深=深棕);null = 回落 onInk
+  final Color? primaryTint; // 橙色浅底(选中态);null = 回落 primary 12% 透明
+  final Color? primaryBorder; // 橙色边框(选中态描边);null = 回落 primary
 
   const ZPalette({
     required this.bg,
@@ -104,6 +106,8 @@ class ZPalette {
     this.surfaceMuted,
     this.primaryPressed,
     this.onBrand,
+    this.primaryTint,
+    this.primaryBorder,
   });
 }
 
@@ -130,84 +134,81 @@ const ZPalette kZCream = ZPalette(
   cardBorderWidth: 0,
 );
 
-/// 柑橘晨光 Citrus Dawn 2.0:奶油底 + 蜜橘装饰 + 品牌操作橘,细描边无硬影。
-/// 浅色:canvas #FFF6E9 / surface #FFFCF5 / surfaceRaised #FFFFFF /
-/// surfaceSoft #FFF3DE / surfaceMuted #F5EBDD;文字 #241C15/#5C5044/#7A6853;
-/// line #E8DCC8 / lineStrong #D6C3A7 / controlBorder #9A7F60;
-/// brandAccent #FF6B1A(只做装饰/进度/图标,不放白字)/ brandAction #B84300 /
-/// brandPressed #963700 / onBrand #FFFFFF / brandTint #FFE4CF。
-/// 状态色统一见 [ZStatus]:running #08756B / done #287A43 / failed #B4232A /
-/// queued #805900(底 #FFF1C2,填充仍用 lemon #FFC93C 配墨字)/
-/// thinking #5B3FD6。旧版墨线硬影/1.6px 描边/14 圆角已按简报废止。
+/// 柑橘工坊 Citrus Atelier 浅色:暖米白底 + 品牌橙克制点缀 + 深墨文字。
+/// bg #F7F5F0 / surface #FFFEFA / surfaceHi #F1EEE7 / surfaceRaised #FFFDF8 /
+/// ink #24231F / inkSoft #77736A / inkFaint #A29C90 / edge #E7E2D8 /
+/// line #EEEAE2 / primary #E96D28 / primaryPressed #D85C1C /
+/// primaryTint #FFF0E5 / primaryBorder #F3C7A9 / primaryTextSafe #B95120。
+/// 状态语义:aqua=成功 #16866B、lemon=等待 #B77A25、rose=失败 #C94C4C;
+/// 运行中蓝 #337BC5 只在 [ZStatus] 出现。小字用 Deep 深变体保对比度。
 const ZPalette kZCitrus = ZPalette(
-  bg: Color(0xFFFFF6E9),
-  surface: Color(0xFFFFFCF5),
-  surfaceHi: Color(0xFFFFF3DE),
-  surfaceRaised: Color(0xFFFFFFFF),
-  surfaceMuted: Color(0xFFF5EBDD),
-  ink: Color(0xFF241C15),
-  inkSoft: Color(0xFF5C5044),
-  inkFaint: Color(0xFF7A6853),
-  line: Color(0xFFE8DCC8),
-  lineStrong: Color(0xFFD6C3A7),
-  controlBorder: Color(0xFF9A7F60),
-  edge: Color(0xFFD6C3A7),
-  primary: Color(0xFFFF6B1A),
-  primaryDeep: Color(0xFFB84300),
-  primaryPressed: Color(0xFF963700),
+  bg: Color(0xFFF7F5F0),
+  surface: Color(0xFFFFFEFA),
+  surfaceHi: Color(0xFFF1EEE7),
+  surfaceRaised: Color(0xFFFFFDF8),
+  surfaceMuted: Color(0xFFF0EEE8),
+  ink: Color(0xFF24231F),
+  inkSoft: Color(0xFF77736A),
+  inkFaint: Color(0xFFA29C90),
+  line: Color(0xFFEEEAE2),
+  lineStrong: Color(0xFFE7E2D8),
+  controlBorder: Color(0xFFE7E2D8),
+  edge: Color(0xFFE7E2D8),
+  primary: Color(0xFFE96D28),
+  primaryDeep: Color(0xFFE96D28),
+  primaryPressed: Color(0xFFD85C1C),
+  primaryTint: Color(0xFFFFF0E5),
+  primaryBorder: Color(0xFFF3C7A9),
   onBrand: Color(0xFFFFFFFF),
-  aqua: Color(0xFF08756B),
-  lemon: Color(0xFFFFC93C),
-  rose: Color(0xFFB4232A),
-  grape: Color(0xFF5B3FD6),
-  onInk: Color(0xFFFFF6E9),
-  // 文字安全档 = 统一状态色前景(浅底 ≥4.5:1);lemon 填充 #FFC93C 只配墨字。
-  primaryTextSafe: Color(0xFFB84300),
-  aquaDeep: Color(0xFF08756B),
-  lemonDeep: Color(0xFF805900),
-  roseDeep: Color(0xFFB4232A),
-  grapeDeep: Color(0xFF5B3FD6),
+  aqua: Color(0xFF16866B),
+  lemon: Color(0xFFB77A25),
+  rose: Color(0xFFC94C4C),
+  grape: Color(0xFF6B5CA5),
+  onInk: Color(0xFFFFFFFF),
+  primaryTextSafe: Color(0xFFB95120),
+  aquaDeep: Color(0xFF0F6B54),
+  lemonDeep: Color(0xFF8F5E14),
+  roseDeep: Color(0xFFB03A3A),
+  grapeDeep: Color(0xFF574A8A),
   radius: 16,
   neoShadow: false,
   borderWidth: 1.0,
   cardBorderWidth: 1.0,
 );
 
-/// 柑橘晨光深色 Citrus Dawn Dark(新增):暖深棕,不是科技黑。
-/// darkCanvas #17130F / darkSurface #211A14 / darkSurfaceRaised #2B2119 /
-/// darkSurfaceSoft #30251C / darkSurfaceMuted #1B1611;
-/// darkText #F7EBDD/#D1BFA9/#A18E79;
-/// darkLine #49382A / darkLineStrong #654B36 / darkControlBorder #8B6A4D;
-/// darkBrand #F08A4B / darkBrandPressed #D97338 /
-/// darkOnBrand #24160D(深棕字,不用白字) / darkBrandTint #4B2B1A。
-/// 状态色深色表见 [ZStatus]。
+/// 柑橘工坊深色:中性深灰阶,同布局只换颜色映射。
+/// bg #17191C / surface #202328 / surfaceHi #282D33 / surfaceRaised #30363D /
+/// ink #F1F0EC / inkSoft #AAA9A2 / inkFaint #777B82 / edge·line #373D43 /
+/// primary #FF873F / primaryTint #3B2A20。状态色提亮保对比度。
 const ZPalette kZCitrusDark = ZPalette(
-  bg: Color(0xFF17130F),
-  surface: Color(0xFF211A14),
-  surfaceHi: Color(0xFF30251C),
-  surfaceRaised: Color(0xFF2B2119),
-  surfaceMuted: Color(0xFF1B1611),
-  ink: Color(0xFFF7EBDD),
-  inkSoft: Color(0xFFD1BFA9),
-  inkFaint: Color(0xFFA18E79),
-  line: Color(0xFF49382A),
-  lineStrong: Color(0xFF654B36),
-  controlBorder: Color(0xFF8B6A4D),
-  edge: Color(0xFF654B36),
-  primary: Color(0xFFF08A4B),
-  primaryDeep: Color(0xFFF08A4B),
-  primaryPressed: Color(0xFFD97338),
-  onBrand: Color(0xFF24160D),
-  aqua: Color(0xFF5DD6C4),
-  lemon: Color(0xFFFFD36A),
-  rose: Color(0xFFFF9292),
-  grape: Color(0xFFB7A5FF),
-  onInk: Color(0xFFF7EBDD),
-  primaryTextSafe: Color(0xFFF08A4B),
-  aquaDeep: Color(0xFF5DD6C4),
-  lemonDeep: Color(0xFFFFD36A),
-  roseDeep: Color(0xFFFF9292),
-  grapeDeep: Color(0xFFB7A5FF),
+  bg: Color(0xFF17191C),
+  surface: Color(0xFF202328),
+  surfaceHi: Color(0xFF282D33),
+  surfaceRaised: Color(0xFF30363D),
+  surfaceMuted: Color(0xFF282D33),
+  ink: Color(0xFFF1F0EC),
+  inkSoft: Color(0xFFAAA9A2),
+  inkFaint: Color(0xFF777B82),
+  line: Color(0xFF373D43),
+  lineStrong: Color(0xFF373D43),
+  controlBorder: Color(0xFF373D43),
+  edge: Color(0xFF373D43),
+  primary: Color(0xFFFF873F),
+  primaryDeep: Color(0xFFFF873F),
+  primaryPressed: Color(0xFFE96D28),
+  primaryTint: Color(0xFF3B2A20),
+  primaryBorder: Color(0xFF6B4530),
+  onBrand: Color(0xFF2A1A0E),
+  aqua: Color(0xFF3EC79F),
+  lemon: Color(0xFFE0A83E),
+  rose: Color(0xFFF08080),
+  grape: Color(0xFFA99BFF),
+  onInk: Color(0xFF24231F),
+  primaryTextSafe: Color(0xFFFF9A5C),
+  aquaDeep: Color(0xFF3EC79F),
+  lemonDeep: Color(0xFFE0A83E),
+  roseDeep: Color(0xFFF08080),
+  grapeDeep: Color(0xFFA99BFF),
   radius: 16,
   neoShadow: false,
   borderWidth: 1.0,
@@ -372,14 +373,17 @@ abstract final class ZT {
   static Color get primaryPressed =>
       palette.primaryPressed ?? palette.primaryDeep; // 按压态
   static Color get onBrand => palette.onBrand ?? palette.onInk; // 品牌填充上的文字
+  static Color get primaryTint =>
+      palette.primaryTint ?? palette.primary.withValues(alpha: 0.12); // 橙浅底(选中态)
+  static Color get primaryBorder => palette.primaryBorder ?? palette.primary; // 橙描边
   static Color get aqua => palette.aqua; // 青(运行中)
   static Color get lemon => palette.lemon; // 黄(排队填充/警示底,配墨字)
   static Color get rose => palette.rose; // 红(错误/危险)
   static Color get grape => palette.grape; // 紫(思考)
   static Color get onInk => palette.onInk; // 主色填充上的文字
 
-  /// 危险操作固定色:加深玫红 #B4232A + 白字(6.53:1),深浅模式同值。
-  static Color get danger => const Color(0xFFB4232A);
+  /// 危险操作固定色:#C9473F + 白字,深浅模式同值。
+  static Color get danger => const Color(0xFFC9473F);
   static Color get onDanger => onDarkFill;
 
   /// 浅填充上的深色字(浅=#241C15 / 深=#24160D);深填充上的浅色字(浅=白 / 深=#F7EBDD)。
@@ -401,11 +405,13 @@ abstract final class ZT {
   static double get cardBorderWidth =>
       palette.cardBorderWidth; // 列表卡描边(2.0:1.0)
 
-  // ---- 2.0 圆角 token:小标签 8 / 按钮·输入框 12 / 卡片 16 / 弹窗 20 / 抽屉 24 / 胶囊 999
+  // ---- 圆角 token:小标签 8 / 按钮 12 / 搜索框 14 / 会话卡 16 / 设置卡 18 / 弹窗 22 / 浮层 24 / 胶囊 999
   static const double radiusSm = 8;
   static const double radiusButton = 12;
   static const double radiusCard = 16;
-  static const double radiusDialog = 20;
+  static const double radiusDialog = 22;
+  static const double radiusSearch = 14;
+  static const double radiusSettingsCard = 18;
   static const double radiusDrawer = 24;
   static const double radiusCapsule = 999;
 
@@ -424,6 +430,12 @@ abstract final class ZT {
   /// 旧版纯墨硬阴影已废止;调用点传的 dx/dy/color 仍被尊重(几何/颜色不改),
   /// 但默认不再是墨色实块。
   static List<BoxShadow> hard({double dx = 0, double dy = 2, Color? color}) {
+    // 柑橘工坊:普通组件无硬阴影,只留极轻柔影;隐藏 sticker 主题保留墨线硬影。
+    if (!palette.neoShadow) {
+      return const [
+        BoxShadow(color: Color(0x0F000000), blurRadius: 8, offset: Offset(0, 2)),
+      ];
+    }
     return [
       BoxShadow(
         color: color ?? const Color(0x33241C15),
@@ -499,16 +511,16 @@ abstract final class ZT {
         // 字号 2.0:display 28 / title 22 / titleSmall 18 / bodyLarge 16 /
         // body 14 / label 13 / caption 12;字重只留 400/500/600/700。
         displayLarge: sansStyle.copyWith(
-          fontSize: 28,
+          fontSize: 25,
           fontWeight: FontWeight.w700,
         ),
         titleLarge: sansStyle.copyWith(
-          fontSize: 22,
+          fontSize: 25,
           fontWeight: FontWeight.w700,
         ),
         titleMedium: sansStyle.copyWith(
           fontSize: 18,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
         ),
         titleSmall: sansStyle.copyWith(
           fontSize: 16,
@@ -562,7 +574,7 @@ abstract final class ZT {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(radiusButton),
-          borderSide: BorderSide(width: 2, color: primaryDeep),
+          borderSide: BorderSide(width: 1.5, color: primary),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(radiusButton),
@@ -601,7 +613,7 @@ abstract final class ZT {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: surface,
+        backgroundColor: surfaceRaised,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusDialog),
           side: BorderSide(width: 1, color: lineStrong),
@@ -613,20 +625,35 @@ abstract final class ZT {
         contentTextStyle: sansStyle.copyWith(fontSize: 13, color: inkSoft),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: surface,
+        backgroundColor: surfaceRaised,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(radiusCard)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(radiusDrawer),
+          ),
+        ),
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: surface,
+        indicatorColor: p.primaryTint ?? primary.withValues(alpha: 0.12),
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (states) => TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            fontFamily: sans,
+            color: states.contains(WidgetState.selected)
+                ? (p.primaryTextSafe ?? primaryDeep)
+                : inkSoft,
+          ),
         ),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.selected) ? primaryDeep : inkFaint,
+          (s) => s.contains(WidgetState.selected) ? onBrand : surface,
         ),
         trackColor: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.selected)
-              ? primaryDeep.withValues(alpha: 0.25)
-              : line,
+          (s) => s.contains(WidgetState.selected) ? primary : line,
         ),
+        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
       ),
       progressIndicatorTheme: ProgressIndicatorThemeData(color: primary),
       iconButtonTheme: IconButtonThemeData(
@@ -698,6 +725,7 @@ class HardCard extends StatelessWidget {
   final double shadowDy;
   final Color? borderColor;
   final double? borderWidth;
+  final double? radius; // null = 会话卡圆角 16;设置大卡传 18
 
   const HardCard({
     super.key,
@@ -709,7 +737,8 @@ class HardCard extends StatelessWidget {
     this.shadowDx = 0,
     this.shadowDy = 0,
     this.borderColor,
-    this.borderWidth, // null = 用主题默认(2.0:1.0)
+    this.borderWidth, // null = 用主题默认(1.0)
+    this.radius,
   });
 
   @override
@@ -724,15 +753,15 @@ class HardCard extends StatelessWidget {
           color: color ?? ZT.surface,
           shadows: shadows,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ZT.radiusCard),
+            borderRadius: BorderRadius.circular(radius ?? ZT.radiusCard),
             side: ZT.inkSide(
               w: borderWidth ?? ZT.borderWidth,
-              color: borderColor,
+              color: borderColor ?? ZT.edge,
             ),
           ),
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(ZT.radiusCard),
+          borderRadius: BorderRadius.circular(radius ?? ZT.radiusCard),
           onTap: onTap,
           onLongPress: onLongPress,
           child: Padding(padding: padding, child: child),
@@ -748,58 +777,61 @@ enum ZStatusState { running, done, failed, queued, thinking, idle }
 
 abstract final class ZStatus {
   static ({Color fg, Color bg}) of(ZStatusState state, {bool dark = false}) {
+    // 柑橘工坊状态色:成功 #16866B/底 #E8F4EE、运行 #337BC5/底 #EAF2FC、
+    // 等待 #B77A25/底 #FBF1DF、失败 #C94C4C/底 #FBECEC、中性 #77736A/底 #F0EEE8;
+    // fg 为同色相深变体,保证 12px 小字对比度。深色相应提亮。
     if (dark) {
       return switch (state) {
         ZStatusState.running => (
-          fg: const Color(0xFF5DD6C4),
-          bg: const Color(0xFF173C37),
+          fg: const Color(0xFF7FB3E8),
+          bg: const Color(0xFF1E2E42),
         ),
         ZStatusState.done => (
-          fg: const Color(0xFF8BD99C),
-          bg: const Color(0xFF1F3A2A),
+          fg: const Color(0xFF4CC79A),
+          bg: const Color(0xFF17362B),
         ),
         ZStatusState.failed => (
-          fg: const Color(0xFFFF9292),
-          bg: const Color(0xFF482326),
+          fg: const Color(0xFFF28B8B),
+          bg: const Color(0xFF3D2226),
         ),
         ZStatusState.queued => (
-          fg: const Color(0xFFFFD36A),
-          bg: const Color(0xFF453617),
+          fg: const Color(0xFFE3B45C),
+          bg: const Color(0xFF3A2E18),
         ),
         ZStatusState.thinking => (
-          fg: const Color(0xFFB7A5FF),
-          bg: const Color(0xFF32294D),
+          fg: const Color(0xFF7FB3E8),
+          bg: const Color(0xFF1E2E42),
         ),
         ZStatusState.idle => (
-          fg: const Color(0xFFD1BFA9),
-          bg: const Color(0xFF1B1611),
+          fg: const Color(0xFFAAA9A2),
+          bg: const Color(0xFF282D33),
         ),
       };
     }
     return switch (state) {
       ZStatusState.running => (
-        fg: const Color(0xFF08756B),
-        bg: const Color(0xFFDDF3EE),
+        fg: const Color(0xFF2E6FAE),
+        bg: const Color(0xFFEAF2FC),
       ),
       ZStatusState.done => (
-        fg: const Color(0xFF287A43),
-        bg: const Color(0xFFE5F3E5),
+        fg: const Color(0xFF12705A),
+        bg: const Color(0xFFE8F4EE),
       ),
       ZStatusState.failed => (
-        fg: const Color(0xFFB4232A),
-        bg: const Color(0xFFFCE8E7),
+        fg: const Color(0xFFB83A3A),
+        bg: const Color(0xFFFBECEC),
       ),
       ZStatusState.queued => (
-        fg: const Color(0xFF805900),
-        bg: const Color(0xFFFFF1C2),
+        fg: const Color(0xFF96620F),
+        bg: const Color(0xFFFBF1DF),
       ),
       ZStatusState.thinking => (
-        fg: const Color(0xFF5B3FD6),
-        bg: const Color(0xFFEEE9FF),
+        fg: const Color(0xFF2E6FAE),
+        bg: const Color(0xFFEAF2FC),
       ),
       ZStatusState.idle => (
-        fg: const Color(0xFF5C5044),
-        bg: const Color(0xFFF5EBDD),
+        fg: const Color(0xFF77736A),
+        bg: const Color(0xFFF0EEE8),
       ),
     };
   }
@@ -853,8 +885,9 @@ class StatusChip extends StatelessWidget {
       ),
       decoration: ShapeDecoration(
         color: c.bg,
-        shape: StadiumBorder(
-          side: BorderSide(width: 1, color: c.fg.withValues(alpha: 0.35)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(ZT.radiusSm),
+          side: BorderSide(width: 1, color: c.fg.withValues(alpha: 0.25)),
         ),
       ),
       child: Row(
@@ -870,7 +903,7 @@ class StatusChip extends StatelessWidget {
             label,
             style: TextStyle(
               fontSize: compact ? 12 : 13,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: c.fg,
               fontFamily: ZT.sans,
             ),
@@ -1009,21 +1042,17 @@ class BigButton extends StatelessWidget {
     final fg =
         textColor ??
         (fill.computeLuminance() > 0.25 ? ZT.onLightFill : ZT.onDarkFill);
-    const sink = 2.0;
     final button = _PressSink(
       pressed: enabled,
       onTap: onPressed,
       builder: (pressed) => Container(
-        height: 44,
+        height: 48,
         padding: const EdgeInsets.symmetric(horizontal: 18),
-        transform: Matrix4.translationValues(
-          enabled && pressed ? sink : 0,
-          enabled && pressed ? sink : 0,
-          0,
-        ),
         decoration: ShapeDecoration(
-          color: enabled ? fill : ZT.line,
-          shadows: enabled ? ZT.hard() : null, // 弱硬阴影(0,2),禁用态无影
+          color: !enabled
+              ? ZT.line
+              : (pressed && color == null ? ZT.primaryPressed : fill),
+          shadows: enabled ? ZT.softShadow : null,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(ZT.radiusButton),
             side: BorderSide(width: 1, color: enabled ? fill : ZT.line),
@@ -1041,7 +1070,7 @@ class BigButton extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 14,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 color: enabled ? fg : ZT.inkFaint,
                 fontFamily: ZT.sans,
               ),
@@ -1099,10 +1128,10 @@ AlertDialog zDialog({
 }) {
   final acc = accent ?? ZT.primary;
   return AlertDialog(
-    backgroundColor: ZT.surface,
+    backgroundColor: ZT.surfaceRaised,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(ZT.radiusDialog),
-      side: ZT.inkSide(w: 1, color: acc.withValues(alpha: 0.55)),
+      side: ZT.inkSide(w: 1, color: ZT.edge),
     ),
     titlePadding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
     contentPadding: const EdgeInsets.fromLTRB(18, 12, 18, 6),
@@ -1171,23 +1200,16 @@ Widget dialogAction(
 
 /// 底部弹层顶部把手 + 金色顶线,包一层即有"自家弹层"的样子。
 Widget sheetHandle() {
-  return Column(
-    children: [
-      Container(
-        width: 36,
-        height: 4,
-        margin: const EdgeInsets.only(top: 10, bottom: 4),
-        decoration: BoxDecoration(
-          color: ZT.edge,
-          borderRadius: BorderRadius.circular(99),
-        ),
+  return Center(
+    child: Container(
+      width: 36,
+      height: 4,
+      margin: const EdgeInsets.only(top: 10, bottom: 6),
+      decoration: BoxDecoration(
+        color: ZT.inkFaint.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(99),
       ),
-      Divider(
-        height: 1,
-        thickness: 1.2,
-        color: ZT.primary.withValues(alpha: 0.2),
-      ),
-    ],
+    ),
   );
 }
 

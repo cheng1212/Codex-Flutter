@@ -71,7 +71,7 @@ class CronCard extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: 14.5, fontWeight: FontWeight.w900, color: paused ? ZT.inkFaint : ZT.ink)),
+                    fontSize: 14.5, fontWeight: FontWeight.w700, color: paused ? ZT.inkFaint : ZT.ink)),
           ),
           if (busy)
             const Padding(
@@ -146,8 +146,8 @@ class CronCard extends StatelessWidget {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -161,7 +161,7 @@ class CronCard extends StatelessWidget {
                 child: Text(cronTitleOf('${c['prompt'] ?? ''}'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               IconButton(
                 tooltip: '关闭',
@@ -216,7 +216,7 @@ class CronCard extends StatelessWidget {
       ),
       child: Text(label,
           style: TextStyle(
-              fontSize: 12, fontWeight: bold ? FontWeight.w800 : FontWeight.w600, color: fg)),
+              fontSize: 12, fontWeight: bold ? FontWeight.w600 : FontWeight.w600, color: fg)),
     );
   }
 
@@ -239,7 +239,7 @@ class CronCard extends StatelessWidget {
           Text(label,
               style: TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
                   color: onPrimary ? ZT.ink : color)),
         ]),
       ),
@@ -254,8 +254,8 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
     context: context,
     backgroundColor: ZT.surface,
     shape: RoundedRectangleBorder(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-      side: BorderSide(color: ZT.edge, width: 1.2),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      side: BorderSide(color: ZT.edge, width: 1),
     ),
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setSheetState) {
@@ -276,7 +276,7 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
                 Icon(Icons.history_rounded, size: 18, color: ZT.aqua),
                 const SizedBox(width: 8),
                 Expanded(
-                    child: Text('执行历史', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink))),
+                    child: Text('执行历史', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ZT.ink))),
                 Text('最近 30 条', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
                 IconButton(
                   tooltip: '关闭',
@@ -310,7 +310,7 @@ Future<void> showCronHistory(BuildContext context, ZApp app, String cronId) asyn
                             Text(_localTime('${r['started_at']}'),
                                 style: TextStyle(fontSize: 12, fontFamily: ZT.mono, color: ZT.ink)),
                             const SizedBox(width: 8),
-                            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color)),
+                            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
                             const Spacer(),
                             if ('${r['note'] ?? ''}'.isNotEmpty)
                               Flexible(
@@ -505,7 +505,7 @@ class _AllCronsSheetState extends State<AllCronsSheet> {
             Icon(Icons.alarm_rounded, size: 18, color: ZT.lemonText),
             const SizedBox(width: 8),
             const Expanded(
-                child: Text('定时任务 · 全部会话', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900))),
+                child: Text('定时任务 · 全部会话', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
             IconButton(
               tooltip: '关闭',
               icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),

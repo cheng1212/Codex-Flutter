@@ -162,8 +162,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => TasksSheet(
         app: app,
@@ -267,13 +267,13 @@ class _ChatPageState extends State<ChatPage> {
                       Icon(Icons.account_tree_rounded, size: 18, color: ZT.primary),
                       const SizedBox(width: 8),
                       const Text('执行计划',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                       const Spacer(),
                       if (steps != null)
                         Text('${steps.where((s) => s.completed).length}/${steps.length}',
                             style: TextStyle(
                                 fontSize: 12,
-                                fontWeight: FontWeight.w800,
+                                fontWeight: FontWeight.w600,
                                 color: ZT.primary)),
                     ]),
                     const SizedBox(height: 12),
@@ -777,8 +777,8 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (sheetContext) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -788,7 +788,7 @@ class _ChatPageState extends State<ChatPage> {
             child: Row(children: [
               Icon(Icons.attach_file_rounded, size: 18, color: ZT.primary),
               const SizedBox(width: 8),
-              const Text('添加附件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Text('添加附件', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
               IconButton(
                 tooltip: '关闭',
@@ -946,8 +946,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Container(
@@ -980,8 +980,8 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Container(
@@ -992,7 +992,7 @@ class _ChatPageState extends State<ChatPage> {
               Icon(Icons.shield_rounded, size: 18, color: ZT.lemon),
               SizedBox(width: 8),
               Text('权限模式',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
               IconButton(
                 tooltip: '关闭',
@@ -1140,8 +1140,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: FutureBuilder<({String filename, String markdown})?>(
@@ -1160,7 +1160,7 @@ class _ChatPageState extends State<ChatPage> {
                     child: Text('导出 · $title',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                   ),
                   if (out != null)
                     IconButton(
@@ -1203,8 +1203,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Padding(
@@ -1215,7 +1215,7 @@ class _ChatPageState extends State<ChatPage> {
             Row(children: [
               Icon(Icons.settings_outlined, size: 18, color: ZT.primary),
               const SizedBox(width: 8),
-              const Text('会话设置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Text('会话设置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
               IconButton(
                 tooltip: '关闭',
@@ -1289,8 +1289,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: AnimatedBuilder(
@@ -1333,7 +1333,7 @@ class _ChatPageState extends State<ChatPage> {
                         const SizedBox(width: 8),
                         Text('用量信息',
                             style: TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink)),
+                                fontSize: 16, fontWeight: FontWeight.w700, color: ZT.ink)),
                         const Spacer(),
                         IconButton(
                           tooltip: '关闭',
@@ -1504,7 +1504,7 @@ class _ChatPageState extends State<ChatPage> {
           const SizedBox(width: 5),
           Text(busy ? '压缩中…' : '压缩上下文',
               style: TextStyle(
-                  fontSize: 12, fontWeight: FontWeight.w800,
+                  fontSize: 12, fontWeight: FontWeight.w600,
                   color: busy ? ZT.inkSoft : ZT.onInk)),
         ]),
       ),
@@ -1592,7 +1592,7 @@ class _ChatPageState extends State<ChatPage> {
                   : (ctxTokens > 0 ? '${pct.toStringAsFixed(pct >= 100 ? 0 : 1)}%' : '—'),
               style: TextStyle(
                   fontSize: stale ? 12 : 17,
-                  fontWeight: FontWeight.w900,
+                  fontWeight: FontWeight.w700,
                   color: stale ? ZT.inkFaint : ZT.ink)),
           Text(stale ? '跑一轮后变准' : '窗口占用',
               style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
@@ -1611,7 +1611,7 @@ class _ChatPageState extends State<ChatPage> {
         Text(label, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
         const Spacer(),
         Text(value,
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ZT.ink)),
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: ZT.ink)),
       ]),
     );
   }
@@ -1655,7 +1655,7 @@ class _ChatPageState extends State<ChatPage> {
         Text(value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: ZT.ink)),
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.ink)),
         if (sub != null)
           Text(sub,
               maxLines: 1,
@@ -1672,7 +1672,7 @@ class _ChatPageState extends State<ChatPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
         Text(title,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w900)),
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         ...rows,
       ]),
@@ -1689,7 +1689,7 @@ class _ChatPageState extends State<ChatPage> {
           const Spacer(),
           Text(value,
               style: TextStyle(
-                  fontSize: 13, fontWeight: FontWeight.w800, color: ZT.aqua)),
+                  fontSize: 13, fontWeight: FontWeight.w600, color: ZT.aqua)),
         ]),
         if (fraction != null) ...[
           const SizedBox(height: 4),
@@ -1730,7 +1730,7 @@ class _ChatPageState extends State<ChatPage> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                           fontSize: 18,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           letterSpacing: -0.2)),
                 ),
                 // Token 总量只在会话列表卡片上显示(用户要求聊天页不显示,避免标题拥挤)
@@ -1993,8 +1993,8 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (_) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -2011,7 +2011,7 @@ class _ChatPageState extends State<ChatPage> {
                   child: Text(rowRoleLabel(data),
                       style: TextStyle(
                           fontSize: 12,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           color: ZT.inkSoft))),
               const SizedBox(width: 8),
               Expanded(
@@ -2130,7 +2130,7 @@ class _ChatPageState extends State<ChatPage> {
         onPressed: _exitPicking,
       ),
       title: Text('已选 ${_picked.length} / ${all.length}',
-          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900, color: ZT.ink)),
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: ZT.ink)),
       actions: [
         IconButton(
           tooltip: allPicked ? '取消全选' : '全选',
@@ -2169,7 +2169,7 @@ class _ChatPageState extends State<ChatPage> {
                   const SizedBox(width: 6),
                   Text('复制已选 ${_picked.length} 条',
                       style: TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.w800, color: ZT.onInk)),
+                          fontSize: 13, fontWeight: FontWeight.w600, color: ZT.onInk)),
                 ]),
           ),
         ),
@@ -2293,7 +2293,7 @@ class _ChatPageState extends State<ChatPage> {
         ),
         const SizedBox(width: 8),
         Text('${hits.length} 处',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.inkSoft)),
         IconButton(
           tooltip: '退出搜索',
           icon: const Icon(Icons.close_rounded, size: 20),
@@ -2336,7 +2336,7 @@ class _ChatPageState extends State<ChatPage> {
                   shape: StadiumBorder(side: ZT.inkSide(w: 1)),
                 ),
                 child: Text(h.roleLabel,
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.inkSoft)),
               ),
               const Spacer(),
               InkWell(
@@ -2368,11 +2368,11 @@ class _ChatPageState extends State<ChatPage> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: ShapeDecoration(
-                    color: ZT.primary.withValues(alpha: 0.12),
+                    color: ZT.primaryTint,
                     shape: StadiumBorder(side: BorderSide(width: 1.2, color: ZT.primary)),
                   ),
                   child: Text('引用发送',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.primaryText)),
                 ),
               ),
             ),
@@ -2424,7 +2424,7 @@ class _ChatPageState extends State<ChatPage> {
           const SizedBox(width: 6),
           Text(busy ? '深度思考中……(回到底部看全文)' : '正在回复……(回到底部看全文)',
               style: TextStyle(
-                  fontSize: 12, fontWeight: FontWeight.w800,
+                  fontSize: 12, fontWeight: FontWeight.w600,
                   color: busy ? ZT.grapeText : ZT.primaryText)),
         ]),
       );
@@ -2442,7 +2442,7 @@ class _ChatPageState extends State<ChatPage> {
                 Text('正在回复',
                     style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w600,
                         color: ZT.primaryText,
                         letterSpacing: 0.5)),
               ]),
@@ -2489,7 +2489,7 @@ class _ChatPageState extends State<ChatPage> {
                       const SizedBox(width: 6),
                       Text('深度思考中',
                           style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w800, color: ZT.grape)),
+                              fontSize: 12, fontWeight: FontWeight.w600, color: ZT.grape)),
                       const Spacer(),
                       if (!_thinkingExpanded)
                         Flexible(
@@ -2557,7 +2557,7 @@ class _ChatPageState extends State<ChatPage> {
                 Icon(Icons.low_priority_rounded, size: 14, color: ZT.inkSoft),
                 const SizedBox(width: 6),
                 Text('排队中 ${q.length} 条',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.inkSoft)),
                 Icon(_queueExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
                     size: 16, color: ZT.inkSoft),
               ]),
@@ -2632,8 +2632,8 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -2643,7 +2643,7 @@ class _ChatPageState extends State<ChatPage> {
             child: Row(children: [
               Icon(Icons.low_priority_rounded, size: 18, color: ZT.primary),
               const SizedBox(width: 8),
-              const Text('排队消息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              const Text('排队消息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
               IconButton(
                 tooltip: '关闭',
@@ -2856,7 +2856,7 @@ class _ChatPageState extends State<ChatPage> {
                               decoration: ShapeDecoration(
                                 color: ZT.surfaceSoft,
                                 shape: StadiumBorder(
-                                    side: ZT.inkSide(w: 1.2)),
+                                    side: ZT.inkSide(w: 1)),
                               ),
                               child: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -3060,8 +3060,8 @@ class _ChatPageState extends State<ChatPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (sheetContext) => AnimatedBuilder(
         animation: app,
@@ -3081,7 +3081,7 @@ class _ChatPageState extends State<ChatPage> {
                     Icon(Icons.cloud_upload_rounded, size: 18, color: ZT.primary),
                     const SizedBox(width: 8),
                     Text(allDone ? '全部已就绪' : '上传队列',
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                     const SizedBox(width: 8),
                     Text('${UploadTask.formatBytes(sum.doneBytes)}/${UploadTask.formatBytes(sum.totalBytes)}',
                         style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
@@ -3167,7 +3167,7 @@ class _ChatPageState extends State<ChatPage> {
                 child: Text(task.fileName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ZT.ink)),
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: ZT.ink)),
               ),
               const SizedBox(width: 6),
               Text(UploadTask.formatBytes(task.size),
@@ -3220,7 +3220,7 @@ class _ChatPageState extends State<ChatPage> {
         child: Text(label,
             style: TextStyle(
                 fontSize: 12.5,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
                 color: primary ? ZT.primary : ZT.inkSoft)),
       );
     }
@@ -3242,7 +3242,7 @@ class _ChatPageState extends State<ChatPage> {
           Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.check_rounded, size: 14, color: ZT.aqua),
             const SizedBox(width: 2),
-            Text('已就绪', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ZT.aqua)),
+            Text('已就绪', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: ZT.aqua)),
           ]),
           btn('移除', () => unawaited(app.removeUpload(task))),
         ]),
@@ -3310,7 +3310,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
         Row(children: [
           Icon(Icons.psychology_alt_rounded, size: 15, color: ZT.grape),
           const SizedBox(width: 6),
-          const Text('思考等级', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+          const Text('思考等级', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const SizedBox(width: 6),
           Text(selected == null ? '· 默认' : '',
               style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
@@ -3340,7 +3340,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: ShapeDecoration(
-          color: selected ? ZT.primary.withValues(alpha: 0.14) : ZT.bg,
+          color: selected ? ZT.primaryTint : ZT.bg,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(999),
             side: ZT.inkSide(w: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge),
@@ -3394,7 +3394,7 @@ class _ModelGroupPickerState extends State<_ModelGroupPicker> {
           ),
         Icon(Icons.dns_rounded, size: 18, color: ZT.primary),
         const SizedBox(width: 8),
-        Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+        Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const Spacer(),
         // 关闭 X:取消选择(只靠滑动关闭/点「完成」不够直观)。
         IconButton(
@@ -3493,7 +3493,7 @@ class _GroupRow extends StatelessWidget {
             child: Row(children: [
               Expanded(
                 child: Text('${group['label'] ?? group['id']}',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: accent)),
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: accent)),
               ),
               Text('$count 个模型',
                   style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
@@ -3546,7 +3546,7 @@ class _OptionRow extends StatelessWidget {
                   Text(name,
                       style: TextStyle(
                           fontSize: 13,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           fontFamily: ZT.mono,
                           color: selected ? accent : ZT.ink)),
                   if (desc != null)
@@ -3653,15 +3653,15 @@ class _PermissionCardState extends State<PermissionCard> {
               margin: const EdgeInsets.only(right: 7, top: 1),
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: ZT.primary.withValues(alpha: 0.12),
+                color: ZT.primaryTint,
                 borderRadius: BorderRadius.circular(5),
               ),
               child: Text(header,
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.primaryText)),
             ),
           Expanded(
             child: Text(question,
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, height: 1.35)),
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.35)),
           ),
           // 单选/多选必须一眼可辨:否则用户点第二个静默清掉第一个,会当成 bug。
           Padding(
@@ -3739,7 +3739,7 @@ class _PermissionCardState extends State<PermissionCard> {
                       style: TextStyle(
                           fontSize: 12.5,
                           height: 1.3,
-                          fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                          fontWeight: selected ? FontWeight.w600 : FontWeight.w700,
                           color: ZT.ink)),
                   if (description.isNotEmpty)
                     Padding(
@@ -3842,9 +3842,9 @@ class _PermissionCardState extends State<PermissionCard> {
                     // 问询卡是「模型在问你」,标题就是它要问的事 —— 别再把内部工具名
                     // AskUserQuestion 摆在标题位,那不是用户需要知道的信息。
                     ? Text(questions.length > 1 ? '需要你确认 ${questions.length} 个问题' : '需要你确认',
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800))
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))
                     : Text('权限请求 · ${widget.req.toolName}',
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               ),
               const SizedBox(width: 8),
               Container(
@@ -3854,7 +3854,7 @@ class _PermissionCardState extends State<PermissionCard> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 child: Text('待确认',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ZT.ink)),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ZT.ink)),
               ),
             ]),
             Flexible(
@@ -4152,7 +4152,7 @@ class _QuickTile extends StatelessWidget {
             color: ZT.surface,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(ZT.radius),
-              side: ZT.inkSide(w: 1.2),
+              side: ZT.inkSide(w: 1),
             ),
           ),
           child: InkWell(

@@ -112,7 +112,7 @@ void main() {
       await tester.pumpWidget(host(SessionsPage(app: app, onLogout: () {})));
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.enterText(find.widgetWithText(TextField, '搜索会话…'), 'bug');
+      await tester.enterText(find.widgetWithText(TextField, '搜索会话、项目或任务…'), 'bug');
       await tester.pump();
       expect(find.text('修bug'), findsOneWidget);
       expect(find.text('写文档'), findsNothing);
@@ -225,16 +225,31 @@ void main() {
   });
 
   group('LoginPage', () {
-    testWidgets('账号密码登录默认地址与账号，密码不预填且支持显隐', (tester) async {
-      await tester.pumpWidget(host(LoginPage(onDone: (_, _) {})));
-      expect(find.text('CodeX Remote'), findsOneWidget);
-      expect(find.text('chengge'), findsOneWidget);
-      expect(find.text('http://192.168.31.194:3005'), findsOneWidget);
-      expect(find.byType(TextField), findsNWidgets(3));
-      expect(tester.widget<EditableText>(find.byType(EditableText).at(2)).obscureText, isTrue);
-      await tester.tap(find.text('登录'));
+    testWidgets('输入地址与 token 后点连接,回调带出两值', (tester) async {
+      String? gotBase;
+      String? gotToken;
+      await tester.pumpWidget(host(LoginPage(
+        initialBaseUrl: 'http://192.168.1.9:5190',
+        initialToken: 'abc',
+        onDone: (b, t) {
+          gotBase = b;
+          gotToken = t;
+        },
+      )));
+      final tokenField = tester.widget<EditableText>(find.byType(EditableText).at(1));
+      expect(tokenField.obscureText, isTrue, reason: 'token 默认密文');
+      await tester.enterText(find.byType(TextField).at(1), 'xyz');
+      await tester.tap(find.byType(IconButton).first); // 显隐切换
       await tester.pump();
-      expect(find.text('请填写服务器地址、账号和密码'), findsOneWidget);
+      expect(
+          tester.widget<EditableText>(find.byType(EditableText).at(1)).obscureText,
+          isFalse,
+          reason: '点显隐后明文');
+      expect(find.text('xyz'), findsOneWidget);
+      await tester.tap(find.text('连接'));
+      await tester.pump();
+      expect(gotToken, 'xyz');
+      expect(gotBase, isNotNull);
     });
   });
 

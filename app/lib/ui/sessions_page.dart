@@ -312,8 +312,8 @@ class _SessionsPageState extends State<SessionsPage> {
       backgroundColor: ZT.surface,
       isScrollControlled: true,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: FutureBuilder<({String filename, String markdown})?>(
@@ -329,7 +329,7 @@ class _SessionsPageState extends State<SessionsPage> {
                 Row(children: [
                   Icon(Icons.ios_share_rounded, size: 18, color: ZT.aqua),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('导出 · $title', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+                  Expanded(child: Text('导出 · $title', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
                   if (out != null)
                     IconButton(
                       tooltip: '复制全文',
@@ -440,19 +440,20 @@ class _SessionsPageState extends State<SessionsPage> {
         behavior: HitTestBehavior.opaque,
         onTap: _pickProject,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(_project == null ? Icons.chat_bubble_outline_rounded : Icons.folder_open_rounded,
-              size: 16, color: ZT.primary),
-          const SizedBox(width: 6),
-          Text(_projectTitle,
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: ZT.ink)),
-          Icon(Icons.arrow_drop_down_rounded, size: 22, color: ZT.inkSoft),
+          Flexible(
+            child: Text(_projectTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: ZT.ink)),
+          ),
+          Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: ZT.inkSoft),
         ]),
       ),
       actions: [
         TextButton(
           onPressed: _newSession,
           child: Text('新建',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.primaryText)),
         ),
         IconButton(
           tooltip: '批量管理',
@@ -480,7 +481,7 @@ class _SessionsPageState extends State<SessionsPage> {
         onPressed: _exitPicking,
       ),
       title: Text('已选 ${_picked.length} / ${all.length}',
-          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900, color: ZT.ink)),
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: ZT.ink)),
       actions: [
         IconButton(
           tooltip: allPicked ? '取消全选' : '全选',
@@ -552,7 +553,7 @@ class _SessionsPageState extends State<SessionsPage> {
           // 删除按钮保持 TextButton:widget 测试按 TextButton 类型定位它。
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text('删除', style: TextStyle(color: ZT.rose, fontWeight: FontWeight.w800))),
+              child: Text('删除', style: TextStyle(color: ZT.rose, fontWeight: FontWeight.w600))),
         ],
       ),
     );
@@ -579,7 +580,7 @@ class _SessionsPageState extends State<SessionsPage> {
     final allPinned = pickedRows.isNotEmpty && pickedRows.every((s) => flagOf(s, 'is_pinned'));
     final allArchived = pickedRows.isNotEmpty && pickedRows.every((s) => flagOf(s, 'archived'));
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
       child: Row(children: [
         _batchBtn(allPinned ? '取消置顶' : '置顶', Icons.push_pin_rounded,
             () => _batchPatch(isPinned: !allPinned)),
@@ -613,7 +614,7 @@ class _SessionsPageState extends State<SessionsPage> {
               Text(label,
                   style: TextStyle(
                       fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w600,
                       color: danger ? ZT.rose : ZT.ink)),
             ]),
           ),
@@ -644,107 +645,145 @@ class _SessionsPageState extends State<SessionsPage> {
       backgroundColor: ZT.bg,
       appBar: _picking ? _pickingAppBar() : _normalAppBar(),
       drawer: Drawer(
+        width: (MediaQuery.of(context).size.width * 0.8).clamp(280.0, 340.0),
         backgroundColor: ZT.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.horizontal(right: Radius.circular(ZT.radius)),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.horizontal(right: Radius.circular(24)),
         ),
         child: SafeArea(
-          child: ListView(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), children: [
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
               child: Row(children: [
-                Icon(Icons.menu_rounded, size: 18, color: ZT.primary),
-                const SizedBox(width: 8),
-                Text('菜单', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ZT.primary)),
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: ZT.primary,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.terminal_rounded, size: 22, color: Colors.white),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Codex Flutter',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
+                    const SizedBox(height: 2),
+                    Text('远程指挥 · AI 编程助手',
+                        style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
+                  ]),
+                ),
               ]),
             ),
-            // 组 1:会话相关
-            ListTile(
-              leading: Icon(Icons.alarm_rounded, size: 20, color: ZT.lemon),
-              title: const Text('定时任务(全部会话)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-              onTap: () {
-                Navigator.pop(context);
-                showModalBottomSheet(
-                  context: context,
-                  backgroundColor: ZT.surface,
-                  isScrollControlled: true,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-                    side: BorderSide(color: ZT.edge, width: 1.2),
-                  ),
-                  builder: (_) => AllCronsSheet(app: app),
-                ).then((_) => _loadCrons());
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.donut_small_rounded, size: 20, color: ZT.aqua),
-              title: const Text('用量信息', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => UsagePage(app: app)));
-              },
-            ),
-            const Divider(height: 16),
-            // 组 2:工具(设置已移入「我的」Tab,AppBar 设置图标是唯一入口)
-            ListTile(
-              leading: Icon(Icons.bug_report_outlined, size: 20, color: ZT.aqua),
-              title: const Text('诊断日志', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-              subtitle: Text('卡死/白屏时点这里复制',
-                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-              onTap: () {
-                Navigator.pop(context);
-                showDiagnosticLogDialog(context);
-              },
-            ),
-            const Divider(height: 16),
-            // 组 3:重启服务器(红色,单独一组)
-            ListTile(
-              leading: Icon(Icons.restart_alt_rounded, size: 20, color: ZT.rose),
-              title: Text('重启服务器', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: ZT.roseText)),
-              subtitle: Text('服务器卡住/改了配置时用,约 10 秒恢复',
-                  style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-              onTap: () {
-                Navigator.pop(context);
-                _restartServer();
-              },
-            ),
-            const Divider(height: 16),
-            // 版本号:读 pubspec version(每次发版必递增,见 AGENTS.md 发版规范)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 2, 12, 6),
-              child: FutureBuilder<PackageInfo>(
-                future: PackageInfo.fromPlatform(),
-                builder: (context, snap) => Text(
-                  'Codex Flutter v${snap.data?.version ?? '…'} (build ${snap.data?.buildNumber ?? '…'})',
-                  style: TextStyle(fontSize: 12, color: ZT.inkFaint, fontFamily: ZT.mono),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+              child: Container(height: 1, color: ZT.primaryBorder),
+            ),
+            Expanded(
+              child: ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 12), children: [
+                _drawerRow(Icons.chat_bubble_outline_rounded, '全部会话', ZT.primaryText,
+                    selected: _filter == SessionFilter.all && _project == null, onTap: () {
+                  Navigator.pop(context);
+                  setState(() {
+                    _filter = SessionFilter.all;
+                    _project = null;
+                  });
+                }),
+                _drawerRow(Icons.schedule_rounded, '定时任务', ZT.inkSoft, onTap: () {
+                  Navigator.pop(context);
+                  showModalBottomSheet(
+                    context: context,
+                    backgroundColor: ZT.surfaceRaised,
+                    isScrollControlled: true,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                      side: BorderSide(color: ZT.edge, width: 1),
+                    ),
+                    builder: (_) => AllCronsSheet(app: app),
+                  ).then((_) => _loadCrons());
+                }),
+                _drawerRow(Icons.pie_chart_outline_rounded, '用量信息', ZT.inkSoft, onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => UsagePage(app: app)));
+                }),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                  child: Divider(height: 1, color: ZT.line),
                 ),
-              ),
+                _drawerRow(Icons.bug_report_outlined, '诊断日志', ZT.aquaText,
+                    subtitle: '卡死/白屏时点这里复制', onTap: () {
+                  Navigator.pop(context);
+                  showDiagnosticLogDialog(context);
+                }),
+                _drawerRow(Icons.restart_alt_rounded, '重启服务器', ZT.roseText,
+                    subtitle: '服务器卡住/改了配置时用,约 10 秒恢复', onTap: () {
+                  Navigator.pop(context);
+                  _restartServer();
+                }),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Divider(height: 1, color: ZT.line),
+                const SizedBox(height: 12),
+                Text('关于 Codex Flutter',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: ZT.inkSoft)),
+                const SizedBox(height: 4),
+                FutureBuilder<PackageInfo>(
+                  future: PackageInfo.fromPlatform(),
+                  builder: (context, snap) => Text(
+                    'v${snap.data?.version ?? '…'} (build ${snap.data?.buildNumber ?? '…'})',
+                    style: TextStyle(fontSize: 12, color: ZT.inkFaint),
+                  ),
+                ),
+              ]),
             ),
           ]),
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        backgroundColor: ZT.primary,
-        foregroundColor: ZT.ink,
-        shape: CircleBorder(side: BorderSide(width: 1.8, color: ZT.ink)),
-        elevation: 0,
-        highlightElevation: 0,
-        onPressed: _newSession,
-        child: const Icon(Icons.add_rounded, size: 24),
+      floatingActionButton: SizedBox(
+        width: 56,
+        height: 56,
+        child: FloatingActionButton(
+          backgroundColor: ZT.primary,
+          foregroundColor: Colors.white,
+          shape: const CircleBorder(),
+          elevation: 3,
+          highlightElevation: 1,
+          onPressed: _newSession,
+          child: const Icon(Icons.add_rounded, size: 26),
+        ),
       ),
       body: Column(children: [
         if (!app.linked) _linkStrip(),
         // 批量管理模式:搜索/筛选让位给批量操作条(不再额外包 ZDotBg,AppShell 已有)
         if (_picking) _batchBar() else ...[
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-          child: TextField(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+          child: SizedBox(
+            height: 48,
+            child: TextField(
             controller: _search,
             onChanged: (v) => setState(() => _query = v),
-            style: const TextStyle(fontSize: 13.5),
+            style: TextStyle(fontSize: 14, color: ZT.ink),
             decoration: InputDecoration(
-              hintText: '搜索会话…',
-              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              hintText: '搜索会话、项目或任务…',
+              fillColor: ZT.surface,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(ZT.radiusSearch),
+                borderSide: BorderSide(width: 1, color: ZT.edge),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(ZT.radiusSearch),
+                borderSide: BorderSide(width: 1, color: ZT.edge),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(ZT.radiusSearch),
+                borderSide: BorderSide(width: 1.5, color: ZT.primary),
+              ),
+              prefixIcon: Icon(Icons.search_rounded, size: 21, color: ZT.inkSoft),
               suffixIcon: _query.isEmpty
                   ? null
                   : IconButton(
@@ -755,38 +794,46 @@ class _SessionsPageState extends State<SessionsPage> {
                       },
                     ),
             ),
+            ),
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(children: [
               _chip('全部', SessionFilter.all),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               _chip('置顶', SessionFilter.pinned),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               _chip('归档', SessionFilter.archived),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               _chip(_projectChipLabel, SessionFilter.project),
               const SizedBox(width: 6),
               InkWell(
                 borderRadius: BorderRadius.circular(999),
                 onTap: _showSortSheet,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  alignment: Alignment.center,
                   decoration: ShapeDecoration(
-                    color: ZT.surface,
-                    shape: StadiumBorder(side: ZT.inkSide(w: _sort != _kSortUpdated ? 1.2 : 1.6)),
+                    color: _sort != _kSortUpdated ? ZT.primaryTint : Colors.transparent,
+                    shape: StadiumBorder(
+                        side: BorderSide(
+                            width: 1,
+                            color: _sort != _kSortUpdated ? ZT.primaryBorder : ZT.edge)),
                   ),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.swap_vert_rounded, size: 14, color: ZT.inkSoft),
+                    Icon(Icons.swap_vert_rounded,
+                        size: 15,
+                        color: _sort != _kSortUpdated ? ZT.primaryText : ZT.inkSoft),
                     const SizedBox(width: 4),
                     Text('排序',
                         style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                            color: ZT.inkSoft)),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: _sort != _kSortUpdated ? ZT.primaryText : ZT.inkSoft)),
                   ]),
                 ),
               ),
@@ -827,9 +874,9 @@ class _SessionsPageState extends State<SessionsPage> {
                         ),
                       ]))
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 88),
                     itemCount: sessions.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (context, i) => _sessionCard(sessions[i]),
                   ),
           ),
@@ -853,28 +900,20 @@ class _SessionsPageState extends State<SessionsPage> {
           });
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
           decoration: ShapeDecoration(
-            // citrus=zremote:选中柠黄 55% 实底+墨线 1.6+全墨粗字;cream:橙描边淡底
-            color: ZT.palette.neoShadow
-                ? (selected ? ZT.lemon.withValues(alpha: 0.55) : ZT.surface)
-                : (selected ? ZT.primary.withValues(alpha: 0.12) : ZT.surface),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(999),
-              side: ZT.palette.neoShadow
-                  ? ZT.inkSide(w: selected ? 1.6 : 1.2)
-                  : ZT.inkSide(w: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge),
+            color: selected ? ZT.primaryTint : Colors.transparent,
+            shape: StadiumBorder(
+              side: BorderSide(width: 1, color: selected ? ZT.primaryBorder : ZT.edge),
             ),
           ),
           child: Text(label,
               style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: ZT.palette.neoShadow
-                      ? FontWeight.w800
-                      : (selected ? FontWeight.w800 : FontWeight.w500),
-                  color: ZT.palette.neoShadow
-                      ? (selected ? ZT.ink : ZT.inkSoft)
-                      : (selected ? ZT.primary : ZT.inkSoft))),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: selected ? ZT.primaryText : ZT.inkSoft)),
         ),
       );
   }
@@ -885,8 +924,8 @@ class _SessionsPageState extends State<SessionsPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: ZT.inkSide(w: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: ZT.inkSide(w: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -897,7 +936,7 @@ class _SessionsPageState extends State<SessionsPage> {
               Icon(Icons.swap_vert_rounded, size: 18, color: ZT.primary),
               const SizedBox(width: 8),
               const Expanded(
-                  child: Text('排序', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+                  child: Text('排序', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
               IconButton(
                 tooltip: '关闭',
                 icon: Icon(Icons.close_rounded, size: 18, color: ZT.inkSoft),
@@ -931,7 +970,7 @@ class _SessionsPageState extends State<SessionsPage> {
                         Text(label,
                             style: TextStyle(
                                 fontSize: 13,
-                                fontWeight: FontWeight.w800,
+                                fontWeight: FontWeight.w600,
                                 color: _sort == value ? ZT.ink : ZT.inkSoft)),
                         const Spacer(),
                         if (_sort == value)
@@ -975,7 +1014,7 @@ class _SessionsPageState extends State<SessionsPage> {
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Text('全部会话',
                   style: TextStyle(
-                      fontSize: 13.5, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                      fontSize: 13.5, fontWeight: FontWeight.w600, color: ZT.primaryText)),
             ),
           ),
           const Divider(height: 14),
@@ -1108,8 +1147,8 @@ class _SessionsPageState extends State<SessionsPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1122,7 +1161,7 @@ class _SessionsPageState extends State<SessionsPage> {
               Expanded(
                 child: Text(name,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               IconButton(
                 tooltip: '关闭',
@@ -1221,9 +1260,50 @@ class _SessionsPageState extends State<SessionsPage> {
     }
   }
 
+  Widget _drawerRow(IconData icon, String label, Color iconColor,
+      {String? subtitle, bool selected = false, required VoidCallback onTap}) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        height: subtitle == null ? 58 : 64,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected ? ZT.primaryTint : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(children: [
+          Icon(icon, size: 22, color: iconColor),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: iconColor == ZT.roseText ? ZT.roseText : ZT.ink)),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 2),
+                  Text(subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                ],
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right_rounded, size: 20, color: ZT.inkFaint),
+        ]),
+      ),
+    );
+  }
+
   Widget _linkStrip() {
     return Material(
-      color: ZT.lemon,
+      color: ZStatus.of(ZStatusState.queued, dark: ZT.isDark).bg,
       child: InkWell(
         onTap: () => app.bootstrap(),
         child: Container(
@@ -1260,20 +1340,20 @@ class _SessionsPageState extends State<SessionsPage> {
       color: Colors.transparent,
       child: Ink(
         decoration: ShapeDecoration(
-          color: selected ? ZT.primary.withValues(alpha: 0.10) : ZT.surface,
+          color: selected ? ZT.primaryTint : ZT.surface,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ZT.radius),
+            borderRadius: BorderRadius.circular(ZT.radiusCard),
             side: BorderSide(
-                width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge),
+                width: selected ? 1.2 : 1, color: selected ? ZT.primary : ZT.edge),
           ),
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(ZT.radius),
+          borderRadius: BorderRadius.circular(ZT.radiusCard),
           onTap: () => _picking ? _togglePick(id) : _openChat(s),
           // 长按任意卡片进入批量管理并选中它(批量入口的 discoverable 路径)
           onLongPress: _picking ? null : () => _enterPicking(id),
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(16),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
                 if (_picking) ...[
@@ -1285,21 +1365,27 @@ class _SessionsPageState extends State<SessionsPage> {
                   child: Text('${s['title'] ?? '未命名会话'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800)),
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
                 ),
                 // Token 总量:标题行右侧小字,不再占一个 pill
                 if (totalTokens > 0) ...[
-                  const SizedBox(width: 6),
-                  Text('⚡ ${fmtTokens(totalTokens)}',
-                      style: TextStyle(fontSize: 12, color: ZT.inkFaint, fontFamily: ZT.mono)),
+                  const SizedBox(width: 8),
+                  Icon(Icons.bolt_rounded, size: 15, color: ZT.lemon),
+                  const SizedBox(width: 2),
+                  Text(fmtTokens(totalTokens),
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w500, color: ZT.inkSoft)),
                 ],
                 if (pinned) ...[
                   const SizedBox(width: 6),
-                  Icon(Icons.push_pin, size: 13, color: ZT.primary),
+                  Icon(Icons.push_pin_rounded, size: 14, color: ZT.primaryText),
                 ],
                 if (!_picking)
                   IconButton(
-                    icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                    icon: Icon(Icons.more_vert_rounded, size: 20, color: ZT.inkSoft),
                     onPressed: () => _sessionMenu(s),
                   ),
               ]),
@@ -1308,9 +1394,9 @@ class _SessionsPageState extends State<SessionsPage> {
                 Text(preview,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, height: 1.35, color: ZT.inkSoft)),
+                    style: TextStyle(fontSize: 13, height: 1.4, color: ZT.inkSoft)),
               ],
-              const SizedBox(height: 7),
+              const SizedBox(height: 10),
               // pills 只留 4 类:状态(含定时倒计时)/模型/项目/时间。
               // 标签仅在按标签筛选时才出现(目前没有标签筛选入口,故默认不显示);
               // 来源「本地」不再占 pill。
@@ -1331,8 +1417,7 @@ class _SessionsPageState extends State<SessionsPage> {
                 ),
                 const SizedBox(width: 6),
                 Text(_timeLabel(s),
-                    style: TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkFaint)),
+                    style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
               ]),
             ]),
           ),
@@ -1350,71 +1435,39 @@ class _SessionsPageState extends State<SessionsPage> {
   }
 
   Widget _pill(String label, String kind, {double? maxWidth}) {
-    final colors = {
-      'running': (ZT.primary, ZT.primary),
-      'done': (ZT.aqua, ZT.aqua),
-      'paused': (ZT.lemon, ZT.lemon),
-      'failed': (ZT.rose, ZT.rose),
-      'ended': (ZT.inkSoft, ZT.inkFaint),
-      'local': (ZT.lemon, ZT.lemon),
-      'cron': (ZT.lemon, ZT.lemon),
-      'subagent': (ZT.grape, ZT.grape),
-      'model': (ZT.primaryText, ZT.primaryText), // zremote:模型 chip 用深主色
-      'project': (ZT.grape, ZT.grape),
-      'tag': (ZT.inkSoft, ZT.inkFaint),
+    // 柑橘工坊:状态 = 色点 + 状态色文字;模型/项目 = 中性纯文字,不做药丸底。
+    final statusColor = switch (kind) {
+      'running' => ZStatus.of(ZStatusState.running, dark: ZT.isDark).fg,
+      'done' => ZStatus.of(ZStatusState.done, dark: ZT.isDark).fg,
+      'paused' || 'local' || 'cron' =>
+        ZStatus.of(ZStatusState.queued, dark: ZT.isDark).fg,
+      'failed' => ZStatus.of(ZStatusState.failed, dark: ZT.isDark).fg,
+      'subagent' => ZT.grapeText,
+      _ => ZT.inkSoft,
     };
-    final c = colors[kind] ?? (ZT.inkSoft, ZT.inkFaint);
     const statusKinds = {'running', 'done', 'paused', 'failed', 'ended', 'local', 'cron'};
     final isStatus = statusKinds.contains(kind);
-    final citrus = ZT.palette.neoShadow;
-    // citrus=zremote 分两族:
-    //   状态(白底+全彩墨线框+w700,同 zremote StatusChip)
-    //   信息(8% 彩底+线色细框+w700,同 zremote _CardChip)
-    // cream:点 + 着色底,无边框(PNG 参考稿)
-    // 色彩纪律(规格 6.3):状态色只出现在描边与圆点(小面积点缀),
-    // 文字一律中性 inkSoft——彩底+彩字+彩框三彩齐全是视觉噪音的来源
     final text = Text(label,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
             fontSize: 12,
-            fontWeight: citrus ? FontWeight.w700 : null,
-            color: ZT.inkSoft,
-            fontFamily: kind == 'model' ? ZT.mono : ZT.sans));
-    final Widget row;
-    if (isStatus) {
-      // 状态族:圆点带墨圈(zremote PulseDot 同款),文字全彩 w700
-      row = Row(mainAxisSize: MainAxisSize.min, children: [
-        Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(
-                color: c.$1,
-                shape: BoxShape.circle,
-                border: citrus ? Border.all(width: 1, color: ZT.ink.withValues(alpha: 0.55)) : null)),
-        SizedBox(width: citrus ? 5 : 4),
-        Flexible(child: text),
-      ]);
-    } else {
-      // 信息族(model/project/tag/subagent)=zremote _CardChip:药丸内只有文字,无圆点
-      row = text;
-    }
-    final content = maxWidth == null
+            fontWeight: isStatus ? FontWeight.w500 : FontWeight.w400,
+            color: isStatus ? statusColor : ZT.inkSoft,
+            fontFamily: ZT.sans));
+    final Widget row = isStatus
+        ? Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle)),
+            const SizedBox(width: 6),
+            Flexible(child: text),
+          ])
+        : text;
+    return maxWidth == null
         ? row
         : ConstrainedBox(constraints: BoxConstraints(maxWidth: maxWidth), child: row);
-    // 信息族(模型/项目/子代理/标签)一律中性白底+line 细框;
-    // 状态族白底+状态色描边——两族都以中性文字收口
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: ShapeDecoration(
-        color: ZT.surface,
-        shape: StadiumBorder(
-            side: citrus
-                ? (isStatus ? ZT.inkSide(w: 1.2, color: c.$2) : ZT.inkSide(w: 1, color: ZT.line))
-                : BorderSide.none),
-      ),
-      child: content,
-    );
   }
 
   Future<void> _sessionMenu(Map<String, dynamic> s) {
@@ -1424,8 +1477,8 @@ class _SessionsPageState extends State<SessionsPage> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1439,7 +1492,7 @@ class _SessionsPageState extends State<SessionsPage> {
                 child: Text('${s['title'] ?? '未命名会话'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               IconButton(
                 tooltip: '关闭',

@@ -53,28 +53,38 @@ class _AppShellState extends State<AppShell> {
           _mineTab(),
         ]),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        backgroundColor: ZT.surface,
-        indicatorColor: ZT.primary.withValues(alpha: 0.14),
-        destinations: [
-          NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline_rounded, size: 21),
-            selectedIcon: Icon(Icons.chat_bubble_rounded, size: 21, color: ZT.primary),
-            label: '会话',
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: ZT.surface,
+          border: Border(top: BorderSide(width: 1, color: ZT.line)),
+        ),
+        child: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          backgroundColor: ZT.surface,
+          surfaceTintColor: Colors.transparent,
+          indicatorColor: ZT.primaryTint,
+          indicatorShape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.folder_outlined, size: 21),
-            selectedIcon: Icon(Icons.folder_rounded, size: 21, color: ZT.primary),
-            label: '项目',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded, size: 21),
-            selectedIcon: Icon(Icons.person_rounded, size: 21, color: ZT.primary),
-            label: '我的',
-          ),
-        ],
+          destinations: [
+            NavigationDestination(
+              icon: Icon(Icons.chat_bubble_outline_rounded, size: 23, color: ZT.inkSoft),
+              selectedIcon: Icon(Icons.chat_bubble_rounded, size: 23, color: ZT.primaryText),
+              label: '会话',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.folder_outlined, size: 23, color: ZT.inkSoft),
+              selectedIcon: Icon(Icons.folder_rounded, size: 23, color: ZT.primaryText),
+              label: '项目',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.person_outline_rounded, size: 23, color: ZT.inkSoft),
+              selectedIcon: Icon(Icons.person_rounded, size: 23, color: ZT.primaryText),
+              label: '我的',
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -91,30 +101,39 @@ class _AppShellState extends State<AppShell> {
     return Scaffold(
       backgroundColor: ZT.bg,
       appBar: AppBar(
-        title: const Text('项目', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+        title: Text('项目', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w700, color: ZT.ink)),
         actions: [
           TextButton(
             onPressed: _newProjectFromTab,
             child: Text('+ 新建项目',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: ZT.primaryText)),
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.primaryText)),
           ),
           const SizedBox(width: 4),
         ],
       ),
-      body: ListView(padding: const EdgeInsets.all(14), children: [
+      body: ListView(padding: const EdgeInsets.fromLTRB(20, 12, 20, 24), children: [
         for (final p in projectNames)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.only(bottom: 12),
             child: HardCard(
               onTap: () => setState(() {
                 _projectFilter = p;
                 _tab = 0;
               }),
               child: Row(children: [
-                Icon(Icons.folder_rounded, size: 20, color: ZT.primary),
-                const SizedBox(width: 10),
-                Expanded(child: Text(p, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700))),
-                Text('${counts[p]} 个会话', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                Icon(Icons.folder_rounded, size: 22, color: ZT.primaryText),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(p,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
+                    const SizedBox(height: 2),
+                    Text('${counts[p]} 个会话',
+                        style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
+                  ]),
+                ),
                 const SizedBox(width: 2),
                 IconButton(
                   tooltip: '项目菜单',
@@ -127,17 +146,24 @@ class _AppShellState extends State<AppShell> {
           ),
         if (uncategorized > 0)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.only(bottom: 12),
             child: HardCard(
               onTap: () => setState(() {
                 _projectFilter = kUncategorizedProject; // 未分类 = 只看无项目归属的会话
                 _tab = 0;
               }),
               child: Row(children: [
-                Icon(Icons.folder_off_rounded, size: 20, color: ZT.inkFaint),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('未分类', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700))),
-                Text('$uncategorized 个会话', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                Icon(Icons.folder_off_rounded, size: 22, color: ZT.inkFaint),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('未分类',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
+                    const SizedBox(height: 2),
+                    Text('$uncategorized 个会话',
+                        style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
+                  ]),
+                ),
               ]),
             ),
           ),
@@ -192,8 +218,8 @@ class _AppShellState extends State<AppShell> {
       context: context,
       backgroundColor: ZT.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ZT.edge, width: 1.2),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: ZT.edge, width: 1),
       ),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -206,7 +232,7 @@ class _AppShellState extends State<AppShell> {
               Expanded(
                 child: Text(name,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               IconButton(
                 tooltip: '关闭',
@@ -313,20 +339,41 @@ class _AppShellState extends State<AppShell> {
     return Scaffold(
       backgroundColor: ZT.bg,
       appBar: AppBar(
-        title: const Text('我的', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+        title: Text('我的', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w700, color: ZT.ink)),
       ),
       body: ListView(padding: const EdgeInsets.fromLTRB(20, 12, 20, 24), children: [
         HardCard(
+          radius: ZT.radiusSettingsCard,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              Icon(Icons.terminal_rounded, size: 18, color: ZT.primary),
+              Icon(Icons.terminal_rounded, size: 20, color: ZT.inkSoft),
               const SizedBox(width: 8),
-              const Text('连接', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+              Text('连接',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: app.linked
+                      ? ZStatus.of(ZStatusState.done, dark: ZT.isDark).bg
+                      : ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+                  borderRadius: BorderRadius.circular(ZT.radiusSm),
+                ),
+                child: Text(link,
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: app.linked
+                            ? ZStatus.of(ZStatusState.done, dark: ZT.isDark).fg
+                            : ZStatus.of(ZStatusState.failed, dark: ZT.isDark).fg)),
+              ),
             ]),
-            const SizedBox(height: 10),
-            _row('状态', link),
-            _row('会话数', '${app.sessions.length}'),
-            _row('模型数', '${app.models.length}'),
+            const SizedBox(height: 12),
+            Divider(height: 1, color: ZT.line),
+            _row('会话数', '${app.sessions.length}', big: true),
+            Divider(height: 1, color: ZT.line),
+            _row('模型数', '${app.models.length}', big: true),
+            Divider(height: 1, color: ZT.line),
             FutureBuilder<PackageInfo>(
               future: PackageInfo.fromPlatform(),
               builder: (context, snap) => _row(
@@ -338,18 +385,19 @@ class _AppShellState extends State<AppShell> {
         _sectionHeader('外观', Icons.palette_outlined),
         const SizedBox(height: 8),
         HardCard(
+          radius: ZT.radiusSettingsCard,
           child: ValueListenableBuilder<ZDarkMode>(
             valueListenable: ZThemeController.darkModeNotifier,
             builder: (context, mode, _) => Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('深色模式', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+                const Text('深色模式', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 Text('跟随系统设置,或手动指定浅色/深色',
                     style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
                 const SizedBox(height: 10),
                 Row(children: [
-                  Expanded(child: _modeChip('系统', ZDarkMode.system, mode)),
+                  Expanded(child: _modeChip('跟随系统', ZDarkMode.system, mode)),
                   const SizedBox(width: 6),
                   Expanded(child: _modeChip('浅色', ZDarkMode.light, mode)),
                   const SizedBox(width: 6),
@@ -363,11 +411,12 @@ class _AppShellState extends State<AppShell> {
         _sectionHeader('通知', Icons.notifications_outlined),
         const SizedBox(height: 8),
         HardCard(
+          radius: ZT.radiusSettingsCard,
           child: Column(children: [
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('状态变化通知', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
-              subtitle: Text('完成/出错/等审批 时弹系统通知',
+              subtitle: Text('完成 / 出错 / 等审批时弹系统通知',
                   style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
               value: NotifyPrefs.enabled,
               activeThumbColor: ZT.primary,
@@ -378,7 +427,7 @@ class _AppShellState extends State<AppShell> {
             ),
             if (NotifyPrefs.enabled) ...[
               Row(children: [
-                Expanded(child: _notifyModeChip('铃声+震动', 'sound')),
+                Expanded(child: _notifyModeChip('铃声 + 震动', 'sound')),
                 const SizedBox(width: 6),
                 Expanded(child: _notifyModeChip('仅震动', 'vibrate')),
                 const SizedBox(width: 6),
@@ -411,6 +460,7 @@ class _AppShellState extends State<AppShell> {
         _sectionHeader('诊断', Icons.bug_report_outlined),
         const SizedBox(height: 8),
         HardCard(
+          radius: ZT.radiusSettingsCard,
           child: InkWell(
             onTap: () => showDiagnosticLogDialog(context),
             child: Padding(
@@ -432,8 +482,8 @@ class _AppShellState extends State<AppShell> {
           child: BigButton(
             label: '切换服务器(登出)',
             icon: Icons.swap_horiz_rounded,
-            color: ZT.rose,
-            textColor: ZT.onInk,
+            color: ZT.danger,
+            textColor: Colors.white,
             onPressed: widget.onLogout,
           ),
         ),
@@ -442,33 +492,35 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _sectionHeader(String label, IconData icon) {
-    return Row(children: [
-      Icon(icon, size: 16, color: ZT.primary),
-      const SizedBox(width: 6),
-      Text(label,
-          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ZT.inkSoft)),
-    ]);
+    return Text(label,
+        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink));
   }
 
   /// 深色模式三档:系统/浅色/深色(走 ZThemeController.darkModeNotifier)。
   Widget _modeChip(String label, ZDarkMode value, ZDarkMode current) {
     final selected = value == current;
     return InkWell(
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(12),
       onTap: () => ZThemeController.setDarkMode(value),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        height: 40,
         alignment: Alignment.center,
-        decoration: ShapeDecoration(
-          color: selected ? ZT.primary.withValues(alpha: 0.12) : ZT.surface,
-          shape: StadiumBorder(
-              side: BorderSide(width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge)),
+        decoration: BoxDecoration(
+          color: selected ? ZT.primaryTint : ZT.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(width: 1, color: selected ? ZT.primary : ZT.edge),
         ),
-        child: Text(label,
-            style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: selected ? ZT.primaryText : ZT.inkSoft)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (selected) ...[
+            Icon(Icons.check_rounded, size: 15, color: ZT.primaryText),
+            const SizedBox(width: 4),
+          ],
+          Text(label,
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: selected ? ZT.primaryText : ZT.inkSoft)),
+        ]),
       ),
     );
   }
@@ -476,35 +528,39 @@ class _AppShellState extends State<AppShell> {
   Widget _notifyModeChip(String label, String mode) {
     final selected = NotifyPrefs.mode == mode;
     return InkWell(
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(12),
       onTap: () async {
         await NotifyPrefs.setMode(mode);
         if (mounted) setState(() {});
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        height: 40,
         alignment: Alignment.center,
-        decoration: ShapeDecoration(
-          color: selected ? ZT.primary.withValues(alpha: 0.12) : ZT.surface,
-          shape: StadiumBorder(
-              side: BorderSide(width: selected ? 1.5 : 1.2, color: selected ? ZT.primary : ZT.edge)),
+        decoration: BoxDecoration(
+          color: selected ? ZT.primaryTint : ZT.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(width: 1, color: selected ? ZT.primary : ZT.edge),
         ),
         child: Text(label,
             style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
                 color: selected ? ZT.primaryText : ZT.inkSoft)),
       ),
     );
   }
 
-  Widget _row(String label, String value) {
+  Widget _row(String label, String value, {bool big = false}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(children: [
-        Text(label, style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
+        Text(label, style: TextStyle(fontSize: 13, color: ZT.inkSoft)),
         const Spacer(),
-        Text(value, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ZT.ink)),
+        Text(value,
+            style: TextStyle(
+                fontSize: big ? 20 : 14,
+                fontWeight: big ? FontWeight.w700 : FontWeight.w500,
+                color: ZT.ink)),
       ]),
     );
   }

@@ -40,7 +40,7 @@ class SubagentsSheet extends StatelessWidget {
               children: [
                 Icon(Icons.hub_rounded, size: 18, color: ZT.grape),
                 SizedBox(width: 8),
-                Text('子代理', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900)),
+                Text('子代理', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
               ],
             ),
             const SizedBox(height: 10),
@@ -283,7 +283,7 @@ class BackgroundsSheet extends StatelessWidget {
               children: [
                 Icon(Icons.memory_rounded, size: 18, color: ZT.aqua),
                 SizedBox(width: 8),
-                Text('后台任务', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900)),
+                Text('后台任务', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
               ],
             ),
             const SizedBox(height: 10),

@@ -107,7 +107,7 @@ class _CenterToastState extends State<_CenterToast> {
                     Text(
                       widget.actionLabel!,
                       style: TextStyle(
-                          fontSize: 12.5, fontWeight: FontWeight.w800, color: ZT.lemon),
+                          fontSize: 12.5, fontWeight: FontWeight.w600, color: ZT.lemon),
                     ),
                   ],
                 ]),

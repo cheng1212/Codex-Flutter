@@ -39,7 +39,7 @@ class _SubagentTranscriptPageState extends State<SubagentTranscriptPage> {
             child: Text(widget.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800)),
+                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
           ),
           const SizedBox(width: 8),
           Tooltip(
@@ -143,7 +143,7 @@ class _SubagentTranscriptPageState extends State<SubagentTranscriptPage> {
           margin: const EdgeInsets.symmetric(vertical: 2),
           padding: const EdgeInsets.fromLTRB(11, 8, 11, 9),
           decoration: ShapeDecoration(
-            color: isUser ? ZT.primary.withValues(alpha: 0.1) : ZT.surface,
+            color: isUser ? ZT.primaryTint : ZT.surface,
             shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
                 side: ZT.inkSide(w: isUser ? 1.2 : 1, color: isUser ? ZT.primary.withValues(alpha: 0.5) : ZT.edge)),
