@@ -359,7 +359,7 @@ describe('SessionRuntime · 压缩 / 复制 / 图片 / 参数', () => {
     const forked = (created[0] as { providerSessionId: string }).providerSessionId;
     expect(forked).not.toBe(src);
     expect(resumed).toBe(forked);
-    const files = fs.readdirSync(path.join(root, '2026', '12', '01'));
+    const files = fs.readdirSync(root, { recursive: true }).map(String);
     expect(files.some((f) => f.includes(forked))).toBe(true);
   });
 
