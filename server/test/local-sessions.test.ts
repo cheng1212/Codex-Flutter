@@ -91,6 +91,19 @@ describe('normalizeRollout', () => {
     const out = normalizeRollout([{ type: 'event_msg', payload: { type: 'user_message', message: '看图', images: ['data:image/png;base64,AAA='], local_images: [img, '/nope.png'] } }]);
     expect(out).toEqual([{ kind: 'text', role: 'user', content: '看图', images: ['data:image/png;base64,AAA=', 'data:image/png;base64,iVBORw=='] }]);
   });
+
+  it('生成图片:response_item 与 event_msg 双记只出一行;坏 base64/失败不出图', () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const out = normalizeRollout([
+      { type: 'response_item', payload: { type: 'image_generation_call', id: 'ig_1', status: 'completed', revised_prompt: '猫', result: png } },
+      { type: 'event_msg', payload: { type: 'image_generation_end', call_id: 'ig_1', status: 'completed', result: png, saved_path: '/x/ig_1.png' } },
+      { type: 'event_msg', payload: { type: 'image_generation_end', call_id: 'ig_2', status: 'completed', result: 'not-base64!!' } },
+      { type: 'event_msg', payload: { type: 'image_generation_end', call_id: 'ig_3', status: 'failed', result: png } },
+    ]);
+    expect(out).toEqual([
+      { kind: 'text', role: 'assistant', content: '', images: [`data:image/png;base64,${png}`] },
+    ]);
+  });
 });
 
 describe('importLocalSessions', () => {

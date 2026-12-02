@@ -431,3 +431,97 @@ export function forkRollout(sourceThreadId: string, root = sessionsDir()): strin
     return null;
   }
 }
+
+// ---------------------------------------------------------------- 生成图片
+// Codex 内置 image_gen 的产物不在 exec 事件词汇里(SDK ThreadItem 无此类型),
+// 真数据在 rollout:response_item/image_generation_call 与
+// event_msg/image_generation_end,字段 {id|call_id,status,revised_prompt,
+// result(base64 原图),saved_path?}(openai/codex 源码 ImageGenerationItem /
+// ImageGenerationEndEvent;CLI 有时不落盘,saved_path 可能缺失或指向不存在的
+// 文件,result base64 才是权威)。这里统一提取成 data URI,供 mapper 实时
+// 路径与 phase 收尾/历史导入共用。
+
+/** 单张生成图上限(解码后字节):防异常大 base64 拖垮 WS/DB/App 内存。 */
+export const MAX_GENERATED_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function sniffImageMime(buf: Buffer): string | null {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 6 && buf.toString('ascii', 0, 4) === 'GIF8') return 'image/gif';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+/** base64 原图 → data URI;字符集/大小/魔数任一不合规返回 null(不把垃圾当图发)。 */
+export function generatedImageDataUri(result: unknown): string | null {
+  if (typeof result !== 'string') return null;
+  const b64 = result.trim();
+  if (!b64 || b64.length > Math.ceil(MAX_GENERATED_IMAGE_BYTES * 4 / 3) + 4) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return null;
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(b64, 'base64');
+  } catch {
+    return null;
+  }
+  if (!buf.length || buf.length > MAX_GENERATED_IMAGE_BYTES) return null;
+  const mime = sniffImageMime(buf);
+  if (!mime) return null;
+  return `data:${mime};base64,${b64}`;
+}
+
+/** saved_path 兜底:只读 ~/.codex/generated_images 之内的文件(防穿越读任意文件)。 */
+function generatedImageFromSavedPath(savedPath: unknown, generatedImagesDir: string): string | null {
+  if (typeof savedPath !== 'string' || !savedPath) return null;
+  const raw = savedPath.startsWith('file://') ? savedPath.slice('file://'.length) : savedPath;
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch { /* 原样用 */ }
+  const root = path.resolve(generatedImagesDir);
+  const target = path.resolve(decoded);
+  if (target !== root && !target.startsWith(root + path.sep)) return null;
+  try {
+    const st = fs.statSync(target);
+    if (!st.isFile() || st.size > MAX_GENERATED_IMAGE_BYTES) return null;
+    const buf = fs.readFileSync(target);
+    const mime = sniffImageMime(buf);
+    if (!mime) return null;
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+export type GeneratedImage = { id: string; dataUri: string };
+
+/**
+ * 从 rollout 行里提取生成图(两种记录形态都认,按 call id 去重,
+ * response_item 与 event_msg 同图只出一次)。status 明确失败的不出图。
+ */
+export function generatedImagesFromLines(
+  lines: AnyRecord[],
+  opts: { generatedImagesDir?: string } = {},
+): GeneratedImage[] {
+  const dir = opts.generatedImagesDir ?? path.join(codexHome(), 'generated_images');
+  const out: GeneratedImage[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const p = (line.payload ?? {}) as AnyRecord;
+    const isCall = line.type === 'response_item' && p.type === 'image_generation_call';
+    const isEnd = line.type === 'event_msg' && p.type === 'image_generation_end';
+    if (!isCall && !isEnd) continue;
+    const status = typeof p.status === 'string' ? p.status : '';
+    if (status === 'failed' || status === 'error') continue;
+    const id = String(p.call_id ?? p.id ?? '');
+    // 新版 event_msg 把 result 包在 image:{result};旧版/ response_item 是顶层 result
+    const imageField = (p.image ?? {}) as AnyRecord;
+    const dataUri = generatedImageDataUri(p.result)
+      ?? generatedImageDataUri(imageField.result)
+      ?? generatedImageFromSavedPath(p.saved_path, dir);
+    if (!dataUri) continue;
+    const key = id || dataUri.slice(-64);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id: key, dataUri });
+  }
+  return out;
+}

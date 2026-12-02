@@ -238,6 +238,18 @@ void main() {
     expect((s.rows[1] as TextRow).content, '回答');
   });
 
+  test('助手生成图:text 事件带 images → TextRow.images(content 可空)', () {
+    var s = const ChatState();
+    s = applyEvent(s, ev('text', seq: 1, extra: {
+      'role': 'assistant',
+      'content': '',
+      'images': ['data:image/png;base64,AAA='],
+    }));
+    final row = s.rows.single as TextRow;
+    expect(row.content, '');
+    expect(row.images, ['data:image/png;base64,AAA=']);
+  });
+
   test('subscribed.isProcessing 驱动 running;不抬 lastSeq(replay 不被毒化);本地 user 行不入 seq 流', () {
     var s = const ChatState();
     s = applyEvent(s, ev('subscribed', extra: {'sessionId': 'x', 'isProcessing': true, 'lastSeq': 9}));

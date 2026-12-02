@@ -8,7 +8,7 @@ import { sanitizeCliError } from './cli-error-sanitize.js';
 import { CodexTurnMapper, usageDelta, type UsageDelta } from './codex-transform.js';
 import {
   findRolloutPath, fileSize, readLinesFrom, lastTokenInfo, countRequests, hasCompaction,
-  findDenials, findPatches, pickPatchFor, patchFiles, forkRollout, looksDenied, type TokenTotals, type Denial,
+  findDenials, findPatches, pickPatchFor, patchFiles, forkRollout, looksDenied, generatedImagesFromLines, type TokenTotals, type Denial,
 } from './rollout.js';
 import {
   modePlan, mergeConfig, bridgeMcpConfig, userMcpServerNames, hardenCodexSpawnEnv, reconcileThreadLock,
@@ -666,6 +666,18 @@ export class SessionRuntime {
           // ---- 阶段收尾:用量增量、上下文、压缩、拦截(rollout 是权威)
           if (!rolloutPath && this.providerSessionId) rolloutPath = findRolloutPath(this.providerSessionId, sessionsRoot);
           const lines = phaseLines();
+          // 生成图片补发:exec item 没带 result(或压根没出 item)时,rollout 的
+          // image_generation_call/end 是权威;mapper 已实时发过的按 id/尾段去重。
+          // 图片行 base64 可达 MB 级,单独放宽读取上限,别被 phaseLines 的 8MB 截断。
+          const imageLines = readLinesFrom(
+            rolloutPath,
+            rolloutPath && rolloutPath === baseFile ? startOffset : 0,
+            64 * 1024 * 1024,
+          );
+          for (const img of generatedImagesFromLines(imageLines)) {
+            if (mapper.generatedImageIds.has(img.id) || mapper.generatedImageKeys.has(img.dataUri.slice(-64))) continue;
+            this.emitStamped({ kind: 'text', role: 'assistant', content: '', images: [img.dataUri] });
+          }
           const info = lastTokenInfo(lines);
           let totals: TokenTotals | null = null;
           if (mapper.usage) {

@@ -86,6 +86,21 @@ describe('CodexTurnMapper · 实测事件流', () => {
     expect(out).toHaveLength(5);
   });
 
+  it('image_generation completed 带 result → assistant 图片行;只有 saved_path 时留给 rollout 补发', () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const { m, out } = run([
+      { type: 'item.completed', item: { id: 'ig_1', type: 'image_generation', status: 'completed', revised_prompt: '猫', result: png, saved_path: '/home/u/.codex/generated_images/ig_1.png' } },
+      { type: 'item.completed', item: { id: 'ig_2', type: 'image_generation', status: 'completed', saved_path: '/home/u/.codex/generated_images/ig_2.png' } },
+      { type: 'item.completed', item: { id: 'ig_3', type: 'image_generation', status: 'failed', result: png } },
+    ]);
+    expect(out).toEqual([
+      { kind: 'text', role: 'assistant', content: '', images: [`data:image/png;base64,${png}`] },
+      { kind: 'tool_use', toolId: 't1:ig_3', toolName: 'image_generation', toolInput: { status: 'failed', result: png } },
+      { kind: 'tool_result', toolId: 't1:ig_3', content: JSON.stringify({ status: 'failed', result: png }), isError: true },
+    ]);
+    expect(m.generatedImageIds.has('ig_1')).toBe(true);
+  });
+
   it('item.updated 带增量文本 → stream_delta / thinking_delta,completed 发整段', () => {
     const { out } = run([
       { type: 'item.updated', item: { id: 'a', type: 'agent_message', text: '你好' } },

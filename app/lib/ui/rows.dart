@@ -19,7 +19,7 @@ import 'row_actions.dart';
 Widget buildChatRow(ChatRow row) {
   return switch (row) {
     UserRow(:final createdAt) => UserBubble(row: row, createdAt: createdAt),
-    TextRow(:final createdAt) => AssistantBlock(text: row.content, createdAt: createdAt),
+    TextRow(:final createdAt) => AssistantBlock(text: row.content, images: row.images, createdAt: createdAt),
     ThinkingRow() => ReasoningCard(text: row.content),
     ToolRow() => ToolCallCard(row: row),
     ErrorRow() => ErrorBlock(content: row.content, neutral: row.neutral),
@@ -194,13 +194,16 @@ Widget _viewerDataImage(String uri) {
 class _UserImageCard extends StatelessWidget {
   final List<String> images;
 
-  const _UserImageCard(this.images);
+  /// 用户气泡右对齐;助手生成图左对齐。
+  final bool alignEnd;
+
+  const _UserImageCard(this.images, {this.alignEnd = true});
 
   @override
   Widget build(BuildContext context) {
     final maxW = MediaQuery.of(context).size.width * 0.88;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < images.length; i++)
@@ -785,10 +788,13 @@ class _UserBubbleState extends State<UserBubble> {
 class AssistantBlock extends StatefulWidget {
   final String text;
 
+  /// 助手生成图(data URI),显示在正文下方,点开全屏查看。
+  final List<String> images;
+
   /// ISO 时间:气泡下方右侧显示 HH:mm(空则不显示)
   final String? createdAt;
 
-  const AssistantBlock({super.key, required this.text, this.createdAt});
+  const AssistantBlock({super.key, required this.text, this.images = const [], this.createdAt});
 
   @override
   State<AssistantBlock> createState() => _AssistantBlockState();
@@ -798,7 +804,7 @@ class _AssistantBlockState extends State<AssistantBlock> {
   @override
   Widget build(BuildContext context) {
     final text = widget.text;
-    if (text.trim().isEmpty) return const SizedBox.shrink();
+    if (text.trim().isEmpty && widget.images.isEmpty) return const SizedBox.shrink();
     final time = chatTimeLabel(widget.createdAt);
     return Padding(
       padding: const EdgeInsets.only(top: 8, right: 10),
@@ -806,13 +812,14 @@ class _AssistantBlockState extends State<AssistantBlock> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          MemoMarkdown(text: text),
+          if (text.trim().isNotEmpty) MemoMarkdown(text: text),
+          if (widget.images.isNotEmpty) _UserImageCard(widget.images, alignEnd: false),
           const SizedBox(height: 4),
           Row(mainAxisSize: MainAxisSize.min, children: [
             // ChatGPT 移动端模式:助手消息下方常驻一键复制。
             // 口径 = 纯文本(markdownToPlain):贴到微信/备忘录不带 ** 记号;
-            // 要 Markdown 原文走长按菜单(两口径都保留)。
-            MiniCopyButton(text: markdownToPlain(text)),
+            // 要 Markdown 原文走长按菜单(两口径都保留)。纯图行无可复制文本,不出按钮。
+            if (text.trim().isNotEmpty) MiniCopyButton(text: markdownToPlain(text)),
             if (time.isNotEmpty) ...[
               const SizedBox(width: 8),
               Text(time,

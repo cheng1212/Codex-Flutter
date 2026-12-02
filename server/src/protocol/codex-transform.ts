@@ -18,6 +18,7 @@
 // 纯逻辑 + 少量逐轮状态(按 item id 记已发文本/已开工具),一轮一个实例。
 import type { ThreadEvent, ThreadItem } from '@openai/codex-sdk';
 import type { ProtocolEvent } from './types.js';
+import { generatedImageDataUri } from './rollout.js';
 
 type AnyRecord = Record<string, unknown>;
 
@@ -108,6 +109,9 @@ export class CodexTurnMapper {
   readonly commands = new Set<string>();
   /** 本轮 SDK 已出卡的补丁涉及路径 */
   readonly patchedPaths = new Set<string>();
+  /** 本轮已实时发出的生成图 call id / data URI 尾段:phase 收尾扫 rollout 时据此去重 */
+  readonly generatedImageIds = new Set<string>();
+  readonly generatedImageKeys = new Set<string>();
 
   constructor(private readonly opts: MapperOptions) {}
 
@@ -231,6 +235,7 @@ export class CodexTurnMapper {
         const anyItem = item as unknown as AnyRecord;
         const fake = anyItem as unknown as ThreadItem;
         if (anyItem.type === 'collab_tool_call') return this.collab(anyItem, fake, phase);
+        if (anyItem.type === 'image_generation') return this.imageGeneration(anyItem, fake, phase);
         const { id: _id, type, ...rest } = anyItem;
         const out = this.toolUse(fake, String(type ?? 'item'), rest);
         if (phase !== 'completed') return out;
@@ -238,6 +243,32 @@ export class CodexTurnMapper {
         return [...out, ...this.toolResult(fake, JSON.stringify(rest), status === 'failed')];
       }
     }
+  }
+
+  /**
+   * 生成图片(SDK ThreadItem 无此类型,exec 运行时发 image_generation item:
+   * {id,status,revised_prompt,result(base64),saved_path?})。completed 且
+   * result 是合规图片 → assistant text 事件带 images(data URI),App 内联
+   * 显示、落库进 meta 历史可回显。没有 result(只有 saved_path)时不在这里
+   * 猜路径:phase 收尾扫 rollout 补发;两者皆无才退回通用工具卡,不静默丢。
+   */
+  private imageGeneration(it: AnyRecord, fake: ThreadItem, phase: 'started' | 'updated' | 'completed'): ProtocolEvent[] {
+    if (phase !== 'completed') return [];
+    const status = String(it.status ?? '');
+    const imageField = (it.image ?? {}) as AnyRecord;
+    const dataUri = status === 'failed' || status === 'error'
+      ? null
+      : generatedImageDataUri(it.result) ?? generatedImageDataUri(imageField.result);
+    if (!dataUri) {
+      if (typeof it.saved_path === 'string' && it.saved_path) return []; // rollout 补发
+      const { id: _id, type, ...rest } = it;
+      const out = this.toolUse(fake, String(type ?? 'image_generation'), rest);
+      return [...out, ...this.toolResult(fake, JSON.stringify(rest), status === 'failed')];
+    }
+    const id = String(it.id ?? it.call_id ?? '');
+    if (id) this.generatedImageIds.add(id);
+    this.generatedImageKeys.add(dataUri.slice(-64));
+    return [{ kind: 'text', role: 'assistant', content: '', images: [dataUri] }];
   }
 
   /**

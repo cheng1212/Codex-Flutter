@@ -28,9 +28,12 @@ class UserRow extends ChatRow {
 class TextRow extends ChatRow {
   final String content;
 
+  /// 助手生成图(data URI):content 可为空,图片单独成行显示。
+  final List<String> images;
+
   /// ISO 时间:助手气泡显示 HH:mm 用
   final String? createdAt;
-  const TextRow(this.content, {this.createdAt});
+  const TextRow(this.content, {this.createdAt, this.images = const []});
 }
 
 @immutable
@@ -275,7 +278,9 @@ ChatState applyEvent(ChatState s, Map<String, dynamic> ev, {List<ChatRow>? sink}
         return copyChat(s, lastSeq: nextSeq, running: true, rows: rows);
       }
       return copyChat(s, lastSeq: nextSeq, running: true, clearStreamText: true, rows: _rowsInto(s, sink)
-        ..add(TextRow(ev['content'] as String? ?? '', createdAt: ev['createdAt'] as String? ?? DateTime.now().toIso8601String())));
+        ..add(TextRow(ev['content'] as String? ?? '',
+            images: (ev['images'] as List?)?.whereType<String>().toList() ?? const [],
+            createdAt: ev['createdAt'] as String? ?? DateTime.now().toIso8601String())));
     case 'thinking':
       return copyChat(s, lastSeq: nextSeq, running: true, clearStreamThinking: true, rows: _rowsInto(s, sink)
         ..add(ThinkingRow(ev['content'] as String? ?? '')));

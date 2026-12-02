@@ -13,7 +13,7 @@ import { appendOutbound, createSession, getSession, getSessionByProviderSessionI
 import type { ProtocolEvent } from './protocol/types.js';
 import {
   codexHome, sessionsDir, listRolloutFiles, threadIdFromFile, findRolloutPath, readAllRolloutLines,
-  cleanExecOutput, patchFiles,
+  cleanExecOutput, patchFiles, generatedImagesFromLines,
 } from './protocol/rollout.js';
 import { PLAN_PREFIX, PLAN_APPROVED_PROMPT, ESCALATED_PROMPT, COMPACT_PROMPT } from './protocol/codex-options.js';
 import { unwrapShellCommand } from './protocol/codex-transform.js';
@@ -82,6 +82,16 @@ export function cleanUserMessage(text: string): string | null {
 export function normalizeRollout(lines: AnyRecord[], opts: { withTimestamps?: boolean } = {}): ProtocolEvent[] {
   const out: ProtocolEvent[] = [];
   const calls = new Map<string, { name: string; patch?: string }>();
+  // 生成图:response_item 与 event_msg 同图双记,按 id 去重只出一行
+  const generatedSeen = new Set<string>();
+  const pushGenerated = (line: AnyRecord): void => {
+    for (const img of generatedImagesFromLines([line])) {
+      if (generatedSeen.has(img.id) || generatedSeen.has(img.dataUri.slice(-64))) continue;
+      generatedSeen.add(img.id);
+      generatedSeen.add(img.dataUri.slice(-64));
+      push(line, { kind: 'text', role: 'assistant', content: '', images: [img.dataUri] });
+    }
+  };
   // 重载时保留 rollout 原始时间戳(行首 timestamp),不让全部消息变成"刚刚"
   const push = (line: AnyRecord, ev: ProtocolEvent): void => {
     if (opts.withTimestamps && typeof line.timestamp === 'string' && !Number.isNaN(Date.parse(line.timestamp))
@@ -107,6 +117,8 @@ export function normalizeRollout(lines: AnyRecord[], opts: { withTimestamps?: bo
         if (text.trim() || images.length) {
           push(line, { kind: 'text', role: 'user', content: text, ...(images.length ? { images } : {}) });
         }
+      } else if (p.type === 'image_generation_end') {
+        pushGenerated(line);
       } else if (p.type === 'task_complete') {
         const err = (p.error ?? null) as AnyRecord | null;
         if (err && typeof err.message === 'string' && err.message) push(line, { kind: 'error', content: err.message });
@@ -184,6 +196,10 @@ export function normalizeRollout(lines: AnyRecord[], opts: { withTimestamps?: bo
         } else {
           push(line, { kind: 'tool_result', toolId: callId, content: body, isError: false });
         }
+        break;
+      }
+      case 'image_generation_call': {
+        pushGenerated(line);
         break;
       }
       case 'web_search_call': {

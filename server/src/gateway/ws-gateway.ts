@@ -49,8 +49,11 @@ const MAX_WS_FRAME = 32 * 1024 * 1024;
 const MAX_IMAGE_URI = 5 * 1024 * 1024;
 
 /** 广播/补发线上的用户图片剥成 imageCount:几 MB 的 base64 不该在实时流和重连补发里
- *  重复传输(手机流量/内存都扛不住);完整 data URI 只进 DB meta(REST 历史仍可回显)。 */
+ *  重复传输(手机流量/内存都扛不住);完整 data URI 只进 DB meta(REST 历史仍可回显)。
+ *  助手生成图例外:手机本地没有副本,剥掉就永远看不到,必须带 data URI 下发
+ *  (服务端已做大小/魔数校验,单张 ≤10MB)。 */
 function toWire(event: OutboundEvent): OutboundEvent {
+  if ((event as { role?: string }).role === 'assistant') return event;
   const images = (event as { images?: string[] }).images;
   if (!images || images.length === 0) return event;
   const wire = { ...event } as OutboundEvent & { images?: string[]; imageCount?: number };
