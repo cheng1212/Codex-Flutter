@@ -150,7 +150,8 @@ export function cleanupExpiredUploads(dataDir: string, now = Date.now()): number
   return removed;
 }
 
-/** 会话删除联动:删该会话名下的全部 upload-tmp(不论完成与否)。 */
+/** 会话删除联动:删该会话名下的全部 upload-tmp(不论完成与否),
+ *  以及已完成上传落盘的那个文件(meta.path 记录的、只属于本会话的文件)。 */
 export function deleteUploadsForSession(dataDir: string, sessionId: string): number {
   const root = uploadTmpRoot(dataDir);
   let names: string[];
@@ -169,9 +170,72 @@ export function deleteUploadsForSession(dataDir: string, sessionId: string): num
       } catch {
         // 删不掉留待过期清理
       }
+      if (meta.path) {
+        try { fs.rmSync(meta.path, { force: true }); } catch { /* 删不掉不影响删除结果 */ }
+      }
     }
   }
   return removed;
+}
+
+function isUnderDir(file: string, dir: string): boolean {
+  const f = path.resolve(file);
+  const d = path.resolve(dir);
+  return f.startsWith(d + path.sep);
+}
+
+/**
+ * 删会话时只清它自己的上传,绝不整删 <cwd>/uploads——多会话共用同一 cwd
+ * 是正常用法,整删会把其他会话的上传一起带走。清理范围:
+ *  ① upload-tmp + 已完成上传记录的文件(deleteUploadsForSession);
+ *  ② 本会话消息 meta 里记录的 imagePaths(限落在 <cwd>/uploads 或本会话
+ *     uploads-<sid8> 目录之内的,防记录被污染时误删任意文件);
+ *  ③ 本会话专属的 uploads-<sid8> 目录(无 cwd 会话的落盘目录;若还有别的
+ *     会话把 cwd 指在那里则不整删,只走 ①②)。
+ * 必须在 deleteSession 之前调用(消息删了就找不到记录了)。
+ */
+export function deleteSessionUploadFiles(
+  db: Db, dataDir: string, sessionId: string, cwd: string | null, projectsRoot?: string,
+): void {
+  const sid8 = sessionId.slice(0, 8);
+  const ownDirs: string[] = [];
+  if (cwd && path.basename(path.resolve(cwd)) === `uploads-${sid8}`) ownDirs.push(cwd);
+  if (projectsRoot) {
+    const dir = path.join(projectsRoot, `uploads-${sid8}`);
+    if (!ownDirs.some((d) => path.resolve(d) === path.resolve(dir))) ownDirs.push(dir);
+  }
+  // ② 消息记录的图片路径
+  try {
+    const rows = db.prepare('SELECT meta FROM messages WHERE session_id=? AND meta IS NOT NULL')
+      .all(sessionId) as { meta: string }[];
+    const allowedRoots = [...(cwd ? [path.join(cwd, 'uploads')] : []), ...ownDirs];
+    for (const r of rows) {
+      let meta: { imagePaths?: unknown };
+      try { meta = JSON.parse(r.meta) as { imagePaths?: unknown }; } catch { continue; }
+      if (!Array.isArray(meta.imagePaths)) continue;
+      for (const p of meta.imagePaths) {
+        if (typeof p !== 'string' || !p) continue;
+        if (!allowedRoots.some((root) => isUnderDir(p, root))) continue;
+        try { fs.rmSync(p, { force: true }); } catch { /* 忽略 */ }
+      }
+    }
+  } catch {
+    // 记录扫描失败不挡删除主流程
+  }
+  // ① upload-tmp + 记录文件
+  deleteUploadsForSession(dataDir, sessionId);
+  // ③ 专属目录(无其他会话占用才整删)
+  for (const dir of ownDirs) {
+    const resolved = path.resolve(dir);
+    let shared = false;
+    try {
+      const others = db.prepare('SELECT cwd FROM sessions WHERE id<>? AND cwd IS NOT NULL')
+        .all(sessionId) as { cwd: string }[];
+      shared = others.some((o) => path.resolve(o.cwd) === resolved);
+    } catch { /* 查不到按不共享处理 */ }
+    if (shared) continue;
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
 }
 
 function countActiveUploads(dataDir: string, sessionId: string): number {
@@ -401,7 +465,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
   timer.unref?.();
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string }): void {
   const dataDir = deps.dataDir ?? path.join(os.tmpdir(), 'codex-flutter-upload-tmp');
   registerUploadRoutes(app, { db: deps.db, projectsRoot: deps.projectsRoot, dataDir });
   // 自我重启:先回 202(客户端拿得到响应),再由 index 侧延迟拉起新实例并退出。
@@ -439,6 +503,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const r = renameProject(root, oldName, String(body.name ?? ''));
     if (!r.ok) return reply.code(400).send({ error: r.error ?? '重命名失败' });
     const moved = renameProjectSessions(deps.db, root, oldName, r.name);
+    // 已建 runtime 的 cwd 跟着迁移 + 各端列表广播(否则后续回合还在旧目录跑)
+    deps.onProjectRenamed?.(ids);
     return { ok: true, name: r.name, moved };
   });
 
@@ -452,6 +518,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     if (running.length) return reply.code(409).send({ error: `项目下有 ${running.length} 个会话正在运行,先停止再操作` });
     for (const id of ids) {
       deps.onSessionDeleted?.(id); // 先中止 runtime/清 registry,防幽灵事件继续落库
+      deleteSessionUploadFiles(deps.db, dataDir, id, path.join(root, name), deps.projectsRoot);
       deleteSession(deps.db, id);
     }
     const r = deleteProjectDir(root, name);
@@ -515,10 +582,14 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     }
     const row = updateSession(deps.db, (req.params as { id: string }).id, patch);
     if (!row) return reply.code(404).send({ error: 'not found' });
-    // 真热切换:有活着的 CLI 实例就现场设(模式立即对本回合生效);
-    // 没有也不亏,下一条 send 的 runtimeFor 自会读 DB 新值。
-    if (patch.model !== undefined || patch.permissionMode !== undefined) {
-      deps.onSessionPatched?.((req.params as { id: string }).id, { model: patch.model, permissionMode: patch.permissionMode });
+    // 真热切换 + 跨端广播:模型/模式/cwd 现场刷新已建 runtime;
+    // 置顶/归档/改名也要广播 sessions_dirty,否则其他端列表要等手动刷新。
+    // 没有活着的实例也不亏,下一条 send 的 runtimeFor 自会读 DB 新值。
+    if (Object.keys(patch).length > 0) {
+      deps.onSessionPatched?.((req.params as { id: string }).id, {
+        model: patch.model, permissionMode: patch.permissionMode, cwd: patch.cwd,
+        title: patch.title, isPinned: patch.isPinned, archived: patch.archived,
+      });
     }
     return row;
   });
@@ -601,7 +672,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   app.post('/api/sessions/:id/reload', async (req) => {
     const id = (req.params as { id: string }).id;
     const r = reloadSessionTranscript(deps.db, id, { isRunning: deps.isRunning?.(id) ?? false });
-    return { ok: true, ...r };
+    // 重建失败(转录缺失/损坏)如实回报 ok:false+error,现有消息已保留
+    return { ok: r.ok !== false, ...r };
   });
 
   // 导出会话为 markdown(JSON 包裹,客户端拿 markdown 落盘/分享)
@@ -622,12 +694,10 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   app.delete('/api/sessions/:id', async (req) => {
     const id = (req.params as { id: string }).id;
     const row = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+    // 只清本会话自己的上传记录/专属目录,绝不整删共享的 <cwd>/uploads
+    deleteSessionUploadFiles(deps.db, dataDir, id, row?.cwd ?? null, deps.projectsRoot);
     const existed = deleteSession(deps.db, id);
     if (existed) deps.onSessionDeleted?.(id); // 中止 runtime + 清 registry,防幽灵事件落库
-    deleteUploadsForSession(dataDir, id);
-    if (row?.cwd) {
-      try { fs.rmSync(path.join(row.cwd, 'uploads'), { recursive: true, force: true }); } catch { /* 删不掉不影响删除结果 */ }
-    }
     return { ok: true };
   });
 
@@ -638,13 +708,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const deleted: string[] = [];
     for (const id of ids) {
       const row = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
-      if (deleteSession(deps.db, id)) {
-        deleted.push(id);
-        deleteUploadsForSession(dataDir, id);
-        if (row?.cwd) {
-          try { fs.rmSync(path.join(row.cwd, 'uploads'), { recursive: true, force: true }); } catch { /* 忽略 */ }
-        }
-      }
+      if (!row) { deleteSession(deps.db, id); continue; } // 不存在:清孤儿消息,计入 missing
+      deleteSessionUploadFiles(deps.db, dataDir, id, row.cwd, deps.projectsRoot);
+      if (deleteSession(deps.db, id)) deleted.push(id);
     }
     for (const id of deleted) deps.onSessionDeleted?.(id);
     return { ok: true, deleted: deleted.length, missing: ids.filter((i) => !deleted.includes(i)) };

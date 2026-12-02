@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, existsSync, writeFileSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, afterEach } from 'vitest';
-import { createProject, renameProject, deleteProjectDir, projectSessionIds, renameProjectSessions } from '../src/projects.js';
+import { createProject, renameProject, deleteProjectDir, projectSessionIds, renameProjectSessions, sanitizeProjectName } from '../src/projects.js';
 import { openDb, createSession, listSessions } from '../src/db.js';
 
 describe('projects · 重命名/删除', () => {
@@ -39,6 +39,20 @@ describe('projects · 重命名/删除', () => {
     expect(deleteProjectDir(root, 'a').ok).toBe(true);
     expect(existsSync(path.join(root, 'a'))).toBe(false);
     expect(deleteProjectDir(root, 'ghost').ok).toBe(true);
+  });
+
+  it("项目名 '.'/'..'/纯点/尾随点/分隔符一律拒绝;删 '.' 不能删掉项目根", () => {
+    root = mkdtempSync(path.join(tmpdir(), 'zcode-projects-'));
+    createProject(root, 'keep');
+    writeFileSync(path.join(root, 'keep', 'f.txt'), 'x');
+    for (const bad of ['.', '..', '...', 'a.', '', '  ', 'a/b', 'a\\b', '../evil']) {
+      expect(sanitizeProjectName(bad)).toBeNull();
+      expect(createProject(root, bad).ok).toBe(false);
+      expect(deleteProjectDir(root, bad).ok).toBe(false);
+      expect(renameProject(root, 'keep', bad).ok).toBe(false);
+    }
+    // 项目根与已有项目完好无损
+    expect(existsSync(path.join(root, 'keep', 'f.txt'))).toBe(true);
   });
 
   it('projectSessionIds 只认 cwd 恰为项目目录的会话,子目录/无关会话不算', () => {

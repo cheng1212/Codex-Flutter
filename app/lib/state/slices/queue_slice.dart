@@ -52,9 +52,12 @@ class QueueSlice {
     onChanged();
   }
 
-  /// 入队。返回 'queued' 成功 / 'duplicate' 队内已有同文消息(去重不入)。
-  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const []}) {
+  /// 入队。返回 'queued' 成功 / 'duplicate' 队内已有同文消息(去重不入) /
+  /// 'session-changed'([expectedSessionId] 与当前会话不一致,A-H2 拒绝
+  /// 进错会话的队列)。
+  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) {
     final sid = currentSessionId();
+    if (expectedSessionId != null && expectedSessionId != sid) return 'session-changed';
     if (sid == null) return 'queued';
     final norm = text.trim();
     final q = _queues.putIfAbsent(sid, () => <QueuedMessage>[]);

@@ -34,17 +34,31 @@ export class RunRegistry {
     return this.running.has(sessionId);
   }
 
-  /** 发终态事件并结束 run;返回带 seq 的 complete 事件。 */
+  /** 发终态事件并结束 run;返回带 seq 的 complete 事件。
+   *  running 必须在 finally 清:监听者抛错也不能让会话永久 RUN_IN_PROGRESS。 */
   finish(sessionId: string, exitCode: number, aborted: boolean): OutboundEvent {
-    const event = this.push(sessionId, { kind: 'complete', exitCode, aborted });
-    this.running.delete(sessionId);
-    return event;
+    try {
+      return this.push(sessionId, { kind: 'complete', exitCode, aborted });
+    } finally {
+      this.running.delete(sessionId);
+    }
+  }
+
+  /** 逐个通知监听者:单个监听者抛错只记日志,不连累其他监听者与调用方。 */
+  private notify(sessionId: string, event: OutboundEvent): void {
+    for (const fn of [...(this.listeners.get(sessionId) ?? [])]) {
+      try {
+        fn(event);
+      } catch (e) {
+        console.warn(`[codex-flutter-server] run-registry listener failed (session ${sessionId.slice(0, 8)}, kind ${event.kind}):`, e instanceof Error ? e.message : e);
+      }
+    }
   }
 
   push(sessionId: string, event: ProtocolEvent): OutboundEvent {
     if (EPHEMERAL_KINDS.has(event.kind)) {
       const live = { ...event } as OutboundEvent; // 无 seq:前端不去重,只画实时流
-      for (const fn of this.listeners.get(sessionId) ?? []) fn(live);
+      this.notify(sessionId, live);
       return live;
     }
     const next = (this.seq.get(sessionId) ?? 0) + 1;
@@ -54,7 +68,7 @@ export class RunRegistry {
     buf.push(outbound);
     if (buf.length > BUFFER_CAP) buf.splice(0, buf.length - BUFFER_CAP);
     this.buffer.set(sessionId, buf);
-    for (const fn of this.listeners.get(sessionId) ?? []) fn(outbound);
+    this.notify(sessionId, outbound);
     return outbound;
   }
 

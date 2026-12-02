@@ -12,7 +12,7 @@ import '../debug_log.dart';
 import '../image_echo_map.dart';
 import '../ws.dart';
 import '../notify.dart';
-import '../session_utils.dart' show normalizePermissionMode;
+import '../session_utils.dart' show isCleartextBaseUrl, normalizePermissionMode;
 import 'reducer.dart';
 import 'slices/chat_slice.dart';
 import 'slices/models_slice.dart';
@@ -268,6 +268,17 @@ class ZApp extends ChangeNotifier {
   String? error;
 
   ZSocket get socket => _socket;
+
+  /// 当前连接的服务器地址(换地址 relink 后跟随新连接)。
+  String get baseUrl => _api.baseUrl;
+
+  /// A-H4 明文连接判定:http://(或无 scheme 默认补 http)即明文。
+  /// 缓解措施只有警告(登录页提示 + AppShell 横幅 + 聊天页「明文」徽标):
+  /// 服务端目前没有 TLS,局域网内 Bearer/WS token 与全部会话内容仍可被
+  /// 同网络设备嗅探;真修复需要服务端上 TLS(或 https 反代)后改用 https://,
+  /// 在此之前不要把 http 地址暴露到公网/不可信网络。
+  bool get cleartextConnection => isCleartextBaseUrl(_api.baseUrl);
+
   bool get linked => _socket.state == ZSocketState.open;
   String? get linkFailure => _socket.failure;
   bool get historyEmpty => !historyLoading && chat.rows.isEmpty;
@@ -369,6 +380,13 @@ class ZApp extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // 登出/换登录后旧 token 不该继续传:停发并作废在途上传循环的代际,
+    // 循环在下一个检查点退出且不再改状态(持久化里 running 的任务
+    // 下次启动恢复为 paused,可断点续传)。
+    for (final t in _uploads) {
+      t.stopRequested = true;
+      _runGen[t.localId] = (_runGen[t.localId] ?? 0) + 1;
+    }
     _retry?.cancel();
     sessionsSlice.dispose();
     _pendDeltaTimer?.cancel();
@@ -929,14 +947,56 @@ class ZApp extends ChangeNotifier {
 
   /// 在途上传的终态 future(按 localId):startUpload 只负责起跑,调用方
   /// 用 waitForUploadsReady 或 uploadFile 等终态。
+  /// A-H6 单循环保证:同一任务同一时刻至多一个 runner 在跑——_runs 里有
+  /// 在途 future 时 resume 只排队等它落定后再起新循环,绝不并发起第二个。
   final Map<String, Future<UploadTask>> _runs = {};
+
+  /// 已排队等旧 runner 落定后自动续跑的任务(resumeUpload 链式续跑防重)。
+  final Set<String> _resumeQueued = {};
+
+  /// runner 代际令牌(按 localId):每次新起循环递增;旧循环在每个 await
+  /// 检查点核对代际,过期即退出且不改状态/不 complete。cancel/dispose
+  /// 也递增作废在途循环。
+  final Map<String, int> _runGen = {};
+
+  /// 分块上传并发门槽位(localId → sessionId):只有真正占到槽位的任务
+  /// 才计入并发数。A-H1:等位的任务状态是 pending、不占槽——旧实现把
+  /// 等位任务也标 running 并计数,≥5 个大文件时等位者互相等对方,
+  /// 谁都进不了门,waitForUploadsReady 只能等 30 分钟超时。
+  final Map<String, String> _chunkedSlots = {};
+
+  /// 每会话分块并发上限(与服务端 init 的 409 同口径)。
+  static const int _kChunkedConcurrency = 2;
+
+  bool _isCurrentRun(UploadTask task, int gen) => _runGen[task.localId] == gen;
+
+  /// 起一个新 runner 并登记为该任务唯一的在途 future。
+  /// 调用方须保证当前没有在途 runner(或已排队等它落定)。
+  Future<UploadTask> _launchRun(UploadTask task) {
+    final gen = (_runGen[task.localId] ?? 0) + 1;
+    _runGen[task.localId] = gen;
+    final run = (task.size <= kFastPathBytes && task.uploadId == null)
+        ? _runFastPath(task, gen)
+        : _runChunked(task, gen);
+    _runs[task.localId] = run;
+    unawaited(run.whenComplete(() {
+      // 只清自己登记的那条:链式续跑已把 _runs 换成新 future 时不动它
+      if (identical(_runs[task.localId], run)) _runs.remove(task.localId);
+    }));
+    return run;
+  }
 
   /// 起跑一个上传(不 await 终态):建任务 → 入队 → 后台跑,立即返回任务供 UI 跟踪。
   /// 并发起跑多个文件时用它(逐个 await uploadFile 会串行)。
+  /// [expectedSessionId] 给定时(A-H2):当前会话已不是它就抛错,附件绝不
+  /// 起跑到切走后的新会话里。
   Future<UploadTask> startUpload(String filePath,
-      {String? fileName, String kind = 'file', String? mimeType}) async {
+      {String? fileName, String kind = 'file', String? mimeType, String? expectedSessionId}) async {
     final sid = currentSessionId;
     if (sid == null) throw Exception('未打开会话');
+    if (expectedSessionId != null && expectedSessionId != sid) {
+      throw Exception('会话已切换,附件未开始上传');
+    }
     final name = fileName ?? filePath.split('/').last.split('\\').last;
     final existing = _uploads.where((t) => t.sessionId == sid && t.localPath == filePath && t.status != UploadStatus.cancelled).firstOrNull;
     if (existing != null) {
@@ -962,13 +1022,8 @@ class ZApp extends ChangeNotifier {
     _uploads.add(task);
     await _persistUploads();
     notifyListeners();
-    _runs[task.localId] = _runFor(task);
+    unawaited(_launchRun(task)); // 后台跑;终态经 _runs/waitForUploadsReady 等
     return task;
-  }
-
-  Future<UploadTask> _runFor(UploadTask task) {
-    if (task.size <= kFastPathBytes && task.uploadId == null) return _runFastPath(task);
-    return _runChunked(task);
   }
 
   /// 上传入口(新):入参改为文件路径,流式按块读,任何时刻内存只有一块(4MiB)。
@@ -982,17 +1037,45 @@ class ZApp extends ChangeNotifier {
   }
 
   /// ≤5MB 快路径:整文件读一次(≤5MB 安全)+ 旧 /files 单次上传。
-  Future<UploadTask> _runFastPath(UploadTask task) async {
+  /// A-H6:快路径也查 stopRequested——请求发出前暂停就真的不发;
+  /// 请求已在途时无法撤回,落定后停在 paused(serverPath 已记下,
+  /// resume 直接置 ready,不重复上传)。
+  Future<UploadTask> _runFastPath(UploadTask task, int gen) async {
+    if (task.stopRequested) {
+      task.status = UploadStatus.paused;
+      await _persistUploads();
+      notifyListeners();
+      return task;
+    }
     task.status = UploadStatus.running;
+    task.error = null;
     notifyListeners();
     try {
       final bytes = await readFileChunk(task.localPath, 0, task.size);
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task; // 已被取消/作废:不发请求,不改状态
+      }
+      if (task.stopRequested) {
+        task.status = UploadStatus.paused;
+        await _persistUploads();
+        notifyListeners();
+        return task;
+      }
       final path = await _api.uploadFile(task.sessionId, task.fileName, dataB64: base64Encode(bytes));
       task.have = {0};
       task.totalChunks = 1;
       task.serverPath = path;
-      task.status = UploadStatus.ready;
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
+      // 在途期间被暂停:文件其实已落盘,但尊重暂停停在 paused,
+      // resume 时凭 serverPath 直接 ready(见 resumeUpload)。
+      task.status = task.stopRequested ? UploadStatus.paused : UploadStatus.ready;
+      if (task.stopRequested) task.error = '已暂停,点继续接着传';
     } on Object catch (e) {
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
       if (_isNetworkError(e)) {
         task.offline = true;
         task.status = UploadStatus.paused;
@@ -1008,31 +1091,46 @@ class ZApp extends ChangeNotifier {
   }
 
   /// 分块续传主循环:resume 时先 status 查 have,只发缺失块。
-  Future<UploadTask> _runChunked(UploadTask task) async {
-    task.status = UploadStatus.running;
+  /// 注意:不再无条件清 stopRequested/cancelRequested——暂停后排队续跑的
+  /// 新循环若清掉标志,会把用户刚按的暂停/取消吞掉;清标志只由
+  /// resumeUpload(用户明确点继续)做。
+  Future<UploadTask> _runChunked(UploadTask task, int gen) async {
     task.offline = false;
     task.error = null;
-    task.stopRequested = false;
-    task.cancelRequested = false;
+    // A-H1 并发门:等位时状态 pending 且不占槽,只有占到槽位的任务
+    // 计入并发数;等位者再多也不会互相等死。等位时可暂停/取消。
+    task.status = UploadStatus.pending;
     notifyListeners();
-    // 每会话并发上限 2(与服务端 init 的 409 同口径):客户端先排队等位置,
-    // 不让第 3 个文件在 init 直接失败;等位时可暂停/取消。
-    while (!task.cancelRequested && !task.stopRequested) {
-      final active = _uploads.where((t) =>
-          t.sessionId == task.sessionId &&
-          t != task &&
-          t.size > kFastPathBytes &&
-          (t.status == UploadStatus.running || t.status == UploadStatus.processing)).length;
-      if (active < 2) break;
+    while (true) {
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
+      if (task.stopRequested) {
+        task.status = UploadStatus.paused;
+        await _persistUploads();
+        notifyListeners();
+        return task;
+      }
+      final active =
+          _chunkedSlots.values.where((sid) => sid == task.sessionId).length;
+      if (active < _kChunkedConcurrency) {
+        _chunkedSlots[task.localId] = task.sessionId; // 占槽:从此刻起计入并发
+        break;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
-    if (task.cancelRequested || !_uploads.contains(task)) return task;
-    if (task.stopRequested) {
-      task.status = UploadStatus.paused;
-      await _persistUploads();
-      notifyListeners();
-      return task;
+    try {
+      return await _runChunkedBody(task, gen);
+    } finally {
+      _chunkedSlots.remove(task.localId); // 落定即让位,等位者进门
     }
+  }
+
+  /// 占到并发槽位后的分块主体:init → status 断点 → 顺序发块 → complete。
+  /// 每个 await 后核对代际/取消/暂停,过期循环不改状态、不 complete。
+  Future<UploadTask> _runChunkedBody(UploadTask task, int gen) async {
+    task.status = UploadStatus.running;
+    notifyListeners();
     // 大文件(>100MB)开始时发系统通知(前台也弹:用户可能切到别处)
     if (task.size > 100 * 1024 * 1024) {
       Notify.show('开始上传大文件', '${task.fileName}(${UploadTask.formatBytes(task.size)}),后台继续传', sessionId: task.sessionId);
@@ -1046,6 +1144,9 @@ class ZApp extends ChangeNotifier {
         task.totalChunks = (init['totalChunks'] as num?)?.toInt() ?? 0;
         if (task.uploadId == null || task.totalChunks <= 0) throw Exception('上传初始化失败');
       }
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
       final st = await _api.uploadStatus(task.sessionId, task.uploadId!);
       final have = st['have'];
       if (have is List) task.have = {for (final i in have) (i as num).toInt()};
@@ -1053,7 +1154,9 @@ class ZApp extends ChangeNotifier {
       task.totalChunks = (st['totalChunks'] as num?)?.toInt() ?? task.totalChunks;
       await _persistUploads();
       for (var i = 0; i < task.totalChunks; i++) {
-        if (task.cancelRequested || !_uploads.contains(task)) return task; // 已取消:循环收尾不碰状态
+        if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+          return task; // 已取消/过期:循环收尾不碰状态
+        }
         if (task.stopRequested) {
           task.status = UploadStatus.paused;
           await _persistUploads();
@@ -1064,26 +1167,69 @@ class ZApp extends ChangeNotifier {
         final start = i * task.chunkSize;
         final end = min(start + task.chunkSize, task.size);
         final bytes = await readFileChunk(task.localPath, start, end);
-        final sent = await _sendChunkWithRetry(task, i, bytes);
-        if (!sent) return task; // 耗尽/失败/暂停:状态已在 _sendChunkWithRetry 里落好
-        if (task.cancelRequested || task.stopRequested) {
-          task.status = task.cancelRequested ? UploadStatus.cancelled : UploadStatus.paused;
+        if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+          return task;
+        }
+        if (task.stopRequested) {
+          task.status = UploadStatus.paused;
+          await _persistUploads();
+          notifyListeners();
+          return task;
+        }
+        final sent = await _sendChunkWithRetry(task, gen, i, bytes);
+        if (!sent) {
+          // 耗尽/失败:状态已在 _sendChunkWithRetry 里落好;
+          // 暂停:在这里落 paused(它只负责停发,不落状态)。
+          if (_isCurrentRun(task, gen) &&
+              !task.cancelRequested &&
+              _uploads.contains(task) &&
+              task.stopRequested &&
+              task.status == UploadStatus.running) {
+            task.status = UploadStatus.paused;
+            await _persistUploads();
+            notifyListeners();
+          }
+          return task;
+        }
+        if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+          return task;
+        }
+        if (task.stopRequested) {
+          task.status = UploadStatus.paused;
           await _persistUploads();
           notifyListeners();
           return task;
         }
       }
-      if (task.cancelRequested || !_uploads.contains(task)) return task;
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
+      if (task.stopRequested) {
+        // 块已全传完但被暂停:不 complete,停在 paused;resume 后
+        // status 查 have 全齐,直接进 complete。
+        task.status = UploadStatus.paused;
+        await _persistUploads();
+        notifyListeners();
+        return task;
+      }
       task.status = UploadStatus.processing; // 服务端拼装/校验中
       notifyListeners();
       final done = await _api.uploadComplete(task.sessionId, task.uploadId!);
       task.serverPath = done['path'] as String?;
-      task.status = UploadStatus.ready;
-      if (task.size > 100 * 1024 * 1024) {
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
+      // complete 在途期间被暂停:服务端已落盘,停在 paused,
+      // resume 凭 serverPath 直接 ready,不重复 complete。
+      task.status = task.stopRequested ? UploadStatus.paused : UploadStatus.ready;
+      if (task.stopRequested) task.error = '已暂停,点继续接着传';
+      if (task.status == UploadStatus.ready && task.size > 100 * 1024 * 1024) {
         Notify.show('上传完成', '${task.fileName} 已就绪,模型现在可以读取了', sessionId: task.sessionId);
       }
     } on Object catch (e) {
-      if (task.cancelRequested || !_uploads.contains(task)) return task;
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+        return task;
+      }
       if (_isNetworkError(e)) {
         task.offline = true;
         task.status = UploadStatus.paused;
@@ -1099,12 +1245,14 @@ class ZApp extends ChangeNotifier {
   }
 
   /// 发一块,指数退避重试:耗尽后暂停(不是失败),UI 给「继续」;不可重试错直接失败。
-  Future<bool> _sendChunkWithRetry(UploadTask task, int index, List<int> bytes) async {
+  /// 返回 false 的原因:暂停/取消/代际过期(状态由调用方或 pause 落),
+  /// 或失败/耗尽(状态已在本函数落好)。
+  Future<bool> _sendChunkWithRetry(UploadTask task, int gen, int index, List<int> bytes) async {
     for (var attempt = 0; attempt < kUploadRetryBackoffSec.length; attempt++) {
-      if (task.cancelRequested || task.stopRequested) return false;
+      if (!_isCurrentRun(task, gen) || task.cancelRequested || task.stopRequested) return false;
       if (attempt > 0) {
         await Future<void>.delayed(Duration(seconds: kUploadRetryBackoffSec[attempt]));
-        if (task.cancelRequested || task.stopRequested) return false;
+        if (!_isCurrentRun(task, gen) || task.cancelRequested || task.stopRequested) return false;
       }
       try {
         final r = await _api.uploadChunk(task.sessionId, task.uploadId!, index, bytes);
@@ -1119,6 +1267,9 @@ class ZApp extends ChangeNotifier {
         notifyListeners();
         return true;
       } on Object catch (e) {
+        if (!_isCurrentRun(task, gen) || task.cancelRequested || !_uploads.contains(task)) {
+          return false; // 过期/取消的循环不落状态
+        }
         if (!_isRetryableUploadError(e)) {
           task.status = UploadStatus.failed;
           task.error = _humanUploadError(e);
@@ -1146,33 +1297,83 @@ class ZApp extends ChangeNotifier {
   }
 
   /// 暂停:停发块(在途块发完即停),状态落盘,点继续可恢复。
+  /// pending(等并发门)也要置 stopRequested,否则等位循环看不见暂停。
   Future<void> pauseUpload(UploadTask task) async {
-    if (task.status == UploadStatus.running || task.status == UploadStatus.processing) {
+    if (task.status == UploadStatus.running ||
+        task.status == UploadStatus.processing ||
+        task.status == UploadStatus.pending) {
       task.stopRequested = true;
       task.status = UploadStatus.paused;
       task.error = '已暂停,点继续接着传';
-    } else if (task.status == UploadStatus.pending) {
-      task.status = UploadStatus.paused;
     }
     await _persistUploads();
     notifyListeners();
   }
 
   /// 继续:status 查 have 后只发缺失块(断点续传)。
+  /// A-H6 单循环:旧 runner 还在途(暂停后在途块没落定)时绝不并发起
+  /// 第二个循环——清掉 stopRequested 让旧循环自己接着跑;若旧循环
+  /// 已经决定停下,则排队等它落定后再起新循环。两种情况都只有一个
+  /// 循环在发块、至多一次 complete。
   Future<UploadTask> resumeUpload(UploadTask task) async {
     if (task.status != UploadStatus.paused && task.status != UploadStatus.failed) return task;
     task.offline = false;
     task.error = null;
-    if (task.serverPath != null && task.status == UploadStatus.ready) return task;
-    final run = _runFor(task);
-    _runs[task.localId] = run;
-    return run;
+    task.stopRequested = false;
+    if (task.serverPath != null) {
+      // 暂停前其实已落盘(快路径/complete 在途时按的暂停):直接就绪,
+      // 不重复上传、不重复 complete。
+      task.status = UploadStatus.ready;
+      await _persistUploads();
+      notifyListeners();
+      return task;
+    }
+    final live = _runs[task.localId];
+    if (live == null) return _launchRun(task);
+    // 旧 runner 在途:先把状态翻回 running(它可能正接着跑);
+    // 若它已决定停下,落定后由链式续跑起新循环。
+    task.status = UploadStatus.running;
+    notifyListeners();
+    if (_resumeQueued.contains(task.localId)) return live;
+    _resumeQueued.add(task.localId);
+    Future<UploadTask> chain() async {
+      _resumeQueued.remove(task.localId);
+      // 落定后复查:期间又被暂停/取消/已就绪就不起新循环
+      if (task.stopRequested ||
+          task.cancelRequested ||
+          !_uploads.contains(task) ||
+          task.status == UploadStatus.ready) {
+        if (task.stopRequested && task.status == UploadStatus.running) {
+          task.status = UploadStatus.paused;
+          await _persistUploads();
+          notifyListeners();
+        }
+        return task;
+      }
+      if (task.serverPath != null) {
+        task.status = UploadStatus.ready;
+        await _persistUploads();
+        notifyListeners();
+        return task;
+      }
+      // 旧 runner 已落定(链式续跑只在它完成后执行,仍是单循环):
+      // 没就绪就起新循环接着传——包括它因暂停落定、而 resume 已把
+      // 状态翻回 running 的情况(只看 paused/failed 会漏掉这一种,
+      // 状态卡在 running 却没人跑)。ready 已在上面挡掉,不重复 complete。
+      return _launchRun(task);
+    }
+
+    final chained = live.then((_) => chain(), onError: (Object _) => chain());
+    _runs[task.localId] = chained;
+    return chained;
   }
 
   /// 取消:调 DELETE + 删本地任务记录(幂等,服务端不存在也成功)。
   Future<void> cancelUpload(UploadTask task) async {
     task.cancelRequested = true;
     task.stopRequested = true;
+    // 作废在途循环代际:它在下一个检查点退出,不改状态、不 complete
+    _runGen[task.localId] = (_runGen[task.localId] ?? 0) + 1;
     if (task.uploadId != null) {
       try {
         await _api.uploadCancel(task.sessionId, task.uploadId!);
@@ -1195,7 +1396,9 @@ class ZApp extends ChangeNotifier {
   /// 全部暂停 / 全部取消(队列抽屉头)。
   Future<void> pauseAllUploads(String sid) async {
     for (final t in uploadsOf(sid)) {
-      if (t.status == UploadStatus.running || t.status == UploadStatus.processing) {
+      if (t.status == UploadStatus.running ||
+          t.status == UploadStatus.processing ||
+          t.status == UploadStatus.pending) {
         t.stopRequested = true;
         t.status = UploadStatus.paused;
         t.error = '已暂停,点继续接着传';
@@ -1255,7 +1458,10 @@ class ZApp extends ChangeNotifier {
       for (final item in list) {
         if (item is! Map) continue;
         final task = UploadTask.fromJson(item.cast<String, dynamic>());
-        if (task.status == UploadStatus.running || task.status == UploadStatus.processing) {
+        // pending = 上次还在等并发门就被杀了:同样回落 paused,否则没人跑它
+        if (task.status == UploadStatus.running ||
+            task.status == UploadStatus.processing ||
+            task.status == UploadStatus.pending) {
           task.status = UploadStatus.paused;
           task.error = '上次传到 ${task.percent}%,点继续接着传';
         }
@@ -1346,8 +1552,16 @@ class ZApp extends ChangeNotifier {
   /// echoImages = 与 imagePaths 同序的手机本地副本路径,仅供乐观行回显,
   /// 不进 WS 载荷;发送成功后记入 ImageEchoMap 供历史气泡回显。
   /// 返回 false = 没发出去(连接断开),调用方可把原文回填输入框。
-  bool sendChat(String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const []}) {
+  /// [expectedSessionId] 给定时(A-H2):发送开始时捕获的会话与当前会话
+  /// 不一致就拒绝发送——附件上传/打断等待期间切了会话,消息绝不能
+  /// 落进新会话;调用方据 false 保留输入框内容并提示。
+  bool sendChat(String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) {
     final sid = currentSessionId;
+    if (expectedSessionId != null && expectedSessionId != sid) {
+      error = '会话已切换,消息未发送';
+      notifyListeners();
+      return false;
+    }
     if (images.isNotEmpty && imagePaths.isNotEmpty) {
       throw ArgumentError('images 与 imagePaths 不能同时发送');
     }
@@ -1393,8 +1607,10 @@ class ZApp extends ChangeNotifier {
   }
 
   /// 返回停止指令是否真的发出去;失败时 error 带原因,页面据此恢复停止键。
-  bool abort() {
-    final sid = currentSessionId;
+  /// [sessionId] 给定时只打断那个会话(A-H2:打断发送等待期间切了会话,
+  /// 不能把新会话的回合误打断);不给则打断当前会话(停止键)。
+  bool abort({String? sessionId}) {
+    final sid = sessionId ?? currentSessionId;
     if (sid == null) {
       // 原来这里静默 return:用户点了没反应也查不到原因
       error = '停止失败:当前没有打开的会话';
@@ -1422,8 +1638,10 @@ class ZApp extends ChangeNotifier {
 
   void setAutoConsume(String sid, {required bool on}) => queue.setAutoConsume(sid, on: on);
 
-  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const []}) =>
-      queue.enqueue(text, images: images, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
+  /// 入队;返回 'queued' / 'duplicate' / 'session-changed'(A-H2:
+  /// [expectedSessionId] 与当前会话不一致时拒绝,消息不进错会话的队列)。
+  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) =>
+      queue.enqueue(text, images: images, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: expectedSessionId);
 
   void promoteQueued(String sid, int index) => queue.promoteQueued(sid, index);
 
@@ -1439,8 +1657,10 @@ class ZApp extends ChangeNotifier {
     if (m == null) return false;
     notifyListeners();
     final ok = await interruptAndSend(m.text,
-        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages);
-    if (!ok && currentSessionId == sid) {
+        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages, expectedSessionId: sid);
+    if (!ok) {
+      // A-H2:等待期间切走会话导致没发出去,也要塞回原会话队首不丢
+      // (旧实现只在仍停留在原会话时塞回,切走就静默丢消息)。
       queue.requeueFirst(sid, m);
       notifyListeners();
     }
@@ -1449,14 +1669,33 @@ class ZApp extends ChangeNotifier {
 
   /// 打断当前回合并立即发送:abort → 等回合落定(server 强裁兜底保证最长几秒)
   /// → sendChat。落定超时(12s)时返回发送结果(可能被 RUN_IN_PROGRESS 拒)。
+  /// A-H2:开始时捕获目标会话([expectedSessionId] 或当前会话),等待落定
+  /// 期间切了会话就放弃发送(返回 false),绝不发进新会话、也不误打断
+  /// 新会话的回合。
   Future<bool> interruptAndSend(String content,
-      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const []}) async {
-    abort();
+      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) async {
+    final sid = expectedSessionId ?? currentSessionId;
+    if (sid == null || currentSessionId != sid) {
+      error = '会话已切换,消息未发送';
+      notifyListeners();
+      return false;
+    }
+    abort(sessionId: sid);
     final deadline = DateTime.now().add(const Duration(seconds: 12));
     while (chat.running && DateTime.now().isBefore(deadline)) {
+      if (currentSessionId != sid) {
+        error = '会话已切换,消息未发送';
+        notifyListeners();
+        return false;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 120));
     }
-    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths, filePaths: filePaths, echoImages: echoImages);
+    if (currentSessionId != sid) {
+      error = '会话已切换,消息未发送';
+      notifyListeners();
+      return false;
+    }
+    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths, filePaths: filePaths, echoImages: echoImages, expectedSessionId: sid);
   }
 
   /// 回合落定(complete)后自动消化队首:开关开 + 队列非空 + 无待审批才推。

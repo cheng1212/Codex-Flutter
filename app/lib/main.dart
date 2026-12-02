@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'auth_expiry_guard.dart';
 import 'debug_log.dart';
 import 'ui/chat_page.dart';
 import 'state/zapp.dart';
@@ -75,6 +76,10 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
   bool _connecting = false;
   String? _loginError;
 
+  /// A-H5:令牌失效回调代际守卫(旧登录的迟到 401 不误杀新登录,
+  /// 并发 401 只处理一次)。
+  final _authGuard = AuthExpiryGuard();
+
   @override
   void initState() {
     super.initState();
@@ -85,7 +90,9 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _authGuard.invalidate(); // 在途 401 回调全部过期,不再动状态
     _app?.dispose();
+    _app = null;
     super.dispose();
   }
 
@@ -112,15 +119,20 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
   }
 
   void _wire(String base, String token) {
+    // A-H5:先递增代际再 dispose 旧 app——旧登录在途请求的迟到 401
+    // 捕获的是旧代际号,回来时 tryClaim 直接拒绝,不会删新令牌、
+    // 不会 dispose 新 app。
+    final gen = _authGuard.nextGeneration();
+    void onUnauthorized() => unawaited(_onAuthExpired(gen));
     _app?.dispose();
     final app = ZApp(
-      api: ZApi(baseUrl: base, token: token, onUnauthorized: _onAuthExpired),
+      api: ZApi(baseUrl: base, token: token, onUnauthorized: onUnauthorized),
       socket: ZSocket(
         uri: ZApp.wsUriOf(base),
         token: token,
-        onUnauthorized: _onAuthExpired,
+        onUnauthorized: onUnauthorized,
       ),
-      onUnauthorized: _onAuthExpired,
+      onUnauthorized: onUnauthorized,
     );
     // 通知点击 → 直达对应会话(通知 payload 带会话 id)
     Notify.onTap = (sessionId) {
@@ -174,24 +186,37 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
 
   /// 令牌失效(REST 401 / WS unauthorized):清令牌回登录页,不再 WS 无限重连、
   /// 页面反复弹同一个错(审计 #5)。保留 baseUrl,重登只需补 token。
-  Future<void> _onAuthExpired() async {
-    if (_app == null) return; // 并发 401 只处理一次
+  /// A-H5:[gen] 是这条回调所属登录的代际;旧登录的迟到 401 与并发
+  /// 重复 401 都被守卫拒绝,只处理当前登录的第一次失效。
+  Future<void> _onAuthExpired(int gen) async {
+    if (!_authGuard.tryClaim(gen)) return;
+    final app = _app;
+    if (app == null) return;
+    // 同步认领并摘下 app:await 期间并发 401 看到 _app 已空直接返回,
+    // 用户快速重登录时新 app 也不会被下面的 dispose 误伤。
+    _app = null;
+    _token = null;
+    if (mounted) {
+      setState(() => _loginError = '令牌已失效,请重新登录');
+    }
     try {
       await _tokenStore.delete(key: _kTokenKey);
     } on Object {
       // 清不掉也要回登录页:下次登录覆盖
     }
-    _app?.dispose();
-    if (mounted) {
-      setState(() {
-        _app = null;
-        _token = null;
-        _loginError = '令牌已失效,请重新登录';
-      });
-    }
+    app.dispose();
   }
 
   Future<void> _logout() async {
+    // 先作废代际并摘下 app 再 await:登出期间的迟到 401 不再处理,
+    // 也不会与这里重复 dispose 同一个 app。
+    _authGuard.invalidate();
+    final app = _app;
+    _app = null;
+    _baseUrl = null;
+    _token = null;
+    if (mounted) setState(() {});
+    app?.dispose();
     final p = await SharedPreferences.getInstance();
     await p.remove(_kBase);
     await p.remove(_kToken);
@@ -200,12 +225,6 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
     } on Object {
       // 同上:清不掉不阻塞登出
     }
-    _app?.dispose();
-    setState(() {
-      _app = null;
-      _baseUrl = null;
-      _token = null;
-    });
   }
 
   @override

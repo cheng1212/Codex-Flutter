@@ -79,6 +79,20 @@ describe('RunRegistry', () => {
     expect(reg2.lastSeq('s')).toBe(17000);
     expect(reg2.push('s', { kind: 'text', role: 'assistant', content: 'm' }).seq).toBe(17001);
   });
+  it('监听者抛错不连累其他监听者,finish 仍清 running(会话不卡死)', () => {
+    const reg = new RunRegistry();
+    const seen: string[] = [];
+    reg.subscribe('s', () => { throw new Error('listener boom'); });
+    reg.subscribe('s', (e) => seen.push(e.kind));
+    reg.begin('s');
+    expect(() => reg.push('s', { kind: 'text', role: 'assistant', content: 'a' })).not.toThrow();
+    expect(() => reg.finish('s', 0, false)).not.toThrow();
+    expect(seen).toEqual(['text', 'complete']);
+    expect(reg.isRunning('s')).toBe(false);
+    // 瞬态事件同样隔离
+    expect(() => reg.push('s', { kind: 'permission_resolved', requestId: 'r' })).not.toThrow();
+    expect(seen).toContain('permission_resolved');
+  });
   it('isRunning:begin→true,finish→false', () => {
     const reg = new RunRegistry();
     reg.begin('s');

@@ -147,6 +147,9 @@ describe('模型目录 / 路由 / 权限映射', () => {
     expect(modePlan('plan')).toMatchObject({ sandboxMode: 'read-only', plan: true, escalate: false });
     expect(modePlan('bypassPermissions')).toMatchObject({ sandboxMode: 'danger-full-access', approveAllMcp: true });
     expect(modePlan('default', true)).toMatchObject({ sandboxMode: 'danger-full-access', escalate: false });
+    // 显式限制模式压过提权记忆:切 plan/dontAsk 不能被"总是允许"顶成完全访问
+    expect(modePlan('plan', true)).toMatchObject({ sandboxMode: 'read-only', plan: true, escalate: false, approveAllMcp: false });
+    expect(modePlan('dontAsk', true)).toMatchObject({ sandboxMode: 'workspace-write', plan: false, escalate: false, approveAllMcp: false });
   });
 });
 

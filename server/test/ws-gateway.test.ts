@@ -802,4 +802,65 @@ describe('ws gateway imagePaths(REST 分块上传的图片路径)', () => {
     c.ws.close();
     await app.close();
   });
+
+  it('畸形帧(null/数组/字符串/数字/type 非字符串)不打崩进程,之后仍可鉴权通信', async () => {
+    const db = openDb(':memory:');
+    const app = await buildApp({ token: 't' });
+    const registry = new RunRegistry();
+    attachWsGateway(app.server, {
+      db, token: 't', registry,
+      runtimeFor: () => ({ send: async () => {}, answerPermission: () => {}, abort: async () => {} }) as unknown as SessionRuntime,
+    });
+    const port = await listen(app);
+    const c = await wsConnect(port);
+    // 未鉴权先发畸形帧:旧实现读 null.type 直接打崩进程
+    for (const raw of ['null', '[]', '"hello"', '123', 'true', '{}', '{"type":123}', 'not json']) {
+      c.ws.send(raw);
+    }
+    c.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
+    expect((await c.next()).kind).toBe('authenticated');
+    // 鉴权后畸形帧同样忽略,ping 仍有 pong
+    for (const raw of ['null', '[1,2]', '"x"', '42']) c.ws.send(raw);
+    c.ws.send(JSON.stringify({ type: 'ping' }));
+    expect((await c.next()).kind).toBe('pong');
+    c.ws.close();
+    await app.close();
+  });
+
+  it('fanout 旁路抛错(backgrounds)不挡落库/广播/收尾,会话不卡死', async () => {
+    const db = openDb(':memory:');
+    const app = await buildApp({ token: 't' });
+    const registry = new RunRegistry();
+    attachWsGateway(app.server, {
+      db, token: 't', registry,
+      backgrounds: {
+        onToolUse: () => { throw new Error('backgrounds boom'); },
+        onToolResult: () => { throw new Error('backgrounds boom'); },
+        onTaskEvent: () => { throw new Error('backgrounds boom'); },
+      },
+      runtimeFor: (sessionId: string) => ({
+        send: async () => {
+          registry.push(sessionId, { kind: 'tool_use', toolId: 't1', toolName: 'Bash', toolInput: { command: 'ls' } });
+          registry.push(sessionId, { kind: 'text', role: 'assistant', content: 'done' });
+          registry.finish(sessionId, 0, false);
+        },
+        answerPermission: () => {},
+        abort: async () => {},
+      }) as unknown as SessionRuntime,
+    });
+    const port = await listen(app);
+    const c = await wsConnect(port);
+    c.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
+    await c.next();
+    const s = createSession(db, { title: 'fanout' });
+    c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: 'hi' }));
+    const kinds: string[] = [];
+    for (let i = 0; i < 4; i++) kinds.push((await c.next()).kind);
+    expect(kinds).toEqual(['text', 'tool_use', 'text', 'complete']);
+    expect(registry.isRunning(s.id)).toBe(false);
+    const rows = db.prepare('SELECT kind FROM messages WHERE session_id=? ORDER BY seq').all(s.id) as { kind: string }[];
+    expect(rows.map((r) => r.kind)).toEqual(['text', 'tool_use', 'text', 'complete']);
+    c.ws.close();
+    await app.close();
+  });
 });

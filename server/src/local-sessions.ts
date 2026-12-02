@@ -79,9 +79,17 @@ export function cleanUserMessage(text: string): string | null {
  * 整份 rollout → ProtocolEvent[](有状态:call_id 配对工具调用与输出)。
  * 只产出 App 能渲染的 kind(text/thinking/tool_use/tool_result/error)。
  */
-export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
+export function normalizeRollout(lines: AnyRecord[], opts: { withTimestamps?: boolean } = {}): ProtocolEvent[] {
   const out: ProtocolEvent[] = [];
   const calls = new Map<string, { name: string; patch?: string }>();
+  // 重载时保留 rollout 原始时间戳(行首 timestamp),不让全部消息变成"刚刚"
+  const push = (line: AnyRecord, ev: ProtocolEvent): void => {
+    if (opts.withTimestamps && typeof line.timestamp === 'string' && !Number.isNaN(Date.parse(line.timestamp))
+      && (ev.kind === 'text' || ev.kind === 'thinking' || ev.kind === 'tool_use' || ev.kind === 'tool_result' || ev.kind === 'error')) {
+      (ev as { createdAt?: string }).createdAt = line.timestamp;
+    }
+    out.push(ev);
+  };
   for (const line of lines) {
     const p = (line.payload ?? {}) as AnyRecord;
     if (line.type === 'event_msg') {
@@ -97,11 +105,11 @@ export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
           if (uri) images.push(uri);
         }
         if (text.trim() || images.length) {
-          out.push({ kind: 'text', role: 'user', content: text, ...(images.length ? { images } : {}) });
+          push(line, { kind: 'text', role: 'user', content: text, ...(images.length ? { images } : {}) });
         }
       } else if (p.type === 'task_complete') {
         const err = (p.error ?? null) as AnyRecord | null;
-        if (err && typeof err.message === 'string' && err.message) out.push({ kind: 'error', content: err.message });
+        if (err && typeof err.message === 'string' && err.message) push(line, { kind: 'error', content: err.message });
       }
       continue;
     }
@@ -110,14 +118,14 @@ export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
       case 'message': {
         if (p.role !== 'assistant') break;
         const text = textOfContent(p.content);
-        if (text.trim()) out.push({ kind: 'text', role: 'assistant', content: text });
+        if (text.trim()) push(line, { kind: 'text', role: 'assistant', content: text });
         break;
       }
       case 'reasoning': {
         const summary = Array.isArray(p.summary)
           ? (p.summary as AnyRecord[]).map((s) => str(s?.text)).filter(Boolean).join('\n')
           : '';
-        if (summary.trim()) out.push({ kind: 'thinking', content: summary });
+        if (summary.trim()) push(line, { kind: 'thinking', content: summary });
         break;
       }
       case 'function_call': {
@@ -142,7 +150,7 @@ export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
           toolName = `${ns}__${name}`;
         }
         calls.set(callId, { name: toolName });
-        out.push({ kind: 'tool_use', toolId: callId, toolName, toolInput });
+        push(line, { kind: 'tool_use', toolId: callId, toolName, toolInput });
         break;
       }
       case 'custom_tool_call': {
@@ -153,10 +161,10 @@ export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
           const changes = patchFiles(input);
           const summary = changes.map((c) => `${c.kind === 'add' ? 'A' : c.kind === 'delete' ? 'D' : 'M'} ${c.path}`).join('\n');
           calls.set(callId, { name, patch: input });
-          out.push({ kind: 'tool_use', toolId: callId, toolName: 'apply_patch', toolInput: { file_path: summary, changes } });
+          push(line, { kind: 'tool_use', toolId: callId, toolName: 'apply_patch', toolInput: { file_path: summary, changes } });
         } else {
           calls.set(callId, { name });
-          out.push({ kind: 'tool_use', toolId: callId, toolName: name, toolInput: { input } });
+          push(line, { kind: 'tool_use', toolId: callId, toolName: name, toolInput: { input } });
         }
         break;
       }
@@ -169,12 +177,12 @@ export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
         const { body, exitCode } = cleanExecOutput(raw);
         if (call.name === 'apply_patch') {
           const okPatch = exitCode === 0 || /^Success\./m.test(body);
-          out.push({ kind: 'tool_result', toolId: callId, content: okPatch && call.patch ? call.patch : body, isError: !okPatch });
+          push(line, { kind: 'tool_result', toolId: callId, content: okPatch && call.patch ? call.patch : body, isError: !okPatch });
         } else if (call.name === 'Bash') {
           const failed = exitCode !== null && exitCode !== 0;
-          out.push({ kind: 'tool_result', toolId: callId, content: failed ? `${body.replace(/\s+$/, '')}\n[exit code ${exitCode}]` : body, isError: failed });
+          push(line, { kind: 'tool_result', toolId: callId, content: failed ? `${body.replace(/\s+$/, '')}\n[exit code ${exitCode}]` : body, isError: failed });
         } else {
-          out.push({ kind: 'tool_result', toolId: callId, content: body, isError: false });
+          push(line, { kind: 'tool_result', toolId: callId, content: body, isError: false });
         }
         break;
       }
@@ -182,8 +190,8 @@ export function normalizeRollout(lines: AnyRecord[]): ProtocolEvent[] {
         const action = (p.action ?? {}) as AnyRecord;
         const query = str(action.query) || (Array.isArray(action.queries) ? (action.queries as unknown[]).map(String).join(' / ') : '');
         const id = str(p.id) || `ws-${out.length}`;
-        out.push({ kind: 'tool_use', toolId: id, toolName: 'WebSearch', toolInput: { query } });
-        out.push({ kind: 'tool_result', toolId: id, content: `已搜索:${query}`, isError: false });
+        push(line, { kind: 'tool_use', toolId: id, toolName: 'WebSearch', toolInput: { query } });
+        push(line, { kind: 'tool_result', toolId: id, content: `已搜索:${query}`, isError: false });
         break;
       }
       default:
@@ -312,18 +320,63 @@ function normalizeTitle(raw: string | undefined, fallback: string): string {
 /**
  * 完整重载:按 provider_session_id 找 rollout,按文件行序**整体重建**消息(rollout 是权威真相,
  * 顺序天然正确、同文消息不丢)。会话正在本服务上跑时跳过(实时流权威,防 seq 锁步错位)。
+ *
+ * 数据安全:先把替代消息全部构建好再换;rollout 缺失/为空/损坏(有坏行且重建
+ * 结果比现有内容还少)时保留现有消息并回报失败,绝不先删后建把历史删光。
+ * 现有控制事件(usage/complete/session_created/context_compacted,rollout 重建
+ * 不产出)与原始时间戳一并保留:控制事件按原序接在重建内容之后重新编号。
  */
+export type ReloadResult = { merged: number; ok?: boolean; error?: string };
+
+const CONTROL_KINDS = new Set(['usage', 'complete', 'session_created', 'context_compacted']);
+
 export function reloadSessionTranscript(
   db: Db, sessionId: string,
   opts: { sessionsDir?: string; isRunning?: boolean } = {},
-): { merged: number } {
+): ReloadResult {
   const session = getSession(db, sessionId);
   if (!session?.provider_session_id) return { merged: 0 };
   if (opts.isRunning) return { merged: 0 };
+  const existing = db.prepare('SELECT * FROM messages WHERE session_id=? ORDER BY seq')
+    .all(sessionId) as Array<{
+      id: string; seq: number; kind: string; role: string | null;
+      content: string; meta: string | null; created_at: string;
+    }>;
   const file = findRolloutPath(session.provider_session_id, opts.sessionsDir ?? sessionsDir());
-  if (!file) return { merged: 0 };
-  const events = normalizeRollout(readAllRolloutLines(file));
-  const before = (db.prepare('SELECT COUNT(*) AS c FROM messages WHERE session_id=?').get(sessionId) as { c: number }).c;
+  if (!file) {
+    return existing.length
+      ? { merged: 0, ok: false, error: '找不到 Codex 转录文件,已保留现有消息' }
+      : { merged: 0 };
+  }
+  // 先构建替代集:逐行解析并统计坏行,构建完成前不动现有消息
+  let lines: AnyRecord[] = [];
+  let corrupt = 0;
+  try {
+    for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const t = raw.trim();
+      if (!t) continue;
+      try {
+        const v = JSON.parse(t) as unknown;
+        if (v && typeof v === 'object' && !Array.isArray(v)) lines.push(v as AnyRecord);
+        else corrupt += 1;
+      } catch {
+        corrupt += 1;
+      }
+    }
+  } catch {
+    return existing.length
+      ? { merged: 0, ok: false, error: 'Codex 转录文件读取失败,已保留现有消息' }
+      : { merged: 0 };
+  }
+  const events = normalizeRollout(lines, { withTimestamps: true });
+  const existingContent = existing.filter((m) => !CONTROL_KINDS.has(m.kind)).length;
+  if (events.length === 0 && existing.length > 0) {
+    return { merged: 0, ok: false, error: 'Codex 转录为空或损坏,已保留现有消息' };
+  }
+  if (corrupt > 0 && events.length < existingContent) {
+    return { merged: 0, ok: false, error: 'Codex 转录损坏(重建结果少于现有消息),已保留现有消息' };
+  }
+  const controls = existing.filter((m) => CONTROL_KINDS.has(m.kind));
   db.transaction(() => {
     db.prepare('DELETE FROM messages WHERE session_id=?').run(sessionId);
     let seq = 0;
@@ -331,9 +384,15 @@ export function reloadSessionTranscript(
       seq += 1;
       appendOutbound(db, sessionId, { seq, ...ev });
     }
+    // 控制事件原样保留(id/内容/meta/原始时间),只换 seq 接在重建内容之后
+    const ins = db.prepare('INSERT INTO messages(id,session_id,seq,kind,role,content,meta,created_at) VALUES(?,?,?,?,?,?,?,?)');
+    for (const m of controls) {
+      seq += 1;
+      ins.run(m.id, sessionId, seq, m.kind, m.role, m.content, m.meta, m.created_at);
+    }
   })();
-  const after = (db.prepare('SELECT COUNT(*) AS c FROM messages WHERE session_id=?').get(sessionId) as { c: number }).c;
-  return { merged: after - before };
+  const after = events.length + controls.length;
+  return { merged: after - existing.length };
 }
 
 // ---------------------------------------------------------------- 子代理(只读虚拟会话)

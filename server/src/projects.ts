@@ -11,13 +11,24 @@ const WINDOWS_RESERVED = new Set([
   ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
 ]);
 
-/** 项目名清洗:空/超长/含路径非法字符(含 .. 穿越)/Windows 保留名 → null。 */
+/** 项目名清洗:空/超长/含路径非法字符(含 .. 穿越)/Windows 保留名 → null。
+ *  '.'/'..'/纯点名必须拒:'.' 拼到总目录上就是总目录本身,删除会递归删掉全部项目;
+ *  纯点与尾随点在 Windows 上会被系统剥掉('...'→空、'a.'→'a'),同样能绕到父级。 */
 export function sanitizeProjectName(raw: string): string | null {
   const name = String(raw ?? '').trim();
   if (!name || name.length > 64) return null;
+  if (/^\.+$/.test(name) || name.endsWith('.')) return null;
   if (/[\\/:*?"<>|]/.test(name) || name.includes('..')) return null;
   if (WINDOWS_RESERVED.has(name.toLowerCase())) return null;
   return name;
+}
+
+/** 项目目录的绝对路径;解析后不在总目录之内(含恰为总目录本身)→ null。
+ *  纵深防御:即使清洗被绕过,删除/重命名也绝不碰总目录本身或其外。 */
+function projectDir(root: string, name: string): string | null {
+  const rootAbs = path.resolve(root);
+  const dir = path.resolve(rootAbs, name);
+  return dir !== rootAbs && dir.startsWith(rootAbs + path.sep) ? dir : null;
 }
 
 /** 总目录下的项目列表(只列子目录,按名字排序);目录不存在 → 空。 */
@@ -37,9 +48,10 @@ export function listProjects(root: string): { name: string }[] {
 /** 新建项目文件夹;名字非法/建目录失败 → ok:false。已存在视为成功(幂等)。 */
 export function createProject(root: string, rawName: string): { ok: boolean; name: string } {
   const name = sanitizeProjectName(rawName);
-  if (!name) return { ok: false, name: String(rawName ?? '') };
+  const dir = name ? projectDir(root, name) : null;
+  if (!name || !dir) return { ok: false, name: String(rawName ?? '') };
   try {
-    fs.mkdirSync(path.join(root, name), { recursive: true });
+    fs.mkdirSync(dir, { recursive: true });
   } catch {
     return { ok: false, name };
   }
@@ -52,8 +64,9 @@ export function renameProject(root: string, rawOld: string, rawNew: string): { o
   const name = sanitizeProjectName(rawNew);
   if (!oldName || !name) return { ok: false, name: String(rawNew ?? ''), error: '项目名非法' };
   if (oldName === name) return { ok: true, name };
-  const from = path.join(root, oldName);
-  const to = path.join(root, name);
+  const from = projectDir(root, oldName);
+  const to = projectDir(root, name);
+  if (!from || !to) return { ok: false, name, error: '项目名非法' };
   try {
     if (!fs.existsSync(from)) return { ok: false, name, error: '项目不存在' };
     if (fs.existsSync(to)) return { ok: false, name, error: '新项目名已存在' };
@@ -67,9 +80,10 @@ export function renameProject(root: string, rawOld: string, rawNew: string): { o
 /** 删除项目文件夹(递归,含其中文件);目录不存在视为成功(幂等)。 */
 export function deleteProjectDir(root: string, rawName: string): { ok: boolean; error?: string } {
   const name = sanitizeProjectName(rawName);
-  if (!name) return { ok: false, error: '项目名非法' };
+  const dir = name ? projectDir(root, name) : null;
+  if (!name || !dir) return { ok: false, error: '项目名非法' };
   try {
-    fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   } catch {
     return { ok: false, error: '删除失败(文件夹可能被占用)' };
   }

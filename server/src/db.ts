@@ -68,6 +68,11 @@ export function openDb(file: string): Db {
   if (!cronCols.includes('last_status')) {
     db.exec('ALTER TABLE crons ADD COLUMN last_status TEXT');
   }
+  // 迁移:调度锚点(创建/恢复/重启时刻)。调度器以锚点之后第一个计划时刻为到期点,
+  // 不能用 listCrons 现算的 next_fire(恒在未来)判到期,否则永不触发。
+  if (!cronCols.includes('anchor_at')) {
+    db.exec('ALTER TABLE crons ADD COLUMN anchor_at TEXT');
+  }
   // 迁移:旧库 sessions 无 source 列,补上(本地导入的会话置 'local')
   const sessionCols = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
   if (!sessionCols.some((c) => c.name === 'source')) {
@@ -279,6 +284,8 @@ export type CronRow = {
   last_run_at?: string | null;
   /** 上次触发结果:success / skipped(会话在跑) / failed */
   last_status?: string | null;
+  /** 调度锚点:创建/恢复/重启时刻,到期判定从它之后第一个计划时刻起算 */
+  anchor_at?: string | null;
 };
 
 /** 登记一条定时任务(来源:CronCreate 工具事件拦截)。 */
@@ -287,8 +294,9 @@ export function registerCron(
   input: { cron: string; prompt: string; recurring?: boolean; durable?: boolean },
 ): CronRow {
   const id = randomUUID();
-  db.prepare('INSERT INTO crons(id,session_id,cron,prompt,recurring,durable,status,created_at) VALUES(?,?,?,?,?,?,?,?)')
-    .run(id, sessionId, input.cron, input.prompt, input.recurring === false ? 0 : 1, input.durable === true ? 1 : 0, 'active', now());
+  const ts = now();
+  db.prepare('INSERT INTO crons(id,session_id,cron,prompt,recurring,durable,status,created_at,anchor_at) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(id, sessionId, input.cron, input.prompt, input.recurring === false ? 0 : 1, input.durable === true ? 1 : 0, 'active', ts, ts);
   return db.prepare('SELECT * FROM crons WHERE id=?').get(id) as CronRow;
 }
 
@@ -320,10 +328,14 @@ export function listCrons(db: Db, sessionId?: string, opts?: { includePaused?: b
   });
 }
 
-/** 启用/暂停任务。恢复时把"已触发到哪一分钟"的记录留给调度器自己判断,
- *  不在这里改 cron,避免"改表达式"和"暂停恢复"两件事混在一起。 */
+/** 启用/暂停任务。恢复时把调度锚点拨到现在:暂停期间错过的计划时刻不补跑,
+ *  下一次到期是恢复之后第一个计划时刻。 */
 export function setCronStatus(db: Db, id: string, status: 'active' | 'paused'): void {
-  db.prepare('UPDATE crons SET status=? WHERE id=?').run(status, id);
+  if (status === 'active') {
+    db.prepare('UPDATE crons SET status=?, anchor_at=? WHERE id=?').run(status, now(), id);
+  } else {
+    db.prepare('UPDATE crons SET status=? WHERE id=?').run(status, id);
+  }
 }
 
 /**
@@ -345,10 +357,11 @@ export function recordCronRun(
     .run(at, status, cronId);
 }
 
-/** 重启任务:次数/上次结果清零,让它像刚建好一样重新计时。 */
+/** 重启任务:次数/上次结果清零、锚点拨到现在,让它像刚建好一样重新计时
+ *  (不补跑重启前错过的计划时刻)。 */
 export function resetCron(db: Db, id: string): void {
-  db.prepare('UPDATE crons SET run_count=0, last_run_at=NULL, last_status=NULL, status=? WHERE id=?')
-    .run('active', id);
+  db.prepare('UPDATE crons SET run_count=0, last_run_at=NULL, last_status=NULL, status=?, anchor_at=? WHERE id=?')
+    .run('active', now(), id);
 }
 
 /**
@@ -444,10 +457,11 @@ export function appendMessage(
   return rec;
 }
 
-/** 按给定 seq 落库(本地导入用)。meta 存完整出站事件(含 seq)。 */
+/** 按给定 seq 落库(本地导入/重载用)。meta 存完整出站事件(含 seq);
+ *  createdAt 给了且合法则用它(重载保留 rollout 原始时间),否则用当前时间。 */
 export function appendOutbound(
   db: Db, sessionId: string,
-  outbound: { seq: number; kind: string; role?: string | null; content?: string; toolInput?: unknown; toolId?: string; isError?: boolean },
+  outbound: { seq: number; kind: string; role?: string | null; content?: string; toolInput?: unknown; toolId?: string; isError?: boolean; createdAt?: string },
 ): MessageRow {
   const content = outbound.kind === 'tool_use'
     ? JSON.stringify(outbound.toolInput ?? {})
@@ -460,7 +474,7 @@ export function appendOutbound(
     role: outbound.role ?? null,
     content,
     meta: JSON.stringify(outbound),
-    created_at: now(),
+    created_at: outbound.createdAt && !Number.isNaN(Date.parse(outbound.createdAt)) ? outbound.createdAt : now(),
   };
   db.prepare('INSERT INTO messages(id,session_id,seq,kind,role,content,meta,created_at) VALUES(?,?,?,?,?,?,?,?)')
     .run(rec.id, rec.session_id, rec.seq, rec.kind, rec.role, rec.content, rec.meta, rec.created_at);

@@ -60,6 +60,20 @@ const int kMaxStagedImages = 30;
 /// 单次最多带文件数(沿用旧上限,防一次发太多把队列打爆)。
 const int kMaxStagedFiles = 9;
 
+/// 上传条自动收起延迟:全部就绪且消息已被消费后,先让「全部已就绪」
+/// 停留一小会儿给用户确认,再自动收起,不用手动点 ×。
+const Duration kUploadBarAutoHideDelay = Duration(milliseconds: 2500);
+
+/// 上传条是否该自动收起:至少一个未取消任务、全部 ready,且每个任务
+/// 的消息都已被消费([consumedIds] 含其 localId)。
+/// 有失败/暂停/在途任务时恒为 false——那些必须留在条上给重试入口;
+/// 已就绪但消息还没发出去(弹窗取消/发送失败)也不收,队列入口要留着。
+bool shouldAutoHideUploadBar(Iterable<UploadTask> tasks, Set<String> consumedIds) {
+  final live = tasks.where((t) => t.status != UploadStatus.cancelled).toList();
+  return live.isNotEmpty &&
+      live.every((t) => t.isDone && consumedIds.contains(t.localId));
+}
+
 /// isolate 压缩任务:原图路径 → 压缩后文件大小(字节);-1 = 解码/写盘失败,
 /// -2 = 不用压(长边 ≤2048 或 GIF 动图,原图即发)。
 /// 必须是顶层函数(compute 要求);解码+缩放+JPEG 编码是纯 CPU 活,主线程做会掉帧。
@@ -129,8 +143,26 @@ class _ChatPageState extends State<ChatPage> {
   /// 附件上传进行中(点发送后等全部就绪):防重复点发送把同一批发两遍。
   bool _sendingAttachments = false;
 
-  /// 上传总进度条已由用户手动收起(新任务起跑时复位)。
+  /// 上传总进度条已收起(手动 × 或全部就绪+消息消费后自动收起;
+  /// 新上传活动时复位显示)。
   bool _uploadBarHidden = false;
+
+  /// 自动收起计时器:全部就绪且消息已消费后 2.5s 收起。
+  /// 只排一次(流式 notify 高频到达,反复重排会永远收不掉);
+  /// 新上传活动/手动收起/打开队列抽屉时取消。
+  Timer? _uploadBarAutoHideTimer;
+
+  /// 消息已被消费(发出/排队/打断发出)的就绪任务 localId 集合:
+  /// 自动收起的门槛。进页面时就已就绪的陈旧任务(上次已发或恢复的)
+  /// 也记进来,否则「全部已就绪」会永久挂着;新一轮带附件发送时清空重记。
+  final Set<String> _consumedUploadIds = {};
+
+  /// 上次观察到的各任务状态(按 localId):判「新上传活动」
+  /// (新任务出现 / 失败暂停被继续)以复位显示,进度 notify 不算。
+  final Map<String, UploadStatus> _prevUploadStatus = {};
+
+  /// 上传队列抽屉打开中:抽屉里看队列时不自动收起底下的条,关掉再计时。
+  bool _uploadQueueOpen = false;
   final ImagePicker _picker = ImagePicker();
   final ScrollController _listCtrl = ScrollController(); // 「回到底部」药丸
   bool _listAway = false; // 视口离开底部(>60px):显示「回到底部」药丸
@@ -352,11 +384,14 @@ class _ChatPageState extends State<ChatPage> {
     app.crons(sessionId: widget.sessionId).then((list) {
       if (mounted && _cronsOn != list.isNotEmpty) setState(() => _cronsOn = list.isNotEmpty);
     });
+    // 进页面时就已全部就绪的陈旧任务:短暂停留后自动收起,不永久挂着
+    _syncUploadBar();
   }
 
   @override
   void dispose() {
     _stopTimer?.cancel();
+    _uploadBarAutoHideTimer?.cancel();
     app.removeListener(_onApp);
     _input.dispose();
     _pendingImages.dispose();
@@ -368,6 +403,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _onApp() {
     if (!mounted) return;
+    _syncUploadBar();
     _queueAnchorCheck();
     setState(() {});
   }
@@ -590,6 +626,14 @@ class _ChatPageState extends State<ChatPage> {
       showToast(context, '附件发送处理中,请稍候');
       return;
     }
+    // A-H2:发送开始就捕获目标会话;后面每段等待(大文件确认/附件上传/
+    // 排队打断弹窗)之后都复核,切了会话就中止发送、保留输入区内容,
+    // 绝不把消息发进新会话。
+    final sendSid = widget.sessionId;
+    if (app.currentSessionId != sendSid) {
+      showToast(context, '会话已切换,消息未发送,内容已保留');
+      return;
+    }
     final text = _input.text.trim();
     final stagedImages = List.of(_pendingImages.value);
     final stagedFiles = List.of(_pendingFiles.value);
@@ -610,36 +654,68 @@ class _ChatPageState extends State<ChatPage> {
     if (totalBytes > 100 * 1024 * 1024) {
       final go = await _confirmLargeUpload(totalBytes);
       if (!go || !mounted) return;
+      if (app.currentSessionId != sendSid) {
+        showToast(context, '会话已切换,消息未发送,内容已保留');
+        return;
+      }
     }
     _sendingAttachments = true;
-    if (_uploadBarHidden) setState(() => _uploadBarHidden = false);
+    if (stagedImages.isNotEmpty || stagedFiles.isNotEmpty) {
+      // 新一轮上传活动:复位显示、取消待收起计时、消费记录清空重记
+      // (复用已就绪任务重发时,旧消费记录不能让它在新消息发出前就收起)。
+      // 纯文本发送不是上传活动,不把已收起的条复活。
+      _uploadBarAutoHideTimer?.cancel();
+      _uploadBarAutoHideTimer = null;
+      _consumedUploadIds.clear();
+      if (_uploadBarHidden) setState(() => _uploadBarHidden = false);
+    }
     try {
       final tasks = <UploadTask>[];
+      // A-H3:起跑失败的附件逐个记名;只要有一个失败就整条消息不发,
+      // 输入框与暂存区原样保留可重试——绝不静默丢掉失败附件把消息
+      // 发出去,全部失败也不退化成纯文本/默认指令。
+      final startFailures = <String>[];
       for (final f in stagedFiles) {
         try {
-          tasks.add(await app.startUpload(f.path, fileName: f.name, kind: 'file'));
-        } on Object catch (e) {
-          if (mounted) showToast(context, '${f.name} 上传失败: $e');
+          tasks.add(await app.startUpload(f.path,
+              fileName: f.name, kind: 'file', expectedSessionId: sendSid));
+        } on Object {
+          startFailures.add(f.name);
         }
       }
       for (final im in stagedImages) {
         try {
           tasks.add(await app.startUpload(im.activePath(_compressImages),
-              fileName: im.fileName, kind: 'image', mimeType: im.mimeType));
-        } on Object catch (e) {
-          if (mounted) showToast(context, '${im.fileName} 上传失败: $e');
+              fileName: im.fileName,
+              kind: 'image',
+              mimeType: im.mimeType,
+              expectedSessionId: sendSid));
+        } on Object {
+          startFailures.add(im.fileName);
         }
       }
+      final failureToast = attachmentStartFailureToast(startFailures);
+      if (failureToast != null) {
+        if (mounted) showToast(context, failureToast);
+        return;
+      }
       if (tasks.isEmpty) {
-        // 没有附件(或全部起跑失败):按纯文本走老路;空文字且无附件可发时直接返回,
-        // 不把空 prompt 发给模型。
+        // 没有附件:按纯文本走老路;空文字且无附件可发时直接返回,
+        // 不把空 prompt 发给模型。(有附件但全部起跑失败已在上面中止。)
         if (effectiveText.isEmpty) return;
-        _sendTextOnly(effectiveText, capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles);
+        _sendTextOnly(effectiveText,
+            capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles, sendSid: sendSid);
         return;
       }
       // 等全部就绪(中途失败/暂停也落定,不无限等)
       final allReady = await app.waitForUploadsReady(tasks);
       if (!mounted) return;
+      if (app.currentSessionId != sendSid) {
+        // A-H2:上传等待期间切了会话——附件已传到原会话(没传错),
+        // 但消息不发、输入区保留,回原会话可直接重发(任务会复用)。
+        showToast(context, '会话已切换,消息未发送,内容已保留');
+        return;
+      }
       if (!allReady) {
         showToast(context, '有文件还没传完,去上传队列里继续或重试');
         return;
@@ -658,14 +734,18 @@ class _ChatPageState extends State<ChatPage> {
       if (chat.running) {
         // 正在回复:与纯文本一致,弹排队/打断二选一(附件已传完,路径随消息走)
         final consumed = await _showRunConflictDialog(effectiveText, filePaths, imagePaths,
-            echoImages: echoImages, capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles);
-        if (consumed) app.noteUploadsReady(readyCount);
+            echoImages: echoImages, capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles, sendSid: sendSid);
+        if (consumed) {
+          _noteUploadMessageConsumed();
+          app.noteUploadsReady(readyCount);
+        }
         return;
       }
       final ok = app.sendChat(effectiveText,
-          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
+          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
       if (ok) {
         _clearSentComposer(sentText: text, sentImages: stagedImages, sentFiles: stagedFiles);
+        _noteUploadMessageConsumed();
         app.noteUploadsReady(readyCount);
         // 不弹“发送成功”:消息出现在列表里本身就是确认,不用再浮一层。
       } else {
@@ -680,18 +760,25 @@ class _ChatPageState extends State<ChatPage> {
   void _sendTextOnly(String text,
       {required String capturedText,
       List<_StagedImage> sentImages = const [],
-      List<({String name, String path, int size})> sentFiles = const []}) {
+      List<({String name, String path, int size})> sentFiles = const [],
+      required String sendSid}) {
+    if (app.currentSessionId != sendSid) {
+      showToast(context, '会话已切换,消息未发送,内容已保留');
+      return;
+    }
     if (chat.running) {
       _showRunConflictDialog(text, const [], const [],
-          capturedText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
+          capturedText: capturedText, sentImages: sentImages, sentFiles: sentFiles, sendSid: sendSid);
       return;
     }
     _stopping = false;
-    final ok = app.sendChat(text, model: _model, permissionMode: _mode, thinking: _thinking);
+    final ok = app.sendChat(text,
+        model: _model, permissionMode: _mode, thinking: _thinking, expectedSessionId: sendSid);
     if (ok) {
       _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
     } else {
-      showToast(context, '发送失败:原文已留在输入框');
+      showToast(context,
+          app.currentSessionId != sendSid ? '会话已切换,消息未发送,内容已保留' : '发送失败:原文已留在输入框');
     }
   }
 
@@ -745,7 +832,8 @@ class _ChatPageState extends State<ChatPage> {
       {List<String> echoImages = const [],
       required String capturedText,
       List<_StagedImage> sentImages = const [],
-      List<({String name, String path, int size})> sentFiles = const []}) async {
+      List<({String name, String path, int size})> sentFiles = const [],
+      required String sendSid}) async {
     final choice = await showDialog<String>(
       context: context,
       barrierDismissible: true,
@@ -763,10 +851,20 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (!mounted || choice == null) return false;
+    // A-H2:弹窗等待期间切了会话就中止,排队/打断都不落到新会话
+    if (app.currentSessionId != sendSid) {
+      showToast(context, '会话已切换,消息未发送,内容已保留');
+      return false;
+    }
     if (choice == 'queue') {
-      final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
+      final r = app.enqueue(text,
+          filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
       if (r == 'duplicate') {
         showToast(context, '队列里已有相同消息,没有重复加入');
+        return false;
+      }
+      if (r == 'session-changed') {
+        showToast(context, '会话已切换,消息未发送,内容已保留');
         return false;
       }
       _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
@@ -774,15 +872,17 @@ class _ChatPageState extends State<ChatPage> {
       return true;
     } else if (choice == 'now') {
       // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
+      // A-H2:interruptAndSend 内部再复核会话,等待期间切走返回 false。
       final ok = await app.interruptAndSend(text,
-          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
+          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
       if (!mounted) return false;
       if (ok) {
         _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
         showToast(context, '正在打断当前回复…');
         return true;
       } else {
-        showToast(context, '发送失败:原文已留在输入框');
+        showToast(context,
+            app.currentSessionId != sendSid ? '会话已切换,消息未发送,内容已保留' : '发送失败:原文已留在输入框');
         return false;
       }
     }
@@ -1755,6 +1855,31 @@ class _ChatPageState extends State<ChatPage> {
                 // Token 总量只在会话列表卡片上显示(用户要求聊天页不显示,避免标题拥挤)
                 const SizedBox(width: 8),
                 PulseDot(color: _statusDotColor(), animate: chat.running, size: 8),
+                // A-H4 持久明文指示:http 连接时聊天页常驻「明文」徽标
+                if (app.cleartextConnection) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: kCleartextWarning,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: ShapeDecoration(
+                        color: ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+                        shape: StadiumBorder(
+                            side: BorderSide(
+                                width: 1, color: ZT.rose.withValues(alpha: 0.4))),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.lock_open_rounded, size: 11, color: ZT.roseText),
+                        const SizedBox(width: 3),
+                        Text('明文',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: ZT.roseText)),
+                      ]),
+                    ),
+                  ),
+                ],
               ]),
               actions: [
                 IconButton(
@@ -2077,8 +2202,11 @@ class _ChatPageState extends State<ChatPage> {
           showToast(context, '当前回合运行中,结束后再引用发送');
           return;
         }
-        app.sendChat(
-            '【引用 ${rowRoleLabel(data)} 的消息】\n${rowCopyText(data)}\n\n请基于以上内容继续');
+        if (!app.sendChat(
+            '【引用 ${rowRoleLabel(data)} 的消息】\n${rowCopyText(data)}\n\n请基于以上内容继续',
+            expectedSessionId: widget.sessionId)) {
+          showToast(context, '会话已切换,消息未发送');
+        }
       case RowAction.multiSelect:
         _enterPicking(data);
       case RowAction.copyAll:
@@ -2381,8 +2509,12 @@ class _ChatPageState extends State<ChatPage> {
                     showToast(context, '当前回合运行中,结束后再引用发送');
                     return;
                   }
-                  app.sendChat('【引用 ${h.roleLabel} 的消息】\n${h.content}\n\n请基于以上内容继续');
-                  _exitSearch();
+                  if (app.sendChat('【引用 ${h.roleLabel} 的消息】\n${h.content}\n\n请基于以上内容继续',
+                      expectedSessionId: widget.sessionId)) {
+                    _exitSearch();
+                  } else {
+                    showToast(context, '会话已切换,消息未发送');
+                  }
                 },
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -3005,18 +3137,17 @@ class _ChatPageState extends State<ChatPage> {
                       onSend: _send,
                       onStop: () {
                         HapticFeedback.mediumImpact();
-                        setState(
-                            () => _stopping = true); // 乐观反馈,不等 CLI 掐断流
                         if (!app.abort()) {
-                          // 指令没发出去:立刻恢复停止键并把原因告诉用户,可重试
-                          setState(() => _stopping = false);
+                          // 停止指令没发出去:不进「停止中」假状态,给原因
                           showToast(context, app.error ?? '停止失败,请稍后再按');
                           return;
                         }
-                        // 兜底:服务端约 6s 强制收尾,10s 后仍在跑就恢复停止键
+                        setState(
+                            () => _stopping = true); // 乐观反馈,不等 CLI 掐断流
+                        // 兜底:超时仍在跑就恢复停止键,允许再按
                         _stopTimer?.cancel();
                         _stopTimer = Timer(const Duration(seconds: 10), () {
-                          if (mounted && _stopping && chat.running) {
+                          if (mounted && _stopping) {
                             setState(() => _stopping = false);
                           }
                         });
@@ -3033,9 +3164,75 @@ class _ChatPageState extends State<ChatPage> {
   }
   // ---------------------------------------------------------------- 上传队列
 
+  /// 消息已被消费(发出/排队/打断发出)时登记:当前全部就绪任务记为
+  /// 已消费,随后 [_syncUploadBar] 排自动收起。发送失败/弹窗取消不走这里,
+  /// 条留着给重试与队列入口。
+  void _noteUploadMessageConsumed() {
+    for (final t in app.uploadsOf(widget.sessionId)) {
+      if (t.isDone) _consumedUploadIds.add(t.localId);
+    }
+    _syncUploadBar();
+  }
+
+  /// 上传条显隐同步(app notify / 进页面 / 消息消费 / 抽屉关闭时调):
+  /// - 新上传活动(新任务出现、失败/暂停被继续)→ 复位显示、取消待收起;
+  /// - 全部就绪且消息已消费 → 排一次 2.5s 后自动收起(到时复核,
+  ///   期间出现失败/暂停/新任务就不收);
+  /// - 其余情况(在途/失败/暂停/未消费)不排计时,条保持可见。
+  /// 进页面时首次见到就已就绪的任务按陈旧任务记为已消费
+  /// (它的消息不在本页输入区里),免得「全部已就绪」永久挂着。
+  void _syncUploadBar() {
+    final tasks = app
+        .uploadsOf(widget.sessionId)
+        .where((t) => t.status != UploadStatus.cancelled)
+        .toList();
+    var newActivity = false;
+    for (final t in tasks) {
+      final prev = _prevUploadStatus[t.localId];
+      if (prev == null) {
+        if (t.isDone) {
+          if (!_sendingAttachments) _consumedUploadIds.add(t.localId);
+        } else {
+          newActivity = true;
+        }
+      } else if (t.isActive &&
+          prev != UploadStatus.pending &&
+          prev != UploadStatus.running &&
+          prev != UploadStatus.processing) {
+        newActivity = true; // 失败/暂停被继续或重试
+      }
+      _prevUploadStatus[t.localId] = t.status;
+    }
+    final liveIds = tasks.map((t) => t.localId).toSet();
+    _prevUploadStatus.removeWhere((id, _) => !liveIds.contains(id));
+    if (newActivity) {
+      _uploadBarHidden = false;
+      _uploadBarAutoHideTimer?.cancel();
+      _uploadBarAutoHideTimer = null;
+    }
+    if (!_uploadBarHidden &&
+        !_uploadQueueOpen &&
+        shouldAutoHideUploadBar(tasks, _consumedUploadIds)) {
+      // ??= 只排一次:流式回复的 notify 高频到达,反复重排永远收不掉
+      _uploadBarAutoHideTimer ??= Timer(kUploadBarAutoHideDelay, () {
+        _uploadBarAutoHideTimer = null;
+        if (!mounted || _uploadQueueOpen) return;
+        // 到时复核:期间有新任务/失败/暂停出现就不收
+        if (shouldAutoHideUploadBar(
+            app.uploadsOf(widget.sessionId), _consumedUploadIds)) {
+          setState(() => _uploadBarHidden = true);
+        }
+      });
+    } else if (!shouldAutoHideUploadBar(tasks, _consumedUploadIds)) {
+      _uploadBarAutoHideTimer?.cancel();
+      _uploadBarAutoHideTimer = null;
+    }
+  }
+
   /// 发送后输入框上方的总进度条(字节加权,不是按文件个数):
   /// 「正在上传 2/3 · 312MB/1.02GB · 2.4 MB/s」,点它展开队列抽屉。
-  /// 全部就绪时显示「全部已就绪」,× 只收起本条(≠取消,上传继续后台跑)。
+  /// 全部就绪时显示「全部已就绪」,消息消费后短暂停留自动收起;
+  /// × 只收起本条(≠取消,上传继续后台跑)。
   Widget _uploadBar() {
     final tasks = app.uploadsOf(widget.sessionId);
     if (tasks.isEmpty || _uploadBarHidden) return const SizedBox.shrink();
@@ -3065,7 +3262,11 @@ class _ChatPageState extends State<ChatPage> {
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ZT.ink)),
             ),
             GestureDetector(
-              onTap: () => setState(() => _uploadBarHidden = true),
+              onTap: () {
+                _uploadBarAutoHideTimer?.cancel();
+                _uploadBarAutoHideTimer = null;
+                setState(() => _uploadBarHidden = true);
+              },
               child: Icon(Icons.close_rounded, size: 16, color: ZT.inkSoft),
             ),
           ]),
@@ -3086,6 +3287,10 @@ class _ChatPageState extends State<ChatPage> {
   /// 按状态只给一组动作(上传中 暂停/取消,已暂停 继续/取消,失败 重试/移除,
   /// 已完成 ✓已就绪/移除);失败行旁边就有重试和原因,不只弹 toast。
   Future<void> _openUploadQueue() async {
+    // 看队列期间暂停自动收起计时,关掉抽屉再重新计时
+    _uploadQueueOpen = true;
+    _uploadBarAutoHideTimer?.cancel();
+    _uploadBarAutoHideTimer = null;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: ZT.surface,
@@ -3161,6 +3366,8 @@ class _ChatPageState extends State<ChatPage> {
         },
       ),
     );
+    _uploadQueueOpen = false;
+    if (mounted) _syncUploadBar();
   }
 
   Widget _uploadRow(UploadTask task) {
@@ -4076,6 +4283,14 @@ List<T> remainingAfterSent<T>(List<T> current, List<T> sent, bool Function(T, T)
     if (idx >= 0) remaining.removeAt(idx);
   }
   return remaining;
+}
+
+/// A-H3 附件起跑失败提示:有失败返回整条中止发送的 toast 文案(点名
+/// 失败附件、说明消息未发且附件保留),无失败返回 null 放行发送。
+/// 全部失败也走这里,不退化成纯文本/默认指令。
+String? attachmentStartFailureToast(List<String> failedNames) {
+  if (failedNames.isEmpty) return null;
+  return '附件「${failedNames.join('、')}」没能开始上传,消息未发送,附件已保留,可重试';
 }
 
 ComposerButtons composerButtonsOf({required bool canStop, required bool hasText}) {

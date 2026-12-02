@@ -159,6 +159,51 @@ describe('reloadSessionTranscript · 完整重载', () => {
     expect(reloadSessionTranscript(db, s.id)).toEqual({ merged: 0 });
     expect(reloadSessionTranscript(db, 'nope')).toEqual({ merged: 0 });
   });
+
+  it('rollout 损坏/为空:保留现有消息并回报失败,不删光历史', () => {
+    const db = openDb(':memory:');
+    const tid = randomUUID();
+    const file = appendRollout(sessions, tid, [user('问题'), assistant('回答')]);
+    const s = createSession(db, { title: 'keep' });
+    updateSession(db, s.id, { providerSessionId: tid });
+    appendOutbound(db, s.id, { seq: 1, kind: 'text', role: 'user', content: '问题' });
+    appendOutbound(db, s.id, { seq: 2, kind: 'text', role: 'assistant', content: '回答' });
+
+    fs.writeFileSync(file, 'not json at all\n{{{broken\n');
+    const r1 = reloadSessionTranscript(db, s.id);
+    expect(r1.ok).toBe(false);
+    expect(r1.error).toBeTruthy();
+    expect(listMessages(db, s.id).total).toBe(2);
+
+    fs.writeFileSync(file, '');
+    const r2 = reloadSessionTranscript(db, s.id);
+    expect(r2.ok).toBe(false);
+    expect(listMessages(db, s.id).total).toBe(2);
+    const contents = listMessages(db, s.id, { limit: 10 }).messages.reverse().map((m) => m.content);
+    expect(contents).toEqual(['问题', '回答']);
+  });
+
+  it('重载保留控制事件(usage/complete)与原始时间戳', () => {
+    const db = openDb(':memory:');
+    const tid = randomUUID();
+    appendRollout(sessions, tid, [user('问题'), assistant('回答')]);
+    const s = createSession(db, { title: 'ctrl' });
+    updateSession(db, s.id, { providerSessionId: tid });
+    appendOutbound(db, s.id, { seq: 1, kind: 'text', role: 'user', content: '问题' });
+    appendOutbound(db, s.id, { seq: 2, kind: 'usage', content: '' });
+    appendOutbound(db, s.id, { seq: 3, kind: 'complete', content: '' });
+    db.prepare("UPDATE messages SET created_at='2026-01-01T00:00:00.000Z' WHERE session_id=? AND kind IN ('usage','complete')").run(s.id);
+
+    expect(reloadSessionTranscript(db, s.id).merged).toBe(1); // 补回 assistant,控制事件保留
+    const rows = listMessages(db, s.id, { limit: 10 }).messages.reverse();
+    expect(rows.map((m) => m.kind)).toEqual(['text', 'text', 'usage', 'complete']);
+    // 重建消息用 rollout 原始时间(helpers 的固定 timestamp),控制事件保留原时间
+    expect(rows[0].created_at).toBe('2026-12-01T01:00:00.000Z');
+    expect(rows[2].created_at).toBe('2026-01-01T00:00:00.000Z');
+    expect(rows[3].created_at).toBe('2026-01-01T00:00:00.000Z');
+    // 幂等:再重载不增不减
+    expect(reloadSessionTranscript(db, s.id)).toEqual({ merged: 0 });
+  });
 });
 
 describe('子代理虚拟会话', () => {

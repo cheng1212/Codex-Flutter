@@ -41,16 +41,39 @@ class _AppShellState extends State<AppShell> {
     return Scaffold(
       backgroundColor: ZT.bg,
       body: ZDotBg(
-        child: IndexedStack(index: _tab, children: [
-          SessionsPage(
-            key: ValueKey('sess-$_projectFilter'),
-            app: app,
-            onLogout: widget.onLogout,
-            initialProject: _projectFilter,
-            onOpenMine: () => setState(() => _tab = 2),
+        child: Column(children: [
+          // A-H4 持久明文指示:http 连接时常驻横幅(不挡局域网使用,
+          // 但未加密状态不能只在登录页闪一下就没了)。
+          if (app.cleartextConnection)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              color: ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+              child: SafeArea(
+                bottom: false,
+                child: Row(children: [
+                  Icon(Icons.lock_open_rounded, size: 15, color: ZT.roseText),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('明文连接(http):令牌与会话内容未加密,仅限可信局域网',
+                        style: TextStyle(fontSize: 12, color: ZT.roseText, height: 1.4)),
+                  ),
+                ]),
+              ),
+            ),
+          Expanded(
+            child: IndexedStack(index: _tab, children: [
+              SessionsPage(
+                key: ValueKey('sess-$_projectFilter'),
+                app: app,
+                onLogout: widget.onLogout,
+                initialProject: _projectFilter,
+                onOpenMine: () => setState(() => _tab = 2),
+              ),
+              _projectsTab(projectNames, projects),
+              _mineTab(),
+            ]),
           ),
-          _projectsTab(projectNames, projects),
-          _mineTab(),
         ]),
       ),
       bottomNavigationBar: Container(
@@ -368,6 +391,17 @@ class _AppShellState extends State<AppShell> {
                             : ZStatus.of(ZStatusState.failed, dark: ZT.isDark).fg)),
               ),
             ]),
+            if (app.cleartextConnection) ...[
+              const SizedBox(height: 10),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.lock_open_rounded, size: 15, color: ZT.roseText),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(kCleartextWarning,
+                      style: TextStyle(fontSize: 12, color: ZT.roseText, height: 1.5)),
+                ),
+              ]),
+            ],
             const SizedBox(height: 12),
             Divider(height: 1, color: ZT.line),
             _row('会话数', '${app.sessions.length}', big: true),

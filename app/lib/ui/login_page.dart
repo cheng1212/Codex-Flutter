@@ -1,6 +1,7 @@
 // 登录页:填服务器地址 + 访问令牌。布局参考 pair 页:链接输入 + 状态条。
 import 'package:flutter/material.dart';
 
+import '../session_utils.dart' show isCleartextBaseUrl, kCleartextWarning;
 import '../theme.dart';
 
 class LoginPage extends StatefulWidget {
@@ -36,7 +37,19 @@ class _LoginPageState extends State<LoginPage> {
   String? _localError;
 
   @override
+  void initState() {
+    super.initState();
+    // A-H4:地址一变就重算明文警告(输入/回填都触发)
+    _base.addListener(_onBaseChanged);
+  }
+
+  void _onBaseChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _base.removeListener(_onBaseChanged);
     _base.dispose();
     _token.dispose();
     super.dispose();
@@ -111,6 +124,34 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   style: TextStyle(fontFamily: ZT.mono, fontSize: 13.5),
                 ),
+                // A-H4 明文警告:无 scheme 默认补 http://(见 _go),局域网
+                // 流程照常可用,但必须让用户明确知道未加密。真修复是
+                // 服务端 TLS/https 反代,警告只是缓解。
+                if (isCleartextBaseUrl(_base.text)) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: ShapeDecoration(
+                      color: ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(ZT.radius),
+                        side: ZT.inkSide(w: 1, color: ZT.rose.withValues(alpha: 0.4)),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.lock_open_rounded, size: 16, color: ZT.roseText),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(kCleartextWarning,
+                              style: TextStyle(
+                                  fontSize: 12, color: ZT.roseText, height: 1.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: _token,

@@ -76,7 +76,7 @@ describe('REST', () => {
     await app.close();
   });
 
-  it('PATCH model/permissionMode 触发 onSessionPatched(真热切换回调),其他字段不触发', async () => {
+  it('PATCH 触发 onSessionPatched:model/permissionMode/cwd 热切换,置顶/归档/改名广播', async () => {
     const db = openDb(':memory:');
     const calls: Array<{ id: string; patch: { model?: string; permissionMode?: string } }> = [];
     const app = await buildApp({
@@ -89,13 +89,14 @@ describe('REST', () => {
     await app.inject({ method: 'PATCH', url: `/api/sessions/${s.id}`, headers: H, payload: { model: 'glm-x', permissionMode: 'plan' } });
     expect(calls).toEqual([{ id: s.id, patch: { model: 'glm-x', permissionMode: 'plan' } }]);
 
-    // title-only PATCH:不触发(没有要热设的东西)
-    await app.inject({ method: 'PATCH', url: `/api/sessions/${s.id}`, headers: H, payload: { title: '改名' } });
-    expect(calls).toHaveLength(1);
+    // title/isPinned/archived/cwd PATCH:同样触发(广播 sessions_dirty + cwd 热更新)
+    await app.inject({ method: 'PATCH', url: `/api/sessions/${s.id}`, headers: H, payload: { title: '改名', isPinned: true, archived: true, cwd: '/work/new' } });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].patch).toMatchObject({ title: '改名', isPinned: true, archived: true, cwd: '/work/new' });
 
-    // 越界 permissionMode 被白名单拒了:不进 patch,也不触发回调
+    // 越界 permissionMode 被白名单拒了:patch 为空,不触发回调
     await app.inject({ method: 'PATCH', url: `/api/sessions/${s.id}`, headers: H, payload: { permissionMode: 'bogus' } });
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     await app.close();
   });
 
@@ -579,7 +580,7 @@ describe('分块上传 v1(init → chunks → complete,断点续传)', () => {
     await app.close();
   });
 
-  it('会话删除联动:删会话清掉其 upload-tmp 与 cwd/uploads', async () => {
+  it('会话删除联动:清 upload-tmp 与本会话记录文件,但不整删共享 cwd/uploads', async () => {
     const { app, s, dataDir, cwd } = await setup();
     const buf = Buffer.from('gone with session');
     const init = await initUpload(app, s.id, 'g.txt', buf);
@@ -588,15 +589,82 @@ describe('分块上传 v1(init → chunks → complete,断点续传)', () => {
       method: 'PUT', url: `/api/sessions/${s.id}/uploads/${uploadId}/chunks/0`,
       headers: { ...H, 'content-type': 'application/octet-stream' }, payload: buf,
     });
-    await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
-    expect(fs.existsSync(path.join(cwd, 'uploads'))).toBe(true);
+    const done = await app.inject({ method: 'POST', url: `/api/sessions/${s.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    const landed = (done.json() as { path: string }).path;
+    expect(fs.existsSync(landed)).toBe(true);
+    // 同目录里别人的文件:删本会话不能带走
+    const others = path.join(cwd, 'uploads', 'other-session.txt');
+    fs.writeFileSync(others, 'keep');
     const init2 = await initUpload(app, s.id, 'h.txt', Buffer.from('pending'));
     const { uploadId: up2 } = init2.json() as { uploadId: string };
     expect(fs.existsSync(path.join(dataDir, 'upload-tmp', up2))).toBe(true);
     const del = await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: H });
     expect(del.statusCode).toBe(200);
     expect(fs.existsSync(path.join(dataDir, 'upload-tmp', up2))).toBe(false);
-    expect(fs.existsSync(path.join(cwd, 'uploads'))).toBe(false);
+    expect(fs.existsSync(landed)).toBe(false); // 本会话记录文件已清
+    expect(fs.existsSync(others)).toBe(true); // 共享 uploads 目录与他人文件完好
+    await app.close();
+  });
+
+  it('两会话共用 cwd:删一个不删另一个的 uploads;无 cwd 会话删自己的 uploads-<sid8>', async () => {
+    const { db, app, s, cwd } = await setup();
+    const other = createSession(db, { title: 'other' });
+    updateSession(db, other.id, { cwd });
+    const uploadFor = async (sid: string, name: string): Promise<string> => {
+      const buf = Buffer.from(name);
+      const init = await initUpload(app, sid, name, buf);
+      const { uploadId } = init.json() as { uploadId: string };
+      await app.inject({
+        method: 'PUT', url: `/api/sessions/${sid}/uploads/${uploadId}/chunks/0`,
+        headers: { ...H, 'content-type': 'application/octet-stream' }, payload: buf,
+      });
+      const done = await app.inject({ method: 'POST', url: `/api/sessions/${sid}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+      return (done.json() as { path: string }).path;
+    };
+    const mine = await uploadFor(s.id, 'mine.txt');
+    const theirs = await uploadFor(other.id, 'theirs.txt');
+    await app.inject({ method: 'DELETE', url: `/api/sessions/${s.id}`, headers: H });
+    expect(fs.existsSync(mine)).toBe(false);
+    expect(fs.existsSync(theirs)).toBe(true);
+    expect(fs.existsSync(path.join(cwd, 'uploads'))).toBe(true);
+    await app.close();
+
+    // 无 cwd 会话:落盘到 projectsRoot/uploads-<sid8>,删会话整删该专属目录
+    const db2 = openDb(':memory:');
+    const dataDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-upv1-data-'));
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-upv1-proj-'));
+    const app2 = await buildApp({ token: 't', db: db2, routesPath: 'Z:/none.json', dataDir: dataDir2, projectsRoot });
+    const solo = createSession(db2, { title: 'solo' });
+    const buf = Buffer.from('solo');
+    const init = await initUpload(app2, solo.id, 'solo.txt', buf);
+    const { uploadId } = init.json() as { uploadId: string };
+    await app2.inject({
+      method: 'PUT', url: `/api/sessions/${solo.id}/uploads/${uploadId}/chunks/0`,
+      headers: { ...H, 'content-type': 'application/octet-stream' }, payload: buf,
+    });
+    await app2.inject({ method: 'POST', url: `/api/sessions/${solo.id}/uploads/${uploadId}/complete`, headers: H, payload: {} });
+    const ownDir = path.join(projectsRoot, `uploads-${solo.id.slice(0, 8)}`);
+    expect(fs.existsSync(ownDir)).toBe(true);
+    await app2.inject({ method: 'DELETE', url: `/api/sessions/${solo.id}`, headers: H });
+    expect(fs.existsSync(ownDir)).toBe(false);
+    await app2.close();
+  });
+
+  it('项目重命名触发 onProjectRenamed(受影响会话),runtime cwd 随之迁移', async () => {
+    const db = openDb(':memory:');
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-proj-rename-'));
+    fs.mkdirSync(path.join(projectsRoot, 'alpha'));
+    const renamed: string[][] = [];
+    const app = await buildApp({
+      token: 't', db, routesPath: 'Z:/none.json', projectsRoot,
+      onProjectRenamed: (ids) => renamed.push(ids),
+    });
+    const s = createSession(db, { title: 'in-alpha', cwd: path.join(projectsRoot, 'alpha') });
+    const res = await app.inject({ method: 'PATCH', url: '/api/projects/alpha', headers: H, payload: { name: 'beta' } });
+    expect(res.statusCode).toBe(200);
+    expect(renamed).toEqual([[s.id]]);
+    const row = db.prepare('SELECT cwd FROM sessions WHERE id=?').get(s.id) as { cwd: string };
+    expect(row.cwd).toBe(path.join(projectsRoot, 'beta'));
     await app.close();
   });
 });

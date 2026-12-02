@@ -2,10 +2,12 @@
 // 覆盖:会话页(列表渲染/搜索/筛选chips/排序chip/批量入口-长按-全选-批量置顶-批量删除)
 // 与登录页(显隐 token/连接回调)。审计矩阵阶段C产物。
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:codex_flutter/api.dart';
 import 'package:codex_flutter/state/zapp.dart';
 import 'package:codex_flutter/ui/chat_page.dart';
@@ -251,6 +253,28 @@ void main() {
       expect(gotToken, 'xyz');
       expect(gotBase, isNotNull);
     });
+
+    testWidgets('A-H4:http 地址显示明文警告,https 不显示', (tester) async {
+      await tester.pumpWidget(host(LoginPage(
+        initialBaseUrl: 'http://192.168.1.9:5190',
+        initialToken: 'abc',
+        onDone: (_, _) {},
+      )));
+      await tester.pump();
+      expect(find.textContaining('明文连接'), findsOneWidget);
+      expect(find.textContaining('未加密'), findsOneWidget);
+
+      await tester.enterText(
+          find.byType(TextField).at(0), 'https://example.com:5190');
+      await tester.pump();
+      expect(find.textContaining('明文连接'), findsNothing,
+          reason: 'https 是加密连接,不警告');
+
+      await tester.enterText(find.byType(TextField).at(0), '192.168.1.9:5190');
+      await tester.pump();
+      expect(find.textContaining('明文连接'), findsOneWidget,
+          reason: '无 scheme 默认补 http,同样要警告');
+    });
   });
 
   // 长按复制:聊天的复制入口全在长按菜单里(行内文字已改为不可选中),
@@ -423,5 +447,57 @@ void main() {
       await tester.pumpAndSettle();
       expect(copied, ['要点']); // 纯文本口径,不带 **
     });
+
+    // 上传条自动收起:进页面时已全部就绪的陈旧任务(恢复/上次已发)
+    // 短暂停留后自动收起,不用手动点 ×;有失败/暂停则一直留着给重试。
+    Map<String, dynamic> seededUpload(String id, String status) => {
+          'localId': id,
+          'sessionId': 's1',
+          'fileName': '$id.bin',
+          'localPath': '/tmp/$id.bin',
+          'size': 1024,
+          'kind': 'file',
+          'chunkSize': 4 * 1024 * 1024,
+          'totalChunks': 1,
+          'have': status == 'ready' ? [0] : <int>[],
+          'status': status,
+          if (status == 'ready') 'serverPath': '/tmp/uploads/$id.bin',
+          'offline': false,
+        };
+
+    testWidgets('上传条:全部已就绪短暂停留后自动收起', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'zcode.uploadTasks.v1': jsonEncode([seededUpload('up_a', 'ready')]),
+      });
+      final http = FakeHttp();
+      final channel = FakeChannel();
+      final app = makeChatApp(http, channel, const []);
+      await bootChat(tester, app);
+
+      expect(find.text('全部已就绪'), findsOneWidget);
+      await tester.pump(kUploadBarAutoHideDelay + const Duration(milliseconds: 100));
+      expect(find.text('全部已就绪'), findsNothing,
+          reason: '就绪后应自动收起,不永久挂着等手动 ×');
+    });
+
+    for (final status in ['failed', 'paused']) {
+      testWidgets('上传条:有 $status 任务不自动收起', (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'zcode.uploadTasks.v1': jsonEncode([
+            seededUpload('up_a', 'ready'),
+            seededUpload('up_b', status),
+          ]),
+        });
+        final http = FakeHttp();
+        final channel = FakeChannel();
+        final app = makeChatApp(http, channel, const []);
+        await bootChat(tester, app);
+
+        expect(find.textContaining('正在上传'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 5));
+        expect(find.textContaining('正在上传'), findsOneWidget,
+            reason: '$status 任务必须保持可见给重试入口');
+      });
+    }
   });
 }

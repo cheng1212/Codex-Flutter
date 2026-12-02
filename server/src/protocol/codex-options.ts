@@ -46,16 +46,20 @@ export function normalizePermissionMode(mode: unknown): PermissionMode | null {
 }
 
 export function modePlan(mode: string | null | undefined, escalated = false): ModePlan {
-  if (escalated || mode === 'bypassPermissions') {
-    return { sandboxMode: 'danger-full-access', escalate: false, plan: false, approveAllMcp: true };
-  }
+  // 显式限制模式优先于「本会话总是允许」的提权记忆:用户切到 plan/dontAsk 就是
+  // 要收紧权限,记住的提权不能反过来把只读/不询问顶成完全访问。
+  // 提权记忆只在 default(及未知值归一的 default)下生效;bypass 本身即完全访问。
   switch (mode) {
     case 'plan':
       return { sandboxMode: 'read-only', escalate: false, plan: true, approveAllMcp: false };
     case 'dontAsk':
       return { sandboxMode: 'workspace-write', escalate: false, plan: false, approveAllMcp: false };
+    case 'bypassPermissions':
+      return { sandboxMode: 'danger-full-access', escalate: false, plan: false, approveAllMcp: true };
     default:
-      return { sandboxMode: 'workspace-write', escalate: true, plan: false, approveAllMcp: false };
+      return escalated
+        ? { sandboxMode: 'danger-full-access', escalate: false, plan: false, approveAllMcp: true }
+        : { sandboxMode: 'workspace-write', escalate: true, plan: false, approveAllMcp: false };
   }
 }
 

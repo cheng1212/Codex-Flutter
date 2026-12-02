@@ -42,6 +42,10 @@ const refreshCfg = (sessionId: string, opts?: { model?: string | null; permissio
   const cfg = {
     model: modelId === 'default' ? null : modelId,
     routeOptions: route,
+    // cwd/provider 现算:PATCH 改目录、项目重命名迁移后,已建 runtime 跟着走,
+    // 不能还钉在旧目录/旧线程上跑(改错工程的风险)
+    cwd: session.cwd || process.cwd(),
+    providerSessionId: session.provider_session_id ?? undefined,
     // 旧库/旧客户端的 acceptEdits/auto 归一成 default
     permissionMode: normalizePermissionMode(opts?.permissionMode ?? session.permission_mode) ?? 'default',
     // 思考等级 = reasoning effort(会话内存态,chat.send options 传入)
@@ -80,9 +84,24 @@ const app = await buildApp({
     const runtime = runtimes.get(sessionId);
     if (runtime) {
       runtimes.delete(sessionId);
-      void runtime.abort();
+      void runtime.shutdown().catch(() => {});
     }
     registry.forget(sessionId);
+    gateway.notify({ kind: 'sessions_dirty', sessionId }); // 各端列表同步删掉这一行
+  },
+  // 项目重命名:该项目下会话 cwd 已迁移,逐个刷新 runtime(cwd/provider 现算)
+  // 并广播列表变更;没有会话也广播一嗓子(项目名本身变了)
+  onProjectRenamed(sessionIds) {
+    for (const sessionId of sessionIds) {
+      const runtime = runtimes.get(sessionId);
+      const ctx = refreshCfg(sessionId);
+      if (runtime && ctx) {
+        const { thinkingLevel: _keep, ...cfg } = ctx.cfg;
+        runtime.update(cfg);
+      }
+      gateway.notify({ kind: 'sessions_dirty', sessionId });
+    }
+    if (sessionIds.length === 0) gateway.notify({ kind: 'sessions_dirty', sessionId: null });
   },
   // 真热切换:PATCH 落库后,有活着的 CLI 实例就现场设;没有则等下一条 send。
   onSessionPatched(sessionId, patch) {
@@ -129,10 +148,12 @@ const gateway = attachWsGateway(app.server, {
     }
     const runtime = new SessionRuntime({
       appSessionId: sessionId,
-      providerSessionId: ctx.resumeId,
       forkSession: ctx.fork,
-      cwd: ctx.session.cwd ?? process.cwd(),
       ...ctx.cfg,
+      // 构造时 provider 用 resumeId(含 fork 起点),cwd 与 cfg 同值;
+      // 后续 update() 只在 DB 有真实 provider 时才切换,不冲掉 fork 起点
+      providerSessionId: ctx.resumeId,
+      cwd: ctx.session.cwd || process.cwd(),
       approvalTimeoutMs: config.approvalTimeoutMs,
       imageDir: tmpImageDir(config.dataDir),
       // 手机桥 MCP 回调本机服务(定时任务 / 问询卡);走回环地址,令牌同 App
@@ -175,8 +196,17 @@ const shutdown = (signal: string) => {
   cronScheduler.stop(); // 停调度器必须在停机路径上:曾误放模块顶层,30s 定时任务启动即被停、永不自动触发
   const live = [...runtimes.entries()].filter(([id]) => registry.isRunning(id));
   console.log(`[codex-flutter-server] ${signal}: aborting ${live.length} running session(s)...`);
-  for (const [, rt] of live) void rt.abort().catch(() => {});
-  setTimeout(() => process.exit(0), 3000).unref();
+  // 等子进程真正回收再退(runtime.shutdown:abort→等落定→强裁),别直接 exit
+  // 把 codex 子进程孤儿化;总宽限封顶,回收不了也如实记日志后退出
+  // (SDK 不暴露子进程 pid,本层无法 SIGKILL)。
+  const deadline = setTimeout(() => process.exit(0), 8000);
+  deadline.unref();
+  void Promise.all(live.map(([, rt]) => rt.shutdown(2500).catch(() => false)))
+    .then((results) => {
+      const stuck = results.filter((ok) => !ok).length;
+      if (stuck > 0) console.warn(`[codex-flutter-server] shutdown: ${stuck} codex child process(es) did not settle in grace period`);
+    })
+    .finally(() => process.exit(0));
 };
 
 // 自我重启(app 端「重启服务器」):拉起**脱离当前进程树**的新实例,再优雅退出。
@@ -196,9 +226,11 @@ async function restartSelf(): Promise<void> {
   console.log(`[codex-flutter-server] restart requested: ${plan.cmd} ${plan.args.join(' ')} (cwd=${plan.cwd})`);
   const live = [...runtimes.entries()].filter(([id]) => registry.isRunning(id));
   if (live.length) console.log(`[codex-flutter-server] restart: aborting ${live.length} running session(s)...`);
-  for (const [, rt] of live) void rt.abort().catch(() => {});
-  // 给 abort 落定/落库留时间(强裁兜底是 6s,这里只等 1.5s:重启不该让用户干等)
-  await new Promise((r) => setTimeout(r, 1500));
+  // 等子进程回收再拉新实例(宽限 1.5s:重启不该让用户干等;回收不了记日志继续,
+  // 新实例的线程写锁协调会处理残留锁)
+  const settled = await Promise.all(live.map(([, rt]) => rt.shutdown(750).catch(() => false)));
+  const stuck = settled.filter((ok) => !ok).length;
+  if (stuck > 0) console.warn(`[codex-flutter-server] restart: ${stuck} codex child process(es) did not settle in grace period`);
   try {
     await app.close(); // 释放监听端口,让新实例能绑上
   } catch (error) {

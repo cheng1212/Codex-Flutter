@@ -7,6 +7,21 @@ enum SessionFilter { all, pinned, archived, project }
 /// filterSessions 据此只保留没有项目归属的会话(AppBar 显示为「未分类」)。
 const String kUncategorizedProject = '__uncategorized__';
 
+/// A-H4 明文连接判定:地址无 scheme 时登录页默认补 http://,所以
+/// 「192.168.1.5:3005」也算明文;只有 https:// 是加密连接。
+/// 空地址不算(还没填,不必先警告)。
+bool isCleartextBaseUrl(String raw) {
+  final s = raw.trim();
+  if (s.isEmpty) return false;
+  final uri = Uri.tryParse(s.contains('://') ? s : 'http://$s');
+  return uri != null && uri.scheme.toLowerCase() != 'https';
+}
+
+/// 明文连接警告文案(登录页/AppShell/聊天页共用口径)。
+/// 这是缓解不是修复:服务端无 TLS 时,局域网内令牌与会话内容仍未加密。
+const String kCleartextWarning =
+    '明文连接(http):令牌与会话内容在局域网内未加密传输,同网络设备可能嗅探。仅在可信局域网使用;公网访问请改用 https://(如反向代理)。';
+
 /// 兼容读取:服务端 snake_case / 部分客户端 camelCase。
 dynamic fieldOf(Map<String, dynamic> s, List<String> keys) {
   for (final k in keys) {

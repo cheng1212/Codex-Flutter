@@ -17,8 +17,10 @@ export type AppOptions = {
   /** 静态分发目录:/download/:name 按精确文件名发送,免鉴权(给手机下载 APK 用) */
   publicDir?: string;
   onSessionDeleted?: (sessionId: string) => void;
-  /** PATCH 落库成功后回调(仅带本次 PATCH 的字段):运行中的 runtime 现场热设模式/模型。 */
-  onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string }) => void;
+  /** PATCH 落库成功后回调(仅带本次 PATCH 的字段):运行中的 runtime 现场热设模式/模型/cwd,并广播列表变更。 */
+  onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void;
+  /** 项目重命名后回调(受影响会话 id):刷新 runtime cwd 并广播列表变更。 */
+  onProjectRenamed?: (sessionIds: string[]) => void;
   /** app 点「重启服务器」:拉起新实例并退出(index 侧实现,不传则接口回 501) */
   onRestart?: () => void;
   /** 「立即运行」定时任务:与调度器共用同一条触发管线(index 侧包 gateway.triggerSession) */
@@ -165,7 +167,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
   if (opts.db && opts.routesPath) {
-    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs });
+    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, onProjectRenamed: opts.onProjectRenamed, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs });
   }
   if (opts.webDir) {
     // SPA 静态托管:非 /api 的 GET → webDir 下文件,未命中回 index.html(前端路由刷新不 404)。

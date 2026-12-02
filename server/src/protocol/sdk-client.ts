@@ -141,6 +141,11 @@ export class SessionRuntime {
   private abortController: AbortController | null = null;
   private turnGen = 0;
   private forceTurnFinish: (() => void) | null = null;
+  /** 当前阶段底层事件生成器的落定承诺:强裁后回合先收尾,但生成器(≈codex
+   *  子进程)可能还没死;下一轮必须等它落定,不能与僵尸进程并发写同一线程。 */
+  private phaseTask: Promise<void> | null = null;
+  /** 当前阶段的事件生成器:强裁时显式 return(),触发 SDK 的 finally 杀子进程 */
+  private activeEvents: AsyncGenerator<ThreadEvent> | null = null;
   private openTools = 0;
   /** 上一次看到的线程累计 token(增量基线);null = 下一阶段开工前从 rollout 现读 */
   private lastTotals: TokenTotals | null = null;
@@ -158,7 +163,17 @@ export class SessionRuntime {
   /** 发一条消息;等本回合终态(成功/错误/中止)返回。images = base64 data URI(可选),
    *  imagePaths = 已落盘的图片绝对路径(REST 分块上传的产物,走 local_image)。 */
   send(text: string, images?: string[], imagePaths?: string[]): Promise<void> {
-    const run = this.turnChain.then(() => this.runTurnExclusive(text, images, imagePaths));
+    const run = this.turnChain.then(async () => {
+      // 写锁不提前释放:上一阶段被强裁后生成器/子进程可能还活着,
+      // 等它真正落定再开新回合(fail-closed:宁可排队,不与僵尸并发写线程)
+      let task = this.phaseTask;
+      while (task) {
+        await task.catch(() => {});
+        if (this.phaseTask === task) break;
+        task = this.phaseTask;
+      }
+      return this.runTurnExclusive(text, images, imagePaths);
+    });
     this.turnChain = run.catch(() => {});
     return run;
   }
@@ -167,7 +182,10 @@ export class SessionRuntime {
     return [...this.pending.entries()].map(([requestId, p]) => ({ requestId, toolName: p.toolName, input: p.input }));
   }
 
-  /** 中止当前回合:杀掉 codex 子进程,拒掉在等的审批;进程僵死时延时强裁。 */
+  /** 中止当前回合:杀掉 codex 子进程,拒掉在等的审批;进程僵死时延时强裁。
+   *  abort 信号经 SDK spawn(signal) 给子进程发 SIGTERM;SDK 不暴露子进程 pid,
+   *  本层无法再升级 SIGKILL——强裁时另行 return() 生成器触发 SDK finally 的
+   *  child.kill(),且下一轮被 phaseTask 门挡住,不会与未死进程并发。 */
   async abort(): Promise<void> {
     this.aborted = true;
     for (const p of this.pending.values()) p.resolve({ allow: false, message: 'aborted' });
@@ -181,21 +199,56 @@ export class SessionRuntime {
     if (force) setTimeout(force, this.opts.abortForceDelayMs ?? 6000).unref?.();
   }
 
+  /**
+   * 停机/重启前回收:中止回合并等底层生成器(子进程)真正落定;
+   * 宽限内没落定则强裁+return 生成器再等一轮宽限。返回是否已落定——
+   * false 表示子进程可能还活着(SDK 无 pid 可 SIGKILL,只能如实上报)。
+   */
+  async shutdown(graceMs = 2500): Promise<boolean> {
+    await this.abort();
+    const settled = async (ms: number): Promise<boolean> => {
+      const task = this.phaseTask;
+      if (!task) return true;
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<false>((r) => { timer = setTimeout(() => r(false), ms); });
+      const done = task.then(() => true, () => true);
+      const ok = await Promise.race([done, timeout]);
+      if (timer) clearTimeout(timer);
+      return ok;
+    };
+    if (await settled(graceMs)) return true;
+    this.forceTurnFinish?.();
+    return settled(graceMs);
+  }
+
   answerPermission(requestId: string, decision: PermissionDecision): void {
     const entry = this.pending.get(requestId);
     if (!entry) return;
     this.pending.delete(requestId);
-    if (decision.allow && decision.rememberTool) this.sessionAllowed.add(entry.toolName);
+    // 「本会话总是允许」只对提权卡有意义:计划批准/问询卡勾了 rememberTool
+    // 也不能被记住,否则后续计划会被自动批准、问询被自动跳过。
+    if (decision.allow && decision.rememberTool && entry.toolName === ESCALATE_TOOL) {
+      this.sessionAllowed.add(entry.toolName);
+    }
     entry.resolve(decision);
   }
 
-  /** 会话级配置热更新:只影响后续阶段(codex exec 每阶段一个新进程,下一阶段起即生效)。 */
-  update(cfg: { model?: string | null; routeOptions?: CodexRouteOptions | null; permissionMode?: string; thinkingLevel?: string | null }): void {
+  /** 会话级配置热更新:只影响后续阶段(codex exec 每阶段一个新进程,下一阶段起即生效)。
+   *  cwd/providerSessionId 也在此列:PATCH 改目录、项目重命名迁移 cwd 后,
+   *  已建 runtime 不能还钉在旧目录/旧线程上跑。 */
+  update(cfg: { model?: string | null; routeOptions?: CodexRouteOptions | null; permissionMode?: string; thinkingLevel?: string | null; cwd?: string; providerSessionId?: string | null }): void {
     // 不带 thinkingLevel 键(PATCH 改模式/模型)= 保持当前推理强度;带键(chat.send)才覆盖,
     // undefined/null = 回到模型默认。Codex 每阶段新起进程都现读 opts,PATCH 若清掉它,
     // 同一回合后续阶段(提权重试/计划获批执行)会悄悄丢掉用户选的强度。
     const thinkingLevel = 'thinkingLevel' in cfg ? (cfg.thinkingLevel ?? undefined) : this.opts.thinkingLevel;
-    this.opts = { ...this.opts, ...cfg, thinkingLevel };
+    const { providerSessionId, ...rest } = cfg;
+    this.opts = { ...this.opts, ...rest, thinkingLevel };
+    // provider 只在显式给了非空新值时切换(PATCH providerSessionId/DB 现值):
+    // fork 待分叉时 opts 里是源线程 id,不能被空值冲掉分叉起点
+    if (providerSessionId && providerSessionId !== this.providerSessionId) {
+      this.providerSessionId = providerSessionId;
+      this.lastTotals = null; // 换线程:用量增量基线作废,下阶段从 rollout 现读
+    }
   }
 
   /** Codex 进程启动后不能改沙箱;新模式下一阶段/下一轮生效(opts 已由 update 改好)。 */
@@ -223,7 +276,8 @@ export class SessionRuntime {
    * 审批超时 → 收卡(广播 permission_resolved,各端收起)并按「未作答」返回 null。
    */
   private requestPermission(toolName: string, input: unknown, signal?: AbortSignal): Promise<PermissionDecision | null> {
-    if (this.sessionAllowed.has(toolName)) return Promise.resolve({ allow: true });
+    // 纵深防御:自动批准只认提权卡,计划/问询卡永远等用户当场应答
+    if (toolName === ESCALATE_TOOL && this.sessionAllowed.has(toolName)) return Promise.resolve({ allow: true });
     if (signal?.aborted) return Promise.resolve(null);
     const requestId = randomUUID();
     this.opts.emit({ kind: 'permission_request', requestId, toolName, input });
@@ -504,6 +558,12 @@ export class SessionRuntime {
       };
       const forceFinish = () => {
         if (done || this.turnGen !== gen) return;
+        // 强裁不只是替回合收尾:再 abort 一次(SIGTERM)+ return 生成器
+        // (触发 SDK finally 的 child.kill()),尽量把子进程真正回收;
+        // 生成器若仍不落定,phaseTask 门会挡住下一轮,不与僵尸并发。
+        try { controller.abort(); } catch { /* 已结束 */ }
+        const events = this.activeEvents;
+        if (events) void events.return(undefined as never).catch(() => {});
         finish({ ok: false, aborted: true, finalText: '', denials: [], totals: null });
       };
       this.forceTurnFinish = forceFinish;
@@ -532,7 +592,7 @@ export class SessionRuntime {
       };
       armStall();
 
-      void (async () => {
+      const task = (async () => {
         let lastCtxEmit = 0;
         try {
           if (resumeId) {
@@ -562,6 +622,7 @@ export class SessionRuntime {
           if (effort) threadOptions.modelReasoningEffort = effort;
           const thread = resumeId ? codex.resumeThread(resumeId, threadOptions) : codex.startThread(threadOptions);
           const streamed = await thread.runStreamed(this.buildInput(prompt, images, imagePaths), { signal: controller.signal });
+          this.activeEvents = streamed.events;
 
           for await (const ev of streamed.events) {
             // 中止后强裁(forceFinish)已替本阶段收尾:僵住的进程迟到的事件不能再串进下一回合;
@@ -684,8 +745,12 @@ export class SessionRuntime {
             this.emitStamped({ kind: 'error', content: friendly });
           }
           finish({ ok: false, aborted: false, finalText: mapper.finalText, denials: [], totals: null });
+        } finally {
+          if (this.activeEvents && this.turnGen === gen) this.activeEvents = null;
         }
       })();
+      this.phaseTask = task.then(() => {}, () => {});
+      void task.catch(() => {}); // 落定状态由 phaseTask 表达,不留未处理拒绝
     });
   }
 }

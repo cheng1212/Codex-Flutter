@@ -64,7 +64,12 @@ function toWire(event: OutboundEvent): OutboundEvent {
 const PERSIST_KINDS = new Set(['text', 'thinking', 'tool_use', 'tool_result', 'error', 'usage', 'complete', 'session_created', 'context_compacted']);
 
 function send(ws: WebSocket, payload: unknown): void {
-  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(payload));
+  // 单个客户端发送抛错(连接已坏)不能连累其他客户端与调用方
+  try {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(payload));
+  } catch {
+    // 死连接由心跳验活摘除
+  }
 }
 
 /** 控制事件(无 seq,不落库):任一会话开跑/跑完都喊一嗓子,各端刷新会话列表的"运行中"徽章。 */
@@ -90,80 +95,114 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
   // 后台任务登记(Bash run_in_background / BashOutput / KillShell)
   const backgrounds = deps.backgrounds;
 
-  const fanout = (sessionId: string, event: OutboundEvent): void => {
-    if (event.kind === 'tool_use') {
-      const cronToolName = String((event as { toolName?: unknown }).toolName ?? '');
-      const cronToolId = String((event as { toolId?: unknown }).toolId ?? '');
-      recordCronToolUse(deps.db, sessionId, event as unknown as { toolName?: unknown; toolInput?: unknown });
-      // cron 双 id 绑定:CronCreate 记"等结果",CronDelete 按 CLI job id 命中镜像行标删
-      if (cronToolName === 'CronCreate') cronExpectCreate(sessionId, cronToolId);
-      if (cronToolName === 'CronDelete') {
-        const delId = String(((event as { toolInput?: unknown }).toolInput as { id?: unknown } | undefined)?.id ?? '');
-        if (delId) cronResolveDelete(deps.db, sessionId, delId);
-      }
-      backgrounds?.onToolUse(
-        sessionId,
-        cronToolName,
-        cronToolId,
-        (event as { toolInput?: unknown }).toolInput,
-      );
-    }
-    if (event.kind === 'tool_result') {
-      const cronContent = String((event as { content?: unknown }).content ?? '');
-      cronResolveCreate(deps.db, sessionId, String((event as { toolId?: unknown }).toolId ?? ''), cronContent);
-      backgrounds?.onToolResult(
-        sessionId,
-        String((event as { toolId?: unknown }).toolId ?? ''),
-        cronContent,
-        (event as { isError?: unknown }).isError === true,
-      );
-    }
-    if (event.kind === 'task_started' || event.kind === 'task_updated' || event.kind === 'task_complete') {
-      backgrounds?.onTaskEvent(sessionId, event as unknown as { kind: string; taskId?: string });
-    }
-    if (event.kind === 'usage') {
-      const row = activeRuns.get(sessionId);
-      if (row) row.usage = event; // 完成时随 run 一起落库
-    } else if (event.kind === 'complete') {
-      const row = activeRuns.get(sessionId);
-      if (row) {
-        activeRuns.delete(sessionId);
-        const u = row.usage as { totalCostUsd?: number } | null;
-        finishRun(deps.db, row.runId, {
-          status: (event as { aborted?: boolean }).aborted ? 'aborted' : (event as { exitCode?: number }).exitCode === 0 ? 'success' : 'error',
-          totalCostUsd: u?.totalCostUsd,
-          usage: row.usage,
-        });
-      }
-      broadcastDirty(wss, sessionId); // 跑完:各端列表的"运行中"徽章该灭了
-    } else if (event.kind === 'permission_request') {
-      // 弹审批也喊一嗓子:会话列表亮琥珀"待确认",那才是最需要用户回去处理的会话
-      broadcastDirty(wss, sessionId);
-    }
-    if (PERSIST_KINDS.has(event.kind)) {
-      const content = event.kind === 'tool_use'
-        ? JSON.stringify((event as unknown as { toolInput: unknown }).toolInput)
-        : String((event as { content?: string }).content ?? '');
-      appendMessage(deps.db, sessionId, {
-        seq: event.seq, // 用 registry 发的号落库:WS 与 DB 同一 seq 空间
-        kind: event.kind,
-        role: (event as { role?: string }).role,
-        content,
-        meta: event,
-      });
-    }
-    if (event.kind === 'session_created') {
-      updateSession(deps.db, sessionId, { providerSessionId: (event as { providerSessionId: string }).providerSessionId });
-    }
-    // 线上载荷剥图 + 全体订阅者复用同一串 JSON(每事件只 stringify 一次)
-    const wire = toWire(event);
-    const payload = JSON.stringify({ ...wire, sessionId });
-    for (const client of wss.clients) {
-      const c = client as StateWs;
-      if (c.authed && c.subs?.has(sessionId) && c.readyState === c.OPEN) c.send(payload);
+  /** 回合落定收尾:runtime 已发终态只清 running,否则兜底补 complete;
+   *  无论哪步抛错,running 必须清掉,会话不能永久 RUN_IN_PROGRESS。 */
+  const settleRun = (sessionId: string): void => {
+    try {
+      const last = deps.registry.lastEvent(sessionId);
+      if (last && last.kind === 'complete') deps.registry.clearRunning(sessionId);
+      else deps.registry.finish(sessionId, 1, false);
+    } catch {
+      deps.registry.clearRunning(sessionId);
     }
   };
 
+  // fanout 分段隔离:旁路登记(cron/后台任务)、落库、广播任一段抛错都只记日志,
+  // 不连累其他段,更不能冒泡回 registry 把会话卡死或打崩进程。
+  const fanout = (sessionId: string, event: OutboundEvent): void => {
+    const guard = (stage: string, fn: () => void): void => {
+      try {
+        fn();
+      } catch (e) {
+        console.warn(`[codex-flutter-server] fanout ${stage} failed (session ${sessionId.slice(0, 8)}, kind ${event.kind}):`, e instanceof Error ? e.message : e);
+      }
+    };
+    guard('side-effects', () => {
+      if (event.kind === 'tool_use') {
+        const cronToolName = String((event as { toolName?: unknown }).toolName ?? '');
+        const cronToolId = String((event as { toolId?: unknown }).toolId ?? '');
+        recordCronToolUse(deps.db, sessionId, event as unknown as { toolName?: unknown; toolInput?: unknown });
+        // cron 双 id 绑定:CronCreate 记"等结果",CronDelete 按 CLI job id 命中镜像行标删
+        if (cronToolName === 'CronCreate') cronExpectCreate(sessionId, cronToolId);
+        if (cronToolName === 'CronDelete') {
+          const delId = String(((event as { toolInput?: unknown }).toolInput as { id?: unknown } | undefined)?.id ?? '');
+          if (delId) cronResolveDelete(deps.db, sessionId, delId);
+        }
+        backgrounds?.onToolUse(
+          sessionId,
+          cronToolName,
+          cronToolId,
+          (event as { toolInput?: unknown }).toolInput,
+        );
+      }
+      if (event.kind === 'tool_result') {
+        const cronContent = String((event as { content?: unknown }).content ?? '');
+        cronResolveCreate(deps.db, sessionId, String((event as { toolId?: unknown }).toolId ?? ''), cronContent);
+        backgrounds?.onToolResult(
+          sessionId,
+          String((event as { toolId?: unknown }).toolId ?? ''),
+          cronContent,
+          (event as { isError?: unknown }).isError === true,
+        );
+      }
+      if (event.kind === 'task_started' || event.kind === 'task_updated' || event.kind === 'task_complete') {
+        backgrounds?.onTaskEvent(sessionId, event as unknown as { kind: string; taskId?: string });
+      }
+    });
+    guard('run-bookkeeping', () => {
+      if (event.kind === 'usage') {
+        const row = activeRuns.get(sessionId);
+        if (row) row.usage = event; // 完成时随 run 一起落库
+      } else if (event.kind === 'complete') {
+        const row = activeRuns.get(sessionId);
+        if (row) {
+          activeRuns.delete(sessionId);
+          const u = row.usage as { totalCostUsd?: number } | null;
+          finishRun(deps.db, row.runId, {
+            status: (event as { aborted?: boolean }).aborted ? 'aborted' : (event as { exitCode?: number }).exitCode === 0 ? 'success' : 'error',
+            totalCostUsd: u?.totalCostUsd,
+            usage: row.usage,
+          });
+        }
+        broadcastDirty(wss, sessionId); // 跑完:各端列表的"运行中"徽章该灭了
+      } else if (event.kind === 'permission_request') {
+        // 弹审批也喊一嗓子:会话列表亮琥珀"待确认",那才是最需要用户回去处理的会话
+        broadcastDirty(wss, sessionId);
+      }
+    });
+    guard('persist', () => {
+      if (PERSIST_KINDS.has(event.kind)) {
+        const content = event.kind === 'tool_use'
+          ? JSON.stringify((event as unknown as { toolInput: unknown }).toolInput)
+          : String((event as { content?: string }).content ?? '');
+        appendMessage(deps.db, sessionId, {
+          seq: event.seq, // 用 registry 发的号落库:WS 与 DB 同一 seq 空间
+          kind: event.kind,
+          role: (event as { role?: string }).role,
+          content,
+          meta: event,
+        });
+      }
+      if (event.kind === 'session_created') {
+        updateSession(deps.db, sessionId, { providerSessionId: (event as { providerSessionId: string }).providerSessionId });
+      }
+    });
+    // 线上载荷剥图 + 全体订阅者复用同一串 JSON(每事件只 stringify 一次);
+    // 逐客户端隔离:一个死连接抛错不挡其他端收到事件
+    guard('broadcast', () => {
+      const wire = toWire(event);
+      const payload = JSON.stringify({ ...wire, sessionId });
+      for (const client of wss.clients) {
+        const c = client as StateWs;
+        if (!c.authed || !c.subs?.has(sessionId) || c.readyState !== c.OPEN) continue;
+        try {
+          c.send(payload);
+        } catch {
+          // 死连接由心跳验活摘除
+        }
+      }
+    });
+  };
   const ensureSub = (sessionId: string): void => {
     const existing = sessionSubs.get(sessionId);
     if (existing) { existing.refs++; return; }
@@ -199,8 +238,22 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
     ws.on('pong', () => { ws.alive = true; });
 
     ws.on('message', (rawMsg) => {
-      let data: Record<string, unknown>;
-      try { data = JSON.parse(String(rawMsg)); } catch { return; }
+      let parsed: unknown;
+      try { parsed = JSON.parse(String(rawMsg)); } catch { return; }
+      // 畸形帧(null/数组/字符串/数字/type 非字符串)直接忽略:
+      // 未鉴权连接发一个 null 就能打崩进程是硬拦,这里先验形状再访问字段。
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const data = parsed as Record<string, unknown>;
+      if (typeof data.type !== 'string') return;
+      try {
+        handleMessage(data);
+      } catch (e) {
+        // 单条消息处理抛错不能打崩进程/连累其他连接
+        console.warn('[codex-flutter-server] ws message handler failed:', e instanceof Error ? e.message : e);
+      }
+    });
+
+    const handleMessage = (data: Record<string, unknown>): void => {
       const type = data.type as string;
 
       if (type === 'auth') {
@@ -344,14 +397,10 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
         }
         runtime.send(content, images, imagePaths).catch((error: unknown) => {
           deps.registry.push(sessionId, { kind: 'error', content: error instanceof Error ? error.message : String(error) });
-        }).finally(() => {
-          const last = deps.registry.lastEvent(sessionId);
-          if (last && last.kind === 'complete') deps.registry.clearRunning(sessionId); // runtime 已发过终态
-          else deps.registry.finish(sessionId, 1, false); // 兜底补发
-        });
+        }).finally(() => settleRun(sessionId));
         return;
       }
-    });
+    };
 
     ws.on('close', () => {
       for (const sessionId of subs) dropRef(sessionId);
@@ -384,11 +433,7 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
     }
     runtime.send(prompt).catch(() => {
       deps.registry.finish(sessionId, 1, false);
-    }).finally(() => {
-      const last = deps.registry.lastEvent(sessionId);
-      if (last && last.kind === 'complete') deps.registry.clearRunning(sessionId);
-      else deps.registry.finish(sessionId, 1, false);
-    });
+    }).finally(() => settleRun(sessionId));
     return true;
   }
 
@@ -404,7 +449,11 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
         if (!c.authed || c.readyState !== c.OPEN) continue;
         // 有归属就只发给订阅者;没有归属(PC CloudCLI 直用中转模型)广播,各端自行取舍
         if (sessionId && !c.subs?.has(sessionId)) continue;
-        c.send(data);
+        try {
+          c.send(data);
+        } catch {
+          // 死连接由心跳验活摘除,不挡其他端
+        }
       }
     },
     lastActiveSession: () => lastSend,

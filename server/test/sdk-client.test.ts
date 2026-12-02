@@ -546,3 +546,165 @@ describe('SessionRuntime · 审计修复回归', () => {
     expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0 });
   });
 });
+
+describe('SessionRuntime · 硬拦修复', () => {
+  it('提权记忆不覆盖 plan:切计划模式仍只读并弹批准卡,计划卡 rememberTool 不被记住', async () => {
+    const tid = randomUUID();
+    const deny = "Output:\npatch rejected: writing outside of the project; rejected by user approval settings";
+    const { factory, calls } = makeFactory(async function* (_call, i) {
+      yield { type: 'thread.started', thread_id: tid } as ThreadEvent;
+      if (i === 0) {
+        appendRollout(root, tid, [
+          line('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'p1', input: '*** Begin Patch\n*** Add File: /etc/a\n+x\n*** End Patch\n' }),
+          line('response_item', { type: 'custom_tool_call_output', call_id: 'p1', output: deny }),
+        ]);
+      }
+      yield { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '计划文本' } } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(10, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    // 先拿到「本会话总是允许」提权记忆
+    const p1 = rt.send('x');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: true, rememberTool: true });
+    await p1;
+    expect(calls[1].threadOptions.sandboxMode).toBe('danger-full-access');
+    // 切 plan:提权记忆不能顶掉只读,批准卡照常弹
+    rt.update({ permissionMode: 'plan' });
+    const p2 = rt.send('做计划');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    expect(rt.pendingPermissions()[0].toolName).toBe(PLAN_TOOL);
+    expect(calls[2].threadOptions.sandboxMode).toBe('read-only');
+    expect(String(calls[2].input)).toContain(PLAN_PREFIX);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: true, rememberTool: true });
+    await p2;
+    // 再进 plan:上一张计划卡勾了 rememberTool 也不能自动批准
+    rt.update({ permissionMode: 'plan' });
+    const p3 = rt.send('再做计划');
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    expect(rt.pendingPermissions()[0].toolName).toBe(PLAN_TOOL);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: false });
+    await p3;
+  });
+
+  it('问询卡 rememberTool 不被记住:下次问询照常弹卡', async () => {
+    const { factory } = makeFactory(async function* () {
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const q1 = rt.askUser([{ question: 'Q1?' }]);
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    expect(rt.pendingPermissions()[0].toolName).toBe(ASK_TOOL);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: true, rememberTool: true, updatedInput: { answers: {} } });
+    await q1;
+    const q2 = rt.askUser([{ question: 'Q2?' }]);
+    await waitFor(() => rt.pendingPermissions().length === 1);
+    rt.answerPermission(rt.pendingPermissions()[0].requestId, { allow: false });
+    await q2;
+  });
+
+  it('update(cwd/providerSessionId):下一轮在新目录 resume 新线程', async () => {
+    const tid1 = randomUUID();
+    const tid2 = randomUUID();
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: tid1 } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/old', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('x');
+    rt.update({ cwd: '/new', providerSessionId: tid2 });
+    await rt.send('y');
+    expect(calls[1].threadOptions.workingDirectory).toBe('/new');
+    expect(calls[1].resumeId).toBe(tid2);
+  });
+
+  it('强裁后生成器未落定:return() 被调用,下一轮等它落定才开跑(不与僵尸并发)', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let returnCalls = 0;
+    let factoryCalls = 0;
+    const zombieEvents = {
+      [Symbol.asyncIterator]() { return this; },
+      next: async () => {
+        if (factoryCalls === 1 && returnCalls === 0 && !(zombieEvents as { started?: boolean }).started) {
+          (zombieEvents as { started?: boolean }).started = true;
+          return { done: false, value: { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent };
+        }
+        await gate; // 子进程僵死:不发事件、忽略 abort
+        return { done: true, value: undefined };
+      },
+      return: async () => { returnCalls += 1; return { done: true, value: undefined }; },
+    };
+    const thread = () => ({
+      id: null,
+      runStreamed: async () => {
+        factoryCalls += 1;
+        if (factoryCalls === 1) return { events: zombieEvents as unknown as AsyncGenerator<ThreadEvent> };
+        return {
+          events: (async function* () {
+            yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+          })(),
+        };
+      },
+    });
+    const factory = () => ({ startThread: thread, resumeThread: thread });
+    const { events, emit } = collect();
+    const rt = new SessionRuntime({
+      appSessionId: 'a', cwd: '/w', emit, sessionsRoot: root, abortForceDelayMs: 10,
+      codexFactory: factory as never,
+    });
+    const p1 = rt.send('long');
+    await waitFor(() => factoryCalls === 1);
+    await rt.abort();
+    await p1; // 强裁收尾
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', aborted: true });
+    expect(returnCalls).toBeGreaterThanOrEqual(1);
+    const p2 = rt.send('next');
+    await new Promise((r) => setTimeout(r, 40));
+    expect(factoryCalls).toBe(1); // 僵尸未落定,下一轮不开跑
+    release();
+    await p2;
+    expect(factoryCalls).toBe(2);
+    expect(events.at(-1)).toMatchObject({ kind: 'complete', exitCode: 0 });
+  });
+
+  it('shutdown:等子进程落定返回 true;僵死则宽限后返回 false(不无限等)', async () => {
+    const { factory } = makeFactory(async function* (call) {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      await untilAborted(call.signal);
+    });
+    const { emit } = collect();
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    const p = rt.send('long');
+    await new Promise((r) => setTimeout(r, 20));
+    await expect(rt.shutdown(1000)).resolves.toBe(true);
+    await p;
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const zombieFactory = () => ({
+      startThread: () => ({
+        id: null,
+        runStreamed: async () => ({
+          events: (async function* () {
+            yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+            await gate;
+          })(),
+        }),
+      }),
+      resumeThread: () => { throw new Error('unused'); },
+    });
+    const rt2 = new SessionRuntime({
+      appSessionId: 'b', cwd: '/w', emit, sessionsRoot: root, abortForceDelayMs: 10,
+      codexFactory: zombieFactory as never,
+    });
+    const p2 = rt2.send('stuck');
+    await new Promise((r) => setTimeout(r, 20));
+    await expect(rt2.shutdown(30)).resolves.toBe(false);
+    release();
+    await p2;
+  });
+});
