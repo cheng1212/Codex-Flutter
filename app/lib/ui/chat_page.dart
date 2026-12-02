@@ -2819,7 +2819,7 @@ class _ChatPageState extends State<ChatPage> {
                         itemCount: images.length,
                         onReorderItem: (oldIndex, newIndex) {
                           final next = [...images];
-                          if (newIndex > oldIndex) newIndex -= 1;
+
                           final moved = next.removeAt(oldIndex);
                           next.insert(newIndex, moved);
                           _pendingImages.value = next;
@@ -4130,4 +4130,5 @@ class _QuickTile extends StatelessWidget {
     );
   }
 }
+
 
