@@ -775,4 +775,31 @@ describe('ws gateway imagePaths(REST 分块上传的图片路径)', () => {
     c.ws.close();
     await app.close();
   });
+
+  it('无 cwd 会话的 uploads-<sid8>/ 路径透传给 runtime;不合规路径仍回 error', async () => {
+    const { app, sent, s, c } = await setup();
+    // Windows 形态(反斜杠):归一化后命中 uploads-<8 位小写 hex>/ 目录段
+    const win = 'C:\\Users\\x\\codex-projects\\uploads-abcd1234\\123_photo.jpg';
+    c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: '看这张图', imagePaths: [win] }));
+    await waitFor(() => sent.length === 1);
+    expect(sent[0].imagePaths).toEqual([win]);
+    await c.next(); // 用户消息回显
+    await c.next(); // complete 兜底终态
+    // POSIX 形态
+    const posix = '/home/x/codex-projects/uploads-abcd1234/123_photo.jpg';
+    c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: '再看这张', imagePaths: [posix] }));
+    await waitFor(() => sent.length === 2);
+    expect(sent[1].imagePaths).toEqual([posix]);
+    await c.next(); // 用户消息回显
+    await c.next(); // complete 兜底终态
+    // 任意路径 / 不合规的 uploads- 前缀 → error,不进 runtime
+    for (const bad of ['C:/Windows/secret.jpg', '../uploads-x/photo.jpg', '/home/x/uploads-ABCD1234/photo.jpg']) {
+      c.ws.send(JSON.stringify({ type: 'chat.send', sessionId: s.id, content: '坏', imagePaths: [bad] }));
+      const err = await c.next();
+      expect(err).toMatchObject({ kind: 'error', content: '图片路径不在会话上传目录内' });
+      expect(sent.length).toBe(2);
+    }
+    c.ws.close();
+    await app.close();
+  });
 });

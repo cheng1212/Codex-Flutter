@@ -279,8 +279,9 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
           ? data.images.filter((x: unknown): x is string =>
               typeof x === 'string' && x.length <= MAX_IMAGE_URI && /^data:image\//.test(x)).slice(0, 4)
           : [];
-        // imagePaths(REST 分块上传已落盘的图):路径必须落在会话 uploads/ 或 chat-images/
-        // 之下(防穿越读任意文件);超 30 张回 error,不静默截断;不与 data URI 混发。
+        // imagePaths(REST 分块上传已落盘的图):路径必须落在会话 uploads/、无 cwd 会话的
+        // uploads-<sid8>/ 或 chat-images/ 之下(防穿越读任意文件);超 30 张回 error,
+        // 不静默截断;不与 data URI 混发。
         const imagePathsRaw = Array.isArray(data.imagePaths) ? data.imagePaths : [];
         if (images.length > 0 && imagePathsRaw.length > 0) {
           send(ws, { kind: 'error', content: 'images 与 imagePaths 不能同时发送', sessionId });
@@ -298,7 +299,8 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
           }
           const norm = p.replace(/\\/g, '/');
           const okPath = norm.startsWith('chat-images/') || norm.includes('/chat-images/')
-            || norm.includes('/uploads/') || norm.startsWith('uploads/');
+            || norm.includes('/uploads/') || norm.startsWith('uploads/')
+            || /(^|\/)uploads-[0-9a-f]{8}\//.test(norm);
           if (!okPath) {
             send(ws, { kind: 'error', content: '图片路径不在会话上传目录内', sessionId });
             return;
