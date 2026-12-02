@@ -181,7 +181,7 @@ void main() {
           'id': id,
           'updated_at': updated,
           'created_at': created,
-          if (pin != null) (pin is bool ? 'isPinned' : 'is_pinned'): pin,
+          (pin is bool ? 'isPinned' : 'is_pinned'): ?pin,
         };
     final list = [
       row('new', '2026-12-02T10:00:00Z', '2026-12-01T10:00:00Z'),
