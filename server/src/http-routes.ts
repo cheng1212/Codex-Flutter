@@ -368,11 +368,10 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
       fs.renameSync(part, target);
     } catch {
       // 跨盘 rename 失败时退回拷贝(不同挂载点的 upload-tmp 与 cwd)
-      fs.copyFileSync(part, target);
-      fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
-      return { ok: true, path: target, fileName: meta.fileName, size: meta.size };
+      await fs.promises.copyFile(part, target);
+      await fs.promises.unlink(part);
     }
-    fs.rmSync(uploadDir(dataDir, uploadId), { recursive: true, force: true });
+    writeMeta(dataDir, { ...meta, status: 'complete', path: target });
     return { ok: true, path: target, fileName: meta.fileName, size: meta.size };
   });
 
