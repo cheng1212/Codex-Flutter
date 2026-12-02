@@ -15,3 +15,5 @@ A few resources to get you started if this is your first Flutter project:
 For help getting started with Flutter development, view the
 [online documentation](https://docs.flutter.dev/), which offers tutorials,
 samples, guidance on mobile development, and a full API reference.
+
+2.2.5 发布验证：运行两端 CI，重点回归发送/停止、登录失效、上传恢复、审批模式与项目目录迁移。
