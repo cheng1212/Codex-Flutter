@@ -588,6 +588,16 @@ class _ChatPageState extends State<ChatPage> {
     final stagedImages = List.of(_pendingImages.value);
     final stagedFiles = List.of(_pendingFiles.value);
     if (text.isEmpty && stagedImages.isEmpty && stagedFiles.isEmpty) return;
+    // 空文字 + 有附件:补默认指令再发,绝不把空 prompt 交给 CLI(否则 CLI 读 stdin
+    // 拿不到 prompt 就报错);两个发送分支共用同一份 effectiveText,用户气泡里
+    // 显示的就是实际发出去的话。
+    final effectiveText = text.isEmpty
+        ? (stagedImages.isNotEmpty && stagedFiles.isNotEmpty
+            ? '请查看我上传的图片和文件，并确认你能打开它们。'
+            : stagedImages.isNotEmpty
+                ? '请查看我上传的图片，并确认你能打开它们。'
+                : '请查看我上传的文件，并确认你能打开它们。')
+        : text;
     if (_sendingAttachments) return;
     // >100MB 先确认:本机无移动数据探针,>100MB 一律先问一句(宁可多问,不断流量)。
     final totalBytes = stagedFiles.fold<int>(0, (a, f) => a + f.size) +
@@ -616,8 +626,10 @@ class _ChatPageState extends State<ChatPage> {
         }
       }
       if (tasks.isEmpty) {
-        // 没有附件(或全部起跑失败):按纯文本走老路
-        _sendTextOnly(text);
+        // 没有附件(或全部起跑失败):按纯文本走老路;空文字且无附件可发时直接返回,
+        // 不把空 prompt 发给模型。
+        if (effectiveText.isEmpty) return;
+        _sendTextOnly(effectiveText);
         return;
       }
       // 等全部就绪(中途失败/暂停也落定,不无限等)
@@ -634,7 +646,7 @@ class _ChatPageState extends State<ChatPage> {
       final readyCount = filePaths.length + imagePaths.length;
       if (chat.running) {
         // 正在回复:附件已就绪,整条消息(含路径字段)进队列等回复结束自动推
-        final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths);
+        final r = app.enqueue(effectiveText, filePaths: filePaths, imagePaths: imagePaths);
         if (r == 'duplicate') {
           showToast(context, '队列里已有相同消息,没有重复加入');
           return;
@@ -644,12 +656,12 @@ class _ChatPageState extends State<ChatPage> {
         showToast(context, '已排队,回复结束后自动发送');
         return;
       }
-      final ok = app.sendChat(text,
+      final ok = app.sendChat(effectiveText,
           model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths);
       if (ok) {
         _clearComposer();
         app.noteUploadsReady(readyCount);
-        showToast(context, '发送成功');
+        // 不弹“发送成功”:消息出现在列表里本身就是确认,不用再浮一层。
       } else {
         showToast(context, '发送失败:原文已留在输入框');
       }
@@ -2880,6 +2892,59 @@ class _ChatPageState extends State<ChatPage> {
               ]),
             );
           },
+        ),
+        // 暂存区发送按钮:有附件就出现,点它调 _send() 才开始传(输入框箭头键保留,
+        // 两处都能发)。文案带数量和总大小;图片还在后台压缩时也能点,未压好的
+        // 用原图,旁边小字提示正在准备几张。
+        ValueListenableBuilder<List<({String name, String path, int size})>>(
+          valueListenable: _pendingFiles,
+          builder: (context, files, _) => ValueListenableBuilder<List<_StagedImage>>(
+            valueListenable: _pendingImages,
+            builder: (context, images, _) {
+              if (files.isEmpty && images.isEmpty) return const SizedBox.shrink();
+              final count = files.length + images.length;
+              final total = files.fold<int>(0, (a, f) => a + f.size) +
+                  images.fold<int>(0, (a, i) => a + i.activeSize(_compressImages));
+              final preparing = images.where((i) => i.compressing).length;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  GestureDetector(
+                    onTap: _send,
+                    child: Container(
+                      height: 46,
+                      alignment: Alignment.center,
+                      decoration: ShapeDecoration(
+                        color: ZT.primary,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(ZT.radiusButton),
+                          side: ZT.inkSide(w: 1.8, color: ZT.primary),
+                        ),
+                        shadows: ZT.hard(dx: 2.5, dy: 2.5),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.send_rounded,
+                            size: 18,
+                            color: ZT.palette.neoShadow ? ZT.ink : ZT.onInk),
+                        const SizedBox(width: 8),
+                        Text('发送 · $count 个附件 · ${UploadTask.formatBytes(total)}',
+                            style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: ZT.palette.neoShadow ? ZT.ink : ZT.onInk)),
+                      ]),
+                    ),
+                  ),
+                  if (preparing > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text('正在准备 $preparing 张图片…可先点发送，未压好的用原图',
+                          style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+                    ),
+                ]),
+              );
+            },
+          ),
         ),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           // + 附件按钮(图片/拍照/文件)

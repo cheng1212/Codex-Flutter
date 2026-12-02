@@ -1180,7 +1180,9 @@ class _MonoSection extends StatelessWidget {
   }
 }
 
-/// 错误行:红字块;已知可恢复的中断提示(neutral)用琥珀降噪,不和真错误一个观感。
+/// 错误行:行内小字备注,不是气泡/弹窗——小号玫瑰(或灰)文字 + 小警告图标,
+/// 无背景填充、无边框、不用等宽字体,视觉上是消息下面的一行小字脚注。
+/// 长内容最多 3 行省略。已知可恢复的中断提示(neutral)用暗灰,不和真错误一个观感。
 class ErrorBlock extends StatelessWidget {
   final String content;
   final bool neutral;
@@ -1189,27 +1191,19 @@ class ErrorBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 描边/图标/标题用深变体:鲜柠檬在浅底上只有 1.5:1,不达非文本 3:1 下限
-    final color = deepOf(neutral ? ZT.lemon : ZT.rose);
-    return Container(
-      margin: const EdgeInsets.only(top: 8, right: 20),
-      padding: const EdgeInsets.all(10),
-      decoration: ShapeDecoration(
-        color: color.withValues(alpha: 0.1),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ZT.radius),
-          side: ZT.inkSide(w: 1.3, color: color),
-        ),
-      ),
+    final color = neutral ? ZT.inkFaint : deepOf(ZT.rose);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, right: 20),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Icon(neutral ? Icons.info_outline_rounded : Icons.error_outline_rounded,
-            size: 14, color: color),
-        const SizedBox(width: 7),
+            size: 13, color: color),
+        const SizedBox(width: 5),
         Expanded(
           child: Text(
             content,
-            style: TextStyle(
-                fontSize: 12.5, height: 1.45, color: color, fontFamily: ZT.mono),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, height: 1.45, color: color),
           ),
         ),
       ]),

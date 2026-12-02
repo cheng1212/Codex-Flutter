@@ -397,6 +397,23 @@ describe('SessionRuntime · 压缩 / 复制 / 图片 / 参数', () => {
     expect(input[1]).toEqual({ type: 'local_image', path: real });
   });
 
+  it('空文字 + 有图片时补默认指令,绝不把空 prompt 交给 CLI', async () => {
+    const { factory, calls } = makeFactory(async function* () {
+      yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;
+      yield { type: 'turn.completed', usage: usage(1, 0, 1) } as ThreadEvent;
+    });
+    const { emit } = collect();
+    const imgDir = path.join(root, 'img3');
+    fs.mkdirSync(imgDir, { recursive: true });
+    const real = path.join(imgDir, 'b.png');
+    fs.writeFileSync(real, Buffer.from('fake-png'));
+    const rt = new SessionRuntime({ appSessionId: 'a', cwd: '/w', emit, codexFactory: factory, sessionsRoot: root });
+    await rt.send('', [], [real]);
+    const input = calls[0].input as { type: string; path?: string; text?: string }[];
+    expect(input[0]).toEqual({ type: 'text', text: '请查看我上传的图片，并确认你能打开它们。' });
+    expect(input[1]).toEqual({ type: 'local_image', path: real });
+  });
+
   it('路由模型 + 手机桥 MCP:config 深合并,env 叠加 process.env,上游模型名改写', async () => {
     const { factory, calls } = makeFactory(async function* () {
       yield { type: 'thread.started', thread_id: randomUUID() } as ThreadEvent;

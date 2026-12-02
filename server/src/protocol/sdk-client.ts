@@ -431,8 +431,14 @@ export class SessionRuntime {
    *  注意:30 张图一次进 thread.runStreamed 是否被 SDK/模型接受尚未真机验证,
    *  若报错再按每轮最多 10 张拆轮(预案,不默认做)。 */
   private buildInput(prompt: string, images: string[], imagePaths: string[] = []): Input {
-    if (!images.length && !imagePaths.length) return prompt;
-    const items: Exclude<Input, string> = [{ type: 'text', text: prompt }];
+    // 空文字 + 有附件:绝不把空 prompt 交给 CLI(stdin 读不到 prompt 会报
+    // "No prompt provided via stdin")。App 端 _send() 已补默认指令,这里是纵深防御。
+    const effectivePrompt =
+      prompt.trim() === '' && (images.length > 0 || imagePaths.length > 0)
+        ? '请查看我上传的图片，并确认你能打开它们。'
+        : prompt;
+    if (!images.length && !imagePaths.length) return effectivePrompt;
+    const items: Exclude<Input, string> = [{ type: 'text', text: effectivePrompt }];
     for (const p of imagePaths) {
       const ext = path.extname(p).toLowerCase().replace('.', '');
       if (!['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) continue;
@@ -443,9 +449,9 @@ export class SessionRuntime {
       }
       items.push({ type: 'local_image', path: p });
     }
-    if (!images.length) return items.length > 1 ? items : prompt;
+    if (!images.length) return items.length > 1 ? items : effectivePrompt;
     const dir = this.opts.imageDir;
-    if (!dir) return items.length > 1 ? items : prompt;
+    if (!dir) return items.length > 1 ? items : effectivePrompt;
     fs.mkdirSync(dir, { recursive: true });
     for (const uri of images) {
       const m = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(uri.trim());
@@ -458,7 +464,7 @@ export class SessionRuntime {
         // 写盘失败:这张图跳过
       }
     }
-    return items.length > 1 ? items : prompt;
+    return items.length > 1 ? items : effectivePrompt;
   }
 
   /** 跑一个 codex exec 阶段;不发 complete(由 runTurnExclusive 统一收尾)。 */

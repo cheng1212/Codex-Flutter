@@ -21,4 +21,13 @@ describe('cli-error-sanitize', () => {
       '上游模型响应异常,本轮已中断;请重发(持续出现请检查模型路由/网络)',
     );
   });
+
+  it('空 prompt 交给 CLI 的 stdin 报错换中文指引,不露 raw 英文', () => {
+    expect(sanitizeCliError('Reading prompt from stdin...\nNo prompt provided via stdin.')).toBe(
+      '这次没有收到文字指令，本轮没有跑起来；请写一句话再发，或直接点发送让我先确认附件。',
+    );
+    expect(sanitizeCliError('Error: no prompt provided via stdin')).toBe(
+      '这次没有收到文字指令，本轮没有跑起来；请写一句话再发，或直接点发送让我先确认附件。',
+    );
+  });
 });
