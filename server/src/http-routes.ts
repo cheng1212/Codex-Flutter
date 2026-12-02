@@ -136,8 +136,8 @@ export function cleanupExpiredUploads(dataDir: string, now = Date.now()): number
     if (!st.isDirectory()) continue;
     const meta = readMeta(dataDir, name);
     const born = meta ? meta.createdAt : st.mtimeMs;
-    const done = meta?.status === 'complete';
-    if (!done && now - born > UPLOAD_TTL_MS) {
+
+    if (now - born > UPLOAD_TTL_MS) {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
         removed++;
@@ -209,7 +209,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
     const body = (req.body ?? {}) as { fileName?: unknown; size?: unknown; sha256?: unknown; kind?: unknown; mimeType?: unknown };
     const fileName = sanitizeFileName(String(body.fileName ?? 'file'));
     const size = Number(body.size);
-    if (!Number.isFinite(size) || size <= 0 || size > kMaxUploadBytes) {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > kMaxUploadBytes) {
       return reply.code(400).send({ error: size > kMaxUploadBytes ? `文件是 ${(size / (1024 * 1024 * 1024)).toFixed(2)}GB,单个文件最大 1GB` : '文件大小非法(需大于 0 且不超过 1GB)' });
     }
     const totalChunks = Math.ceil(size / kUploadChunkBytes);
