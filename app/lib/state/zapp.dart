@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
 import '../chunk_reader.dart' show fileLength, readFileChunk;
 import '../debug_log.dart';
+import '../image_echo_map.dart';
 import '../ws.dart';
 import '../notify.dart';
 import '../session_utils.dart' show normalizePermissionMode;
@@ -292,6 +293,7 @@ class ZApp extends ChangeNotifier {
     }
     await modelsSlice.load();
     await sessionsSlice.load();
+    await ImageEchoMap.load(); // 历史图片回显:服务端路径 → 本地副本映射
     await restoreUploads(); // 断点续传:App 重启后凭 status 恢复未完成任务
     notifyListeners();
   }
@@ -1324,8 +1326,10 @@ class ZApp extends ChangeNotifier {
   /// (REST 分块上传产物,走 WS imagePaths 字段);filePaths = 已落盘文件路径,
   /// 派发时以「附件:」清单拼进正文(沿用既有文件引用语义,队列里只存字段)。
   /// images 与 imagePaths 不同时发(同一批图只走一条路)。空文本 + 有图可发。
+  /// echoImages = 与 imagePaths 同序的手机本地副本路径,仅供乐观行回显,
+  /// 不进 WS 载荷;发送成功后记入 ImageEchoMap 供历史气泡回显。
   /// 返回 false = 没发出去(连接断开),调用方可把原文回填输入框。
-  bool sendChat(String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const []}) {
+  bool sendChat(String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const []}) {
     final sid = currentSessionId;
     if (images.isNotEmpty && imagePaths.isNotEmpty) {
       throw ArgumentError('images 与 imagePaths 不能同时发送');
@@ -1337,12 +1341,16 @@ class ZApp extends ChangeNotifier {
     }
     final imageCount = images.isNotEmpty ? images.length : imagePaths.length;
     if (sid == null || (text.isEmpty && imageCount == 0)) return false;
-    // 本地回显:图片用本地副本(imagePaths 是手机本地路径,气泡直接读文件),
-    // data URI 沿用老路。
-    chat = applyLocalUser(chat, text.isEmpty ? '[图片] ×$imageCount' : text, images: images.isNotEmpty ? images : imagePaths);
+    // 本地回显:优先本地副本 echoImages(imagePaths 是服务端路径,手机上
+    // 读不到,直塞气泡只会灰占位);没给 echoImages 的调用方退回 imagePaths,
+    // 渲染侧再经 ImageEchoMap 映射。data URI 沿用老路。
+    chat = applyLocalUser(chat, text.isEmpty ? '[图片] ×$imageCount' : text,
+        images: images.isNotEmpty ? images : (echoImages.isNotEmpty ? echoImages : imagePaths));
     notifyListeners();
     try {
       _socket.sendChat(sid, text, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths);
+      // 历史回显映射:服务端路径 → 本地副本,落盘后重启也能显示真图
+      unawaited(ImageEchoMap.rememberPairs(imagePaths, echoImages));
       return true;
     } on Object {
       chat = rollbackLocalUser(chat);
@@ -1394,8 +1402,8 @@ class ZApp extends ChangeNotifier {
 
   void setAutoConsume(String sid, {required bool on}) => queue.setAutoConsume(sid, on: on);
 
-  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const []}) =>
-      queue.enqueue(text, images: images, filePaths: filePaths, imagePaths: imagePaths);
+  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const []}) =>
+      queue.enqueue(text, images: images, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
 
   void promoteQueued(String sid, int index) => queue.promoteQueued(sid, index);
 
@@ -1411,7 +1419,7 @@ class ZApp extends ChangeNotifier {
     if (m == null) return false;
     notifyListeners();
     final ok = await interruptAndSend(m.text,
-        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths);
+        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages);
     if (!ok && currentSessionId == sid) {
       queue.requeueFirst(sid, m);
       notifyListeners();
@@ -1422,13 +1430,13 @@ class ZApp extends ChangeNotifier {
   /// 打断当前回合并立即发送:abort → 等回合落定(server 强裁兜底保证最长几秒)
   /// → sendChat。落定超时(12s)时返回发送结果(可能被 RUN_IN_PROGRESS 拒)。
   Future<bool> interruptAndSend(String content,
-      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const []}) async {
+      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const []}) async {
     abort();
     final deadline = DateTime.now().add(const Duration(seconds: 12));
     while (chat.running && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 120));
     }
-    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths, filePaths: filePaths);
+    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths, filePaths: filePaths, echoImages: echoImages);
   }
 
   /// 回合落定(complete)后自动消化队首:开关开 + 队列非空 + 无待审批才推。
@@ -1451,7 +1459,7 @@ class ZApp extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths);
+      final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages);
       if (!ok) {
         queue.requeueFirst(sid, m); // 没发出去(如断线):不丢
         notifyListeners();

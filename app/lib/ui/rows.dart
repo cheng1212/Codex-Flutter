@@ -9,6 +9,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../core/markdown_plain.dart';
+import '../image_echo_map.dart';
 import '../state/reducer.dart';
 import '../theme.dart';
 import 'row_actions.dart';
@@ -62,9 +63,10 @@ Widget chatImageThumb(String uri, {double size = 64, int? cacheWidth}) => chatIm
 /// cacheWidth 让解码器把原图降采样到 2 倍显示宽再进纹理:1280px 拍照直接
 /// 原样解进 GPU 是缩略图的十几倍内存。全屏查看器不用这个,缩放要全分辨率。
 Widget chatImageBox(String uri, double width, double height, {int? cacheWidth}) {
-  // 本地文件路径(已落盘图片的 App 本地副本回显):直接读文件,不走 base64
+  // 文件路径:服务端路径先经回显映射换成本地副本(没映射的原样读,
+  // 读不到走占位);本地路径直接读文件,不走 base64。
   if (!uri.startsWith('data:')) {
-    return Image.file(File(uri),
+    return Image.file(File(ImageEchoMap.resolve(uri)),
         width: width,
         height: height,
         fit: BoxFit.cover,
@@ -138,10 +140,10 @@ class _ImageViewerPageState extends State<_ImageViewerPage> {
           onPageChanged: (i) => setState(() => _index = i),
           itemBuilder: (context, i) {
             final uri = widget.images[i];
-            // 本地文件路径(已落盘图片的本地副本):Image.file;data URI 走老路
+            // 文件路径:服务端路径先经回显映射换本地副本;data URI 走老路
             final Widget child = uri.startsWith('data:')
                 ? _viewerDataImage(uri)
-                : Image.file(File(uri),
+                : Image.file(File(ImageEchoMap.resolve(uri)),
                     fit: BoxFit.contain,
                     errorBuilder: (_, _, _) => const Icon(Icons.broken_image_rounded, size: 48, color: Colors.white38));
             return Center(
@@ -221,9 +223,10 @@ class _UserImageCard extends StatelessWidget {
 
   /// 等比回显:约束内 contain(竖图高 300 封顶,横图随宽等比),不裁剪。
   Widget _chatImageAuto(String uri) {
-    // 本地文件路径(已落盘图片的本地副本回显)
+    // 文件路径:乐观行是本地副本,历史行是服务端路径——后者经回显映射
+    // 换成本地副本再读,没映射的(别的设备发的图)读不到走占位。
     if (!uri.startsWith('data:')) {
-      return Image.file(File(uri),
+      return Image.file(File(ImageEchoMap.resolve(uri)),
           fit: BoxFit.contain,
           gaplessPlayback: true,
           filterQuality: FilterQuality.low,

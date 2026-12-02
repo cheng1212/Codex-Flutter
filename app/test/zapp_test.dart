@@ -5,6 +5,7 @@ import 'dart:io' show Directory, File;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:codex_flutter/api.dart';
+import 'package:codex_flutter/image_echo_map.dart';
 import 'package:codex_flutter/state/reducer.dart';
 import 'package:codex_flutter/state/zapp.dart';
 import 'package:codex_flutter/ws.dart';
@@ -67,6 +68,7 @@ void main() {
     // 上传任务持久化走 SharedPreferences:测试进程内 mock 跨用例共享,
     // 每用例先清空,免得 restoreUploads 把上个用例的任务捡回来。
     SharedPreferences.setMockInitialValues({});
+    ImageEchoMap.debugReset();
     http = FakeHttp();
     socket = ZSocket(
       uri: Uri.parse('ws://h:5190'),
@@ -869,12 +871,14 @@ void main() {
     await openEmpty();
     const filePath = '/computer/work/uploads/1234_报告.pdf';
     const imagePath = '/computer/work/uploads/1234_photo.jpg';
-    final r = app.enqueue('帮我看看', filePaths: [filePath], imagePaths: [imagePath]);
+    const echoPath = '/phone/DCIM/photo.jpg';
+    final r = app.enqueue('帮我看看', filePaths: [filePath], imagePaths: [imagePath], echoImages: [echoPath]);
     expect(r, 'queued');
     final q = app.queueOf('s1');
     expect(q.length, 1);
     expect(q.single.filePaths, [filePath]);
     expect(q.single.imagePaths, [imagePath]);
+    expect(q.single.echoImages, [echoPath]);
     final ok = await app.sendQueuedNow('s1', 0);
     expect(ok, isTrue);
     final sent = channel.sent.where((m) => m['type'] == 'chat.send').toList();
@@ -882,7 +886,28 @@ void main() {
     expect(sent.single['content'] as String, contains(filePath));
     expect(sent.single['imagePaths'], [imagePath]);
     expect(sent.single.containsKey('images'), isFalse);
+    expect(sent.single.containsKey('echoImages'), isFalse, reason: '回显路径不进 WS 载荷');
+    // 乐观行读本地副本,不是服务端路径(否则气泡灰占位)
+    final row = app.chat.rows.whereType<UserRow>().last;
+    expect(row.images, [echoPath]);
     expect(app.queueOf('s1'), isEmpty);
+  });
+
+  test('sendChat:echoImages 只供本地回显,WS 仍发服务端 imagePaths 并记映射', () async {
+    await openEmpty();
+    const imagePath = '/computer/work/uploads/1234_photo.jpg';
+    const echoPath = '/phone/DCIM/photo.jpg';
+    final ok = app.sendChat('看这张', imagePaths: [imagePath], echoImages: [echoPath]);
+    expect(ok, isTrue);
+    final row = app.chat.rows.whereType<UserRow>().last;
+    expect(row.images, [echoPath]);
+    final sent = channel.sent.where((m) => m['type'] == 'chat.send').toList();
+    expect(sent.single['imagePaths'], [imagePath]);
+    expect(sent.single.containsKey('echoImages'), isFalse);
+    await pump();
+    expect(ImageEchoMap.resolve(imagePath), echoPath);
+    final p = await SharedPreferences.getInstance();
+    expect(jsonDecode(p.getString('zcode.imageEchoMap')!), {imagePath: echoPath});
   });
 
   test('sendChat:images 与 imagePaths 不同时发', () async {

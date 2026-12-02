@@ -325,6 +325,26 @@ void main() {
     var h = const ChatState();
     h = applyEvent(h, ev('text', seq: 1, extra: {'role': 'user', 'content': '看这张', 'images': ['data:image/jpeg;base64,CCC']}));
     expect((h.rows.single as UserRow).images.length, 1);
+    // 历史重建(分块上传的图):meta imagePaths(服务端路径)同样随行,
+    // 渲染侧经回显映射换本地副本;纯图无文案时占位按张数对上
+    var hp = const ChatState();
+    hp = applyEvent(hp, ev('text', seq: 1, extra: {
+      'role': 'user',
+      'content': '',
+      'imagePaths': ['/computer/work/uploads/1_a.jpg', '/computer/work/uploads/2_b.jpg'],
+    }));
+    final hpRow = hp.rows.single as UserRow;
+    expect(hpRow.content, '[图片] ×2');
+    expect(hpRow.images, ['/computer/work/uploads/1_a.jpg', '/computer/work/uploads/2_b.jpg']);
+    // 转正不覆盖乐观行的本地副本:回显带 imagePaths 时保留本地路径
+    var lp = applyLocalUser(const ChatState(), '[图片] ×1', images: ['/phone/DCIM/a.jpg']);
+    lp = applyEvent(lp, ev('text', seq: 1, extra: {
+      'role': 'user',
+      'content': '',
+      'imageCount': 1,
+      'imagePaths': ['/computer/work/uploads/1_a.jpg'],
+    }));
+    expect((lp.rows.single as UserRow).images, ['/phone/DCIM/a.jpg']);
   });
 
   test('中断类提示走中性 ErrorRow,真错误保持红色语义', () {

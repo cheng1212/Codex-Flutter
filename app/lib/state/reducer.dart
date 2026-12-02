@@ -12,7 +12,8 @@ sealed class ChatRow {
 class UserRow extends ChatRow {
   final String content;
 
-  /// 随消息发的图(data URI):乐观行本地就有,历史重建时 meta 里有,零网络成本回显。
+  /// 随消息发的图:乐观行是 data URI 或本地副本路径;历史重建时 meta 里是
+  /// data URI(images)或服务端路径(imagePaths,渲染侧经回显映射换本地副本)。
   final List<String> images;
 
   /// ISO 时间:气泡显示 HH:mm 用(本地发送时刻或服务器发射时刻)
@@ -249,18 +250,27 @@ ChatState applyEvent(ChatState s, Map<String, dynamic> ev, {List<ChatRow>? sink}
       if (isUser) {
         // 服务器回显用户消息:就地转正第一条同内容的 pending 行,不追加(防双气泡)。
         // 实时线上图片被剥成 imageCount(瘦身);纯图消息 content 为空,用占位文案对上;
-        // 历史重建(REST meta)带完整 images 列表,直接随行回显。
+        // 历史重建(REST meta)带完整列表:data URI 在 images,分块上传的图在
+        // imagePaths(服务端路径,渲染侧经回显映射换成本地副本)。
         var content = ev['content'] as String? ?? '';
-        final imageCount = (ev['imageCount'] as num?)?.toInt() ?? 0;
-        final historyImages = (ev['images'] as List?)?.whereType<String>().toList();
+        final dataImages = (ev['images'] as List?)?.whereType<String>().toList() ?? const <String>[];
+        final pathImages = (ev['imagePaths'] as List?)?.whereType<String>().toList() ?? const <String>[];
+        final historyImages = dataImages.isNotEmpty ? dataImages : pathImages;
+        var imageCount = (ev['imageCount'] as num?)?.toInt() ?? 0;
+        if (imageCount <= 0) imageCount = historyImages.length;
         if (content.isEmpty && imageCount > 0) content = '[图片] ×$imageCount';
         final rows = _rowsInto(s, sink);
         final idx = rows.indexWhere((r) => r is UserRow && r.pending && r.content == content);
         if (idx >= 0) {
           final pendingRow = rows[idx] as UserRow;
-          rows[idx] = UserRow(content, images: historyImages ?? pendingRow.images, createdAt: pendingRow.createdAt ?? (ev['createdAt'] as String?));
+          // 转正时保留乐观行的本地副本回显,不被服务端路径覆盖成灰占位;
+          // 只有 data URI 历史图才替换(自带字节,不依赖本地文件)。
+          final images = dataImages.isNotEmpty
+              ? dataImages
+              : (pendingRow.images.isNotEmpty ? pendingRow.images : historyImages);
+          rows[idx] = UserRow(content, images: images, createdAt: pendingRow.createdAt ?? (ev['createdAt'] as String?));
         } else {
-          rows.add(UserRow(content, images: historyImages ?? const <String>[], createdAt: ev['createdAt'] as String? ?? DateTime.now().toIso8601String()));
+          rows.add(UserRow(content, images: historyImages, createdAt: ev['createdAt'] as String? ?? DateTime.now().toIso8601String()));
         }
         return copyChat(s, lastSeq: nextSeq, running: true, rows: rows);
       }

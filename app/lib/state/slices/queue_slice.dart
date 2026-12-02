@@ -13,7 +13,7 @@ import 'package:flutter/foundation.dart';
 /// 入队时上传必须已完成(只存服务端已落盘路径),未传完的先不入队。
 @immutable
 class QueuedMessage {
-  const QueuedMessage({required this.id, required this.text, this.images = const [], this.filePaths = const [], this.imagePaths = const []});
+  const QueuedMessage({required this.id, required this.text, this.images = const [], this.filePaths = const [], this.imagePaths = const [], this.echoImages = const []});
   final String id;
   final String text;
   final List<String> images;
@@ -21,6 +21,10 @@ class QueuedMessage {
   final List<String> filePaths;
   /// 服务端已落盘的图片路径(派发时走 WS imagePaths)。
   final List<String> imagePaths;
+
+  /// 本地回显路径(与 [imagePaths] 同序):派发建乐观行时读本地副本,
+  /// 不进 WS 载荷。队列纯内存态,不持久化。
+  final List<String> echoImages;
 }
 
 class QueueSlice {
@@ -49,7 +53,7 @@ class QueueSlice {
   }
 
   /// 入队。返回 'queued' 成功 / 'duplicate' 队内已有同文消息(去重不入)。
-  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const []}) {
+  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const []}) {
     final sid = currentSessionId();
     if (sid == null) return 'queued';
     final norm = text.trim();
@@ -63,6 +67,7 @@ class QueueSlice {
       images: List<String>.of(images),
       filePaths: List<String>.of(filePaths),
       imagePaths: List<String>.of(imagePaths),
+      echoImages: List<String>.of(echoImages),
     ));
     onChanged();
     return 'queued';
@@ -93,7 +98,7 @@ class QueueSlice {
       if (i != index && q[i].text.trim() == norm) return false;
     }
     final old = q[index];
-    q[index] = QueuedMessage(id: old.id, text: text, images: old.images, filePaths: old.filePaths, imagePaths: old.imagePaths);
+    q[index] = QueuedMessage(id: old.id, text: text, images: old.images, filePaths: old.filePaths, imagePaths: old.imagePaths, echoImages: old.echoImages);
     onChanged();
     return true;
   }

@@ -640,13 +640,19 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       final filePaths = [for (final t in tasks) if (t.kind == 'file') t.serverPath ?? ''];
-      final imagePaths = [for (final t in tasks) if (t.kind == 'image') t.serverPath ?? ''];
       filePaths.removeWhere((p) => p.isEmpty);
-      imagePaths.removeWhere((p) => p.isEmpty);
+      // 服务端路径与本地回显路径同序成对(本地路径 = 实际上传的那份,
+      // 即暂存图的 activePath):WS 发服务端路径,气泡读本地副本。
+      final imagePairs = [
+        for (final t in tasks)
+          if (t.kind == 'image' && (t.serverPath ?? '').isNotEmpty) (server: t.serverPath!, local: t.localPath),
+      ];
+      final imagePaths = [for (final pair in imagePairs) pair.server];
+      final echoImages = [for (final pair in imagePairs) pair.local];
       final readyCount = filePaths.length + imagePaths.length;
       if (chat.running) {
         // 正在回复:附件已就绪,整条消息(含路径字段)进队列等回复结束自动推
-        final r = app.enqueue(effectiveText, filePaths: filePaths, imagePaths: imagePaths);
+        final r = app.enqueue(effectiveText, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
         if (r == 'duplicate') {
           showToast(context, '队列里已有相同消息,没有重复加入');
           return;
@@ -657,7 +663,7 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       final ok = app.sendChat(effectiveText,
-          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths);
+          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
       if (ok) {
         _clearComposer();
         app.noteUploadsReady(readyCount);
@@ -724,7 +730,7 @@ class _ChatPageState extends State<ChatPage> {
 
   /// 正在回复时点发送:中央弹窗二选一——排队(等回复结束自动推)或立即发送(打断当前)。
   /// 附件已在 _send 里传完(路径字段随消息进队),这里只处理文本与路径字段。
-  Future<void> _showRunConflictDialog(String text, List<String> filePaths, List<String> imagePaths) async {
+  Future<void> _showRunConflictDialog(String text, List<String> filePaths, List<String> imagePaths, {List<String> echoImages = const []}) async {
     final choice = await showDialog<String>(
       context: context,
       barrierDismissible: true,
@@ -743,7 +749,7 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!mounted || choice == null) return;
     if (choice == 'queue') {
-      final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths);
+      final r = app.enqueue(text, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
       if (r == 'duplicate') {
         showToast(context, '队列里已有相同消息,没有重复加入');
         return;
@@ -753,7 +759,7 @@ class _ChatPageState extends State<ChatPage> {
     } else if (choice == 'now') {
       // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
       final ok = await app.interruptAndSend(text,
-          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths);
+          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages);
       if (!mounted) return;
       if (ok) {
         _consumeComposer(() {});
