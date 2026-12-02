@@ -2,7 +2,7 @@
 name: codex_flutter
 description: "Codex Flutter — 在手机上遥控电脑上的 Codex(连接 codex-flutter server)。"
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
-version: 2.2.0+3
+version: 2.2.1+4
 
 environment:
   sdk: ^3.12.0
