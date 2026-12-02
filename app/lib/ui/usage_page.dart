@@ -31,6 +31,16 @@ double stackLabelX({
   return (centerX - labelWidth / 2).clamp(padLeft, maxX);
 }
 
+/// 额度快照是否已过重置时间:resetsAt 已到/已过时,快照里的剩余百分比是
+/// 重置前的旧值,不能再当当前剩余显示(其他客户端可能已消耗,也不能直接
+/// 写 100%)。resetsAt 缺失/不可解析时不判过期,照常显示,由卡片底部的
+/// 「数据截至」时间兜底。
+bool quotaSnapshotExpired(Object? resetsAtIso, DateTime now) {
+  final d = DateTime.tryParse('${resetsAtIso ?? ''}');
+  if (d == null) return false;
+  return !d.isAfter(now);
+}
+
 class UsagePage extends StatefulWidget {
   final ZApp app;
 
@@ -191,6 +201,17 @@ class _UsagePageState extends State<UsagePage> {
 
   Widget _quotaRow(Map<String, dynamic> w) {
     final minutes = (w['windowMinutes'] as num?)?.toInt() ?? 0;
+    if (quotaSnapshotExpired(w['resetsAt'], DateTime.now())) {
+      // 快照已过重置时间:旧百分比不再代表当前剩余,不显示百分比和进度条,
+      // 提示跑一轮后更新(不写 100%,其他客户端可能已消耗)。
+      return Row(children: [
+        Text('${_windowLabel(minutes)}剩余',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: ZT.ink)),
+        const SizedBox(width: 8),
+        Text('已过重置时间,跑一轮后更新',
+            style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+      ]);
+    }
     final remaining = ((w['remainingPercent'] as num?)?.toDouble() ?? 0).clamp(0.0, 100.0);
     final reset = _resetLabel(w['resetsAt']);
     // 剩余越少越警示:>30 品牌橙,10–30 琥珀(lemon 深字),≤10 红
