@@ -175,4 +175,32 @@ void main() {
       expect(permissionModeLabel('plan'), '计划模式');
     });
   });
+
+  group('sortSessions(置顶优先)', () {
+    Map<String, dynamic> row(String id, String updated, String created, {Object? pin}) => {
+          'id': id,
+          'updated_at': updated,
+          'created_at': created,
+          if (pin != null) (pin is bool ? 'isPinned' : 'is_pinned'): pin,
+        };
+    final list = [
+      row('new', '2026-12-02T10:00:00Z', '2026-12-01T10:00:00Z'),
+      row('pinned-old', '2026-11-20T10:00:00Z', '2026-11-01T10:00:00Z', pin: 1),
+      row('mid', '2026-12-02T09:00:00Z', '2026-12-02T09:30:00Z'),
+      row('pinned-bool', '2026-11-25T10:00:00Z', '2026-11-02T10:00:00Z', pin: true),
+    ];
+
+    test('最近更新:置顶在前(哪怕很久没更新),组内按 updated_at 倒序', () {
+      final r = sortSessions(list, byCreated: false);
+      expect(r.map((s) => s['id']), ['pinned-bool', 'pinned-old', 'new', 'mid']);
+    });
+    test('最近创建:置顶仍在前,组内按 created_at 倒序', () {
+      final r = sortSessions(list, byCreated: true);
+      expect(r.map((s) => s['id']), ['pinned-bool', 'pinned-old', 'mid', 'new']);
+    });
+    test('不改入参顺序', () {
+      sortSessions(list, byCreated: false);
+      expect(list.map((s) => s['id']), ['new', 'pinned-old', 'mid', 'pinned-bool']);
+    });
+  });
 }

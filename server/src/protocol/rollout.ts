@@ -185,6 +185,99 @@ export function lastTokenInfo(lines: AnyRecord[]): TokenInfo | null {
   return null;
 }
 
+export type RateLimitWindow = {
+  windowMinutes: number;
+  usedPercent: number;
+  remainingPercent: number;
+  /** 重置时刻 ISO;rollout 没给/给坏值时 null */
+  resetsAt: string | null;
+};
+
+export type RateLimitsSnapshot = {
+  planType: string | null;
+  /** 快照时刻(该 token_count 行的 timestamp)ISO;行上没有时 null */
+  updatedAt: string | null;
+  windows: RateLimitWindow[];
+};
+
+function rateWindowOf(v: unknown): RateLimitWindow | null {
+  if (!v || typeof v !== 'object') return null;
+  const w = v as AnyRecord;
+  const used = Number(w.used_percent);
+  const mins = Number(w.window_minutes);
+  if (!Number.isFinite(used) || !Number.isFinite(mins) || mins <= 0) return null;
+  const usedClamped = Math.min(100, Math.max(0, used));
+  const resetsSec = Number(w.resets_at);
+  return {
+    windowMinutes: Math.round(mins),
+    usedPercent: Math.round(usedClamped * 10) / 10,
+    remainingPercent: Math.round((100 - usedClamped) * 10) / 10,
+    resetsAt: Number.isFinite(resetsSec) && resetsSec > 0 ? new Date(resetsSec * 1000).toISOString() : null,
+  };
+}
+
+/**
+ * 一批行里最后一个带 rate_limits 的 token_count 快照;没有返回 null。
+ * window_minutes 是数据不是常量:有的套餐 primary 就是 10080(7 天)、
+ * secondary 为 null,调用方按 windowMinutes 标注,别写死 primary=5 小时。
+ */
+export function rateLimitsFromLines(lines: AnyRecord[]): RateLimitsSnapshot | null {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const p = lines[i].payload as AnyRecord | undefined;
+    if (lines[i].type !== 'event_msg' || p?.type !== 'token_count') continue;
+    const rl = p.rate_limits as AnyRecord | null | undefined;
+    if (!rl || typeof rl !== 'object') continue;
+    const windows = [rateWindowOf(rl.primary), rateWindowOf(rl.secondary)]
+      .filter((w): w is RateLimitWindow => w !== null)
+      .sort((a, b) => a.windowMinutes - b.windowMinutes);
+    if (windows.length === 0) continue;
+    const ts = typeof lines[i].timestamp === 'string' ? Date.parse(lines[i].timestamp as string) : NaN;
+    return {
+      planType: typeof rl.plan_type === 'string' && rl.plan_type ? rl.plan_type : null,
+      updatedAt: Number.isFinite(ts) ? new Date(ts).toISOString() : null,
+      windows,
+    };
+  }
+  return null;
+}
+
+/**
+ * 最近一次 Codex 请求后的剩余额度快照:扫最近若干 rollout 的尾部,
+ * 取 timestamp 最新的 rate_limits。只读尾部限量,失败/无数据降级 null。
+ * 这是快照不是实时查询 —— 电脑端或 App 里跑过一轮后才会更新。
+ */
+export function latestRateLimits(root = sessionsDir()): RateLimitsSnapshot | null {
+  try {
+    const files = listRolloutFiles(root)
+      .slice(0, 500)
+      .map((f) => ({ f, mtime: fileMtime(f) }))
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, 20);
+    let best: RateLimitsSnapshot | null = null;
+    let bestAt = -1;
+    for (const { f, mtime } of files) {
+      const snap = rateLimitsFromLines(readLinesFrom(f, 0, 256 * 1024));
+      if (!snap) continue;
+      const at = snap.updatedAt ? Date.parse(snap.updatedAt) : mtime;
+      if (at > bestAt) {
+        best = snap;
+        bestAt = at;
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
+function fileMtime(file: string): number {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 /** 本轮请求次数(每次模型请求落一条 token_count)。 */
 export function countRequests(lines: AnyRecord[]): number {
   let n = 0;

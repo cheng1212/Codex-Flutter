@@ -71,6 +71,23 @@ bool _pinnedOf(Map<String, dynamic> s) {
   return v == 1 || v == true;
 }
 
+/// 会话排序:置顶优先(服务端 listSessions 本就 is_pinned 在前,但 App 若再按
+/// 纯时间重排会把置顶冲掉 —— 置顶只 bump 一次 updated_at,别的会话一更新就沉),
+/// 同组内按所选维度倒序(最近更新 updated_at / 最近创建 created_at)。
+/// 不改入参,返回新列表。
+List<Map<String, dynamic>> sortSessions(
+  List<Map<String, dynamic>> sessions, {
+  required bool byCreated,
+}) {
+  final key = byCreated ? 'created_at' : 'updated_at';
+  return [...sessions]..sort((a, b) {
+      final pa = _pinnedOf(a);
+      final pb = _pinnedOf(b);
+      if (pa != pb) return pa ? -1 : 1;
+      return '${b[key] ?? ''}'.compareTo('${a[key] ?? ''}');
+    });
+}
+
 /// 按维度 + 关键词过滤(标题/预览/项目名/模型包含,大小写不敏感)。
 List<Map<String, dynamic>> filterSessions(
   List<Map<String, dynamic>> sessions, {

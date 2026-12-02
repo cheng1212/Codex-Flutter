@@ -11,6 +11,7 @@ import { readOutputTail } from './backgrounds.js';
 import { listProjects, createProject, renameProject, renameProjectSessions, deleteProjectDir, projectSessionIds } from './projects.js';
 import { listModels, listModelGroups } from './models.js';
 import { normalizePermissionMode, ASK_TIMEOUT_MS } from './protocol/codex-options.js';
+import { latestRateLimits } from './protocol/rollout.js';
 
 // Windows 保留设备名(CON/PRN/AUX/NUL/COM1-9/LPT1-9):做文件名会创建失败或行为诡异
 const WIN_RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
@@ -761,5 +762,11 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
       since = d.toISOString();
     }
     return { range, generatedAt: new Date().toISOString(), ...usageStats(deps.db, since) };
+  });
+
+  // 剩余额度:最近一次 Codex 请求写进 rollout 的 rate_limits 快照(5 小时/7 天窗口)。
+  // 无数据(还没跑过/读不到)返回空 windows,App 显示如实空态,不报错。
+  app.get('/api/rate-limits', async () => {
+    return latestRateLimits() ?? { planType: null, updatedAt: null, windows: [] };
   });
 }

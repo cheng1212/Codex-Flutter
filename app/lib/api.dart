@@ -156,6 +156,12 @@ class ZApi {
     return res is Map ? res.cast<String, dynamic>() : null;
   }
 
+  /// 剩余额度快照(5 小时/7 天窗口,服务端读 rollout rate_limits);认不出返回 null。
+  Future<Map<String, dynamic>?> rateLimits() async {
+    final res = await _call('GET', '/api/rate-limits', null);
+    return res is Map ? res.cast<String, dynamic>() : null;
+  }
+
   /// 完整重载:server 从磁盘 CLI 转录补回丢失事件(幂等),返回 {ok, merged}。
   Future<int> reloadSession(String id) async {
     final res = await _call('POST', '/api/sessions/$id/reload', null);

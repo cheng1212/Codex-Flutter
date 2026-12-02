@@ -65,7 +65,10 @@ class _UsagePageState extends State<UsagePage> {
     if (mounted) setState(() {});
   }
 
-  void _load() => app.loadUsageStats(range: _choice.serverRange);
+  void _load() {
+    app.loadUsageStats(range: _choice.serverRange);
+    app.loadRateLimits();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -86,23 +89,30 @@ class _UsagePageState extends State<UsagePage> {
         ],
       ),
       body: view == null
-          ? Center(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.insights_rounded, size: 40, color: ZT.inkFaint),
-                const SizedBox(height: 12),
-                Text(app.usageStatsLoading
-                    ? '统计中…'
-                    : (app.usageStatsError ? '用量数据加载失败,点下方按钮重试' : '暂无用量数据'),
-                    style: TextStyle(fontSize: 13, color: ZT.inkSoft)),
-                const SizedBox(height: 14),
-                BigButton(label: '重新加载', icon: Icons.refresh_rounded, onPressed: app.usageStatsLoading ? null : _load),
-              ]),
-            )
+          ? ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
+              _quotaCard(),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.only(top: 60),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.insights_rounded, size: 40, color: ZT.inkFaint),
+                  const SizedBox(height: 12),
+                  Text(app.usageStatsLoading
+                      ? '统计中…'
+                      : (app.usageStatsError ? '用量数据加载失败,点下方按钮重试' : '暂无用量数据'),
+                      style: TextStyle(fontSize: 13, color: ZT.inkSoft)),
+                  const SizedBox(height: 14),
+                  BigButton(label: '重新加载', icon: Icons.refresh_rounded, onPressed: app.usageStatsLoading ? null : _load),
+                ]),
+              ),
+            ])
           : RefreshIndicator(
               color: ZT.primary,
               backgroundColor: ZT.surface,
               onRefresh: () async => _load(),
               child: ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
+                _quotaCard(),
+                const SizedBox(height: 12),
                 _rangeCard(),
                 const SizedBox(height: 12),
                 _modelFilterCard(),
@@ -115,6 +125,99 @@ class _UsagePageState extends State<UsagePage> {
               ]),
             ),
     );
+  }
+
+  // -------------------------------------------------------------- 剩余额度
+
+  /// 窗口标签:windowMinutes 是数据(300=5 小时、10080=7 天),其它按时长生成。
+  String _windowLabel(int minutes) {
+    if (minutes == 300) return '5小时';
+    if (minutes == 10080) return '7天';
+    if (minutes % 1440 == 0) return '${minutes ~/ 1440}天';
+    if (minutes % 60 == 0) return '${minutes ~/ 60}小时';
+    return '$minutes分钟';
+  }
+
+  String _resetLabel(Object? iso) {
+    final d = DateTime.tryParse('${iso ?? ''}')?.toLocal();
+    if (d == null) return '';
+    final hh = d.hour.toString().padLeft(2, '0');
+    final mm = d.minute.toString().padLeft(2, '0');
+    return '${d.month}月${d.day}日 $hh:$mm 重置';
+  }
+
+  /// 剩余额度卡:数据源是服务端读 rollout 的 rate_limits 快照(最近一次
+  /// Codex 请求后的数值,不是实时查询)。无数据如实空态,不编造百分比。
+  Widget _quotaCard() {
+    final raw = app.rateLimits;
+    final windows = <Map<String, dynamic>>[
+      if (raw?['windows'] is List)
+        for (final w in raw!['windows'] as List)
+          if (w is Map) w.cast<String, dynamic>(),
+    ];
+    final plan = '${raw?['planType'] ?? ''}';
+    final updated = _shortTime('${raw?['updatedAt'] ?? ''}');
+    return HardCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(Icons.battery_charging_full_rounded, size: 16, color: ZT.primary),
+          const SizedBox(width: 7),
+          const Text('剩余额度', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          const Spacer(),
+          if (app.rateLimitsLoading)
+            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+        ]),
+        const SizedBox(height: 10),
+        if (windows.isEmpty)
+          Text('暂无额度数据(电脑端 Codex 跑过一轮后会出现)',
+              style: TextStyle(fontSize: 12, color: ZT.inkFaint))
+        else ...[
+          for (var i = 0; i < windows.length; i++) ...[
+            _quotaRow(windows[i]),
+            if (i != windows.length - 1) const SizedBox(height: 12),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            [
+              if (updated.isNotEmpty) '数据截至 $updated',
+              if (plan.isNotEmpty) '套餐 $plan',
+            ].join(' · '),
+            style: TextStyle(fontSize: 12, color: ZT.inkFaint),
+          ),
+        ],
+      ]),
+    );
+  }
+
+  Widget _quotaRow(Map<String, dynamic> w) {
+    final minutes = (w['windowMinutes'] as num?)?.toInt() ?? 0;
+    final remaining = ((w['remainingPercent'] as num?)?.toDouble() ?? 0).clamp(0.0, 100.0);
+    final reset = _resetLabel(w['resetsAt']);
+    // 剩余越少越警示:>30 品牌橙,10–30 琥珀(lemon 深字),≤10 红
+    final barColor = remaining <= 10 ? ZT.rose : (remaining <= 30 ? ZT.lemon : ZT.primary);
+    final pct = remaining == remaining.roundToDouble()
+        ? '${remaining.toInt()}%'
+        : '${remaining.toStringAsFixed(1)}%';
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Text('${_windowLabel(minutes)}剩余',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: ZT.ink)),
+        const SizedBox(width: 8),
+        Text(pct, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ZT.ink)),
+        const Spacer(),
+        if (reset.isNotEmpty) Text(reset, style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+      ]),
+      const SizedBox(height: 6),
+      Container(
+        height: 6,
+        decoration: BoxDecoration(color: ZT.line, borderRadius: BorderRadius.circular(99)),
+        alignment: Alignment.centerLeft,
+        child: FractionallySizedBox(
+          widthFactor: remaining / 100,
+          child: Container(decoration: BoxDecoration(color: barColor, borderRadius: BorderRadius.circular(99))),
+        ),
+      ),
+    ]);
   }
 
   // -------------------------------------------------------------- 时间范围

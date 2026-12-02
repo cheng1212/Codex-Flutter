@@ -879,6 +879,23 @@ class ZApp extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- 剩余额度(/api/rate-limits,rollout rate_limits 快照) ----
+  Map<String, dynamic>? rateLimits; // 原始快照 {planType, updatedAt, windows:[...]}
+  bool rateLimitsLoading = false;
+
+  /// 拉剩余额度;失败保留旧值(没有旧值就是空态),不打扰用量页其余部分。
+  Future<void> loadRateLimits() async {
+    rateLimitsLoading = true;
+    notifyListeners();
+    try {
+      rateLimits = await _api.rateLimits() ?? rateLimits;
+    } on Object {
+      // 旧服务端没有这个接口/断线:保留旧值,页面按空态如实显示
+    }
+    rateLimitsLoading = false;
+    notifyListeners();
+  }
+
   // ---------------------------------------------------------------- 分块上传 v1
 
   static const _kUploadTasks = 'zcode.uploadTasks.v1';

@@ -395,14 +395,8 @@ class _SessionsPageState extends State<SessionsPage> {
   // ---------------------------------------------------------------- helpers
 
   List<Map<String, dynamic>> _visibleSessions() {
-    final raw = app.sessions;
-    final sorted = [...raw];
-    sorted.sort((a, b) {
-      if (_sort == _kSortCreated) {
-        return '${b['created_at'] ?? ''}'.compareTo('${a['created_at'] ?? ''}');
-      }
-      return '${b['updated_at'] ?? ''}'.compareTo('${a['updated_at'] ?? ''}');
-    });
+    // 置顶优先,不能只按时间排(会把服务端 is_pinned 顺序冲掉,置顶等于没置)
+    final sorted = sortSessions(app.sessions, byCreated: _sort == _kSortCreated);
     return filterSessions(sorted, filter: _filter, query: _query, project: _project);
   }
 

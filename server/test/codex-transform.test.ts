@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ThreadEvent } from '@openai/codex-sdk';
 import { CodexTurnMapper, unwrapShellCommand, todoItemsToPlan, usageDelta, isNoiseMessage } from '../src/protocol/codex-transform.js';
-import { cleanExecOutput, findDenials, patchFiles, pickPatchFor, looksDenied, lastTokenInfo } from '../src/protocol/rollout.js';
+import { cleanExecOutput, findDenials, patchFiles, pickPatchFor, looksDenied, lastTokenInfo, rateLimitsFromLines, latestRateLimits } from '../src/protocol/rollout.js';
 import type { ProtocolEvent } from '../src/protocol/types.js';
 
 const run = (events: unknown[], opts: Partial<ConstructorParameters<typeof CodexTurnMapper>[0]> = {}) => {
@@ -177,5 +177,49 @@ describe('辅助函数', () => {
       { type: 'event_msg', payload: { type: 'token_count', info: null } },
     ]);
     expect(info).toMatchObject({ contextWindow: 258400, total: { input_tokens: 6000 }, last: { input_tokens: 1000 } });
+  });
+
+  it('rateLimitsFromLines:primary 5h + secondary 7d,剩余=100-已用', () => {
+    const snap = rateLimitsFromLines([
+      { timestamp: '2026-12-02T10:00:00.000Z', type: 'event_msg', payload: { type: 'token_count', info: {}, rate_limits: { limit_id: 'codex', primary: { used_percent: 41, window_minutes: 300, resets_at: 1792171200 }, secondary: { used_percent: 12.5, window_minutes: 10080, resets_at: 1792600000 }, plan_type: 'plus' } } },
+    ]);
+    expect(snap).toEqual({
+      planType: 'plus',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+      windows: [
+        { windowMinutes: 300, usedPercent: 41, remainingPercent: 59, resetsAt: new Date(1792171200 * 1000).toISOString() },
+        { windowMinutes: 10080, usedPercent: 12.5, remainingPercent: 87.5, resetsAt: new Date(1792600000 * 1000).toISOString() },
+      ],
+    });
+  });
+
+  it('rateLimitsFromLines:secondary null / primary 就是 10080 时只给一个 7 天窗口', () => {
+    const snap = rateLimitsFromLines([
+      { type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 87, window_minutes: 10080, resets_at: 1788160471 }, secondary: null, plan_type: 'prolite' } } },
+    ]);
+    expect(snap?.planType).toBe('prolite');
+    expect(snap?.updatedAt).toBeNull();
+    expect(snap?.windows).toEqual([
+      { windowMinutes: 10080, usedPercent: 87, remainingPercent: 13, resetsAt: new Date(1788160471 * 1000).toISOString() },
+    ]);
+  });
+
+  it('rateLimitsFromLines:取最后一个带 rate_limits 的,无数据/坏数据返回 null', () => {
+    expect(rateLimitsFromLines([])).toBeNull();
+    expect(rateLimitsFromLines([{ type: 'event_msg', payload: { type: 'token_count', info: {} } }])).toBeNull();
+    expect(rateLimitsFromLines([
+      { type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: null, secondary: null } } },
+    ])).toBeNull();
+    const snap = rateLimitsFromLines([
+      { timestamp: '2026-12-02T09:00:00.000Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 10, window_minutes: 300, resets_at: 1792171200 } } } },
+      { timestamp: '2026-12-02T10:00:00.000Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 20, window_minutes: 300, resets_at: 1792171200 } } } },
+      { type: 'event_msg', payload: { type: 'token_count', info: null } },
+    ]);
+    expect(snap?.windows[0].remainingPercent).toBe(80);
+    expect(snap?.updatedAt).toBe('2026-12-02T10:00:00.000Z');
+  });
+
+  it('latestRateLimits:目录不存在降级 null', () => {
+    expect(latestRateLimits('/nonexistent-codex-sessions-dir')).toBeNull();
   });
 });
