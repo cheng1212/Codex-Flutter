@@ -473,8 +473,9 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
       for (const client of wss.clients) {
         const c = client as StateWs;
         if (!c.authed || c.readyState !== c.OPEN) continue;
-        // 有归属就只发给订阅者;没有归属(PC CloudCLI 直用中转模型)广播,各端自行取舍
-        if (sessionId && !c.subs?.has(sessionId)) continue;
+        // 会话列表变更只发失效信号，所有已认证设备都需要重新拉列表。
+        // 内容事件仍按会话订阅隔离。
+        if (payload.kind !== 'sessions_dirty' && sessionId && !c.subs?.has(sessionId)) continue;
         try {
           c.send(data);
         } catch {

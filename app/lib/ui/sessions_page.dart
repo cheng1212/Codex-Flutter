@@ -173,6 +173,10 @@ class _SessionsPageState extends State<SessionsPage> {
 
   void _onApp() {
     if (!mounted) return;
+    if (_picking) {
+      final visible = _visibleSessions().map((row) => row['id'].toString()).toSet();
+      _picked.retainAll(visible);
+    }
     // 重启回执走两段状态机:先等连接断(证明 server 真的在重启),再等重连成功。
     // 只看"是否已连接"会在请求刚发出、WS 还没断的那一帧就误报"已恢复"。
     if (_restartPhase == 1 && !app.linked) {
@@ -491,21 +495,10 @@ class _SessionsPageState extends State<SessionsPage> {
         ]),
       ),
       actions: [
-        TextButton(
-          onPressed: _newSession,
-          child: Text('新建',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.primaryText)),
-        ),
         IconButton(
           tooltip: '批量管理',
           icon: const Icon(Icons.checklist_rounded, size: 21),
           onPressed: () => _enterPicking(),
-        ),
-        IconButton(
-          tooltip: '设置',
-          // 设置唯一入口:跳到「我的」Tab(独立设置弹层已删除,见 app_shell)。
-          onPressed: widget.onOpenMine,
-          icon: const Icon(Icons.settings_outlined, size: 20),
         ),
         const SizedBox(width: 4),
       ],
@@ -514,7 +507,7 @@ class _SessionsPageState extends State<SessionsPage> {
 
   AppBar _pickingAppBar() {
     final all = _visibleSessions();
-    final allPicked = all.isNotEmpty && _picked.length >= all.length;
+    final allPicked = all.isNotEmpty && all.every((row) => _picked.contains(row['id'].toString()));
     return AppBar(
       leading: IconButton(
         tooltip: '退出批量管理',
@@ -564,6 +557,7 @@ class _SessionsPageState extends State<SessionsPage> {
   /// 批量置顶/归档:目标态按已选项推断(全已置顶=取消置顶,否则置顶;归档同理)。
   Future<void> _batchPatch({bool? isPinned, bool? archived}) async {
     final ids = _picked.toList();
+    if (ids.isEmpty) return;
     var failed = 0;
     for (final id in ids) {
       try {
@@ -581,6 +575,7 @@ class _SessionsPageState extends State<SessionsPage> {
 
   Future<void> _batchDelete() async {
     final ids = _picked.toList();
+    if (ids.isEmpty) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => zDialog(
@@ -599,8 +594,9 @@ class _SessionsPageState extends State<SessionsPage> {
       ),
     );
     if (ok != true || !mounted) return;
+    late final ({int deleted, List<String> missing}) result;
     try {
-      await app.deleteSessions(ids);
+      result = await app.deleteSessions(ids);
     } on Object catch (e) {
       if (mounted) showToast(context, '批量删除失败: $e');
       return;
@@ -609,7 +605,9 @@ class _SessionsPageState extends State<SessionsPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() => _picked.clear());
     });
-    showToast(context, '已删除 ${ids.length} 个会话');
+    showToast(context, result.missing.isEmpty
+        ? '已删除 ${result.deleted} 个会话'
+        : '已删除 ${result.deleted} 个，另有 ${result.missing.length} 个已不存在');
   }
 
   /// 批量操作条:置顶/归档的目标态按已选项推断,全空时按钮禁用。
@@ -668,12 +666,6 @@ class _SessionsPageState extends State<SessionsPage> {
   String get _projectTitle => switch (_project) {
         kUncategorizedProject => '未分类',
         null => '全部会话',
-        _ => _project!,
-      };
-
-  String get _projectChipLabel => switch (_project) {
-        kUncategorizedProject => '未分类',
-        null => '项目',
         _ => _project!,
       };
 
@@ -784,18 +776,14 @@ class _SessionsPageState extends State<SessionsPage> {
           ]),
         ),
       ),
-      floatingActionButton: SizedBox(
-        width: 56,
-        height: 56,
-        child: FloatingActionButton(
-          backgroundColor: ZT.primary,
-          foregroundColor: Colors.white,
-          shape: const CircleBorder(),
-          elevation: 3,
-          highlightElevation: 1,
-          onPressed: _newSession,
-          child: const Icon(Icons.add_rounded, size: 26),
-        ),
+      floatingActionButton: _picking ? null : FloatingActionButton.extended(
+        backgroundColor: ZT.primary,
+        foregroundColor: ZT.onInk,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        onPressed: _newSession,
+        icon: const Icon(Icons.add_rounded, size: 22),
+        label: const Text('新建会话'),
       ),
       body: Column(children: [
         if (!app.linked) _linkStrip(),
@@ -854,7 +842,6 @@ class _SessionsPageState extends State<SessionsPage> {
               const SizedBox(width: 8),
               _chip('归档', SessionFilter.archived),
               const SizedBox(width: 8),
-              _chip(_projectChipLabel, SessionFilter.project),
               const SizedBox(width: 6),
               InkWell(
                 borderRadius: BorderRadius.circular(999),
@@ -1447,103 +1434,93 @@ class _SessionsPageState extends State<SessionsPage> {
 
   Widget _sessionCard(Map<String, dynamic> s) {
     final pinned = (s['is_pinned'] ?? 0) == 1 || s['is_pinned'] == true;
-    final id = '${s['id']}';
-    final checked = _picked.contains(id);
+    final id = s['id'].toString();
+    final selected = _picking && _picked.contains(id);
+    final awaiting = s['awaitingApproval'] == true;
     final badge = statusBadgeOf(s);
+    // 常规已完成、已结束不重复着色；需处理的状态用文字和色点提示。
+    final liveBadge = badge != null &&
+        {'running', 'paused', 'failed'}.contains(badge.kind) ? badge : null;
     final preview = _previewOf(s);
-    final model = '${s['model'] ?? ''}';
-    final project = '${s['project'] ?? ''}';
-    final cronIso = _cronNext['${s['id']}'];
-    final totalTokens = (fieldOf(s, ['totalTokens', 'total_tokens']) as num?)?.toInt() ?? 0;
-    // 选中态(批量模式):品牌描边 + 淡橘底;平时 1.2px 细框、无硬阴影。
-    final selected = _picking && checked;
-
+    final rawModel = (s['model'] ?? '').toString().trim();
+    final model = rawModel.isEmpty || rawModel == 'default' ? '默认模型' : rawModel;
+    final mode = normalizePermissionMode(s['permissionMode'] ?? s['permission_mode']);
+    final modeLabel = permissionModeLabel(mode, engine: engineOf(s));
+    final project = (s['project'] ?? '').toString().trim();
+    final cronIso = _cronNext[id];
+    final meta = [if (project.isNotEmpty) project, model].join(' · ');
+    final radius = BorderRadius.circular(16);
     return Material(
-      color: Colors.transparent,
-      child: Ink(
-        decoration: ShapeDecoration(
-          color: selected ? ZT.primaryTint : ZT.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ZT.radiusCard),
-            side: BorderSide(
-                width: selected ? 1.2 : 1, color: selected ? ZT.primary : ZT.edge),
-          ),
-        ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(ZT.radiusCard),
-          onTap: () => _picking ? _togglePick(id) : _openChat(s),
-          // 长按任意卡片进入批量管理并选中它(批量入口的 discoverable 路径)
-          onLongPress: _picking ? null : () => _enterPicking(id),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                if (_picking) ...[
-                  Icon(checked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                      size: 20, color: checked ? ZT.primary : ZT.inkSoft),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: Text('${s['title'] ?? '未命名会话'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
-                ),
-                // Token 总量:标题行右侧小字,不再占一个 pill
-                if (totalTokens > 0) ...[
-                  const SizedBox(width: 8),
-                  Icon(Icons.bolt_rounded, size: 15, color: ZT.lemon),
-                  const SizedBox(width: 2),
-                  Text(fmtTokens(totalTokens),
-                      style: TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w500, color: ZT.inkSoft)),
-                ],
-                if (pinned) ...[
-                  const SizedBox(width: 6),
-                  Icon(Icons.push_pin_rounded, size: 14, color: ZT.primaryText),
-                ],
-                if (!_picking)
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                    icon: Icon(Icons.more_vert_rounded, size: 20, color: ZT.inkSoft),
-                    onPressed: () => _sessionMenu(s),
-                  ),
-              ]),
-              if (preview.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(preview,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, height: 1.4, color: ZT.inkSoft)),
-              ],
-              const SizedBox(height: 10),
-              // pills 只留 4 类:状态(含定时倒计时)/模型/项目/时间。
-              // 标签仅在按标签筛选时才出现(目前没有标签筛选入口,故默认不显示);
-              // 来源「本地」不再占 pill。
-              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Expanded(
-                  child: Wrap(spacing: 6, runSpacing: 4, children: [
-                    if (badge != null)
-                      cronIso == null
-                          ? _pill(badge.label, badge.kind)
-                          : Tooltip(
-                              message: cronNextLabel(cronIso, DateTime.now()),
-                              child: _pill(
-                                  '${badge.label} · ⏰ ${_cronCountdown(cronIso)}', badge.kind),
-                            ),
-                    _pill(engineLabel(engineOf(s)), 'engine', maxWidth: 84),
-                    if (model.isNotEmpty) _pill(model, 'model', maxWidth: 120),
-                    if (project.isNotEmpty) _pill(project, 'project', maxWidth: 96),
-                  ]),
-                ),
+      color: selected ? ZT.primaryTint : ZT.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(color: selected ? ZT.primaryBorder : ZT.edge),
+      ),
+      child: InkWell(
+        borderRadius: radius,
+        onTap: () => _picking ? _togglePick(id) : _openChat(s),
+        onLongPress: _picking ? null : () => _enterPicking(id),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 3, 10, 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              if (_picking) ...[
+                Icon(selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                    size: 19, color: selected ? ZT.primary : ZT.inkSoft),
+                const SizedBox(width: 8),
+              ] else if (pinned) ...[
+                Icon(Icons.push_pin_rounded, size: 13, color: ZT.inkSoft),
                 const SizedBox(width: 6),
-                Text(_timeLabel(s),
-                    style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-              ]),
+              ],
+              Expanded(
+                child: Text('${s['title'] ?? '未命名会话'}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ZT.ink)),
+              ),
+              const SizedBox(width: 8),
+              Text(_timeLabel(s),
+                  style: TextStyle(fontSize: 11, color: ZT.inkSoft)),
+              if (!_picking)
+                IconButton(
+                  tooltip: '会话操作',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 42, minHeight: 44),
+                  icon: Icon(Icons.more_vert_rounded, size: 18, color: ZT.inkSoft),
+                  onPressed: () => _sessionMenu(s),
+                )
+              else
+                const SizedBox(height: 37),
             ]),
-          ),
+            Row(children: [
+              Expanded(
+                child: Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
+              ),
+              const SizedBox(width: 8),
+              Text(modeLabel, maxLines: 1,
+                  style: TextStyle(fontSize: 11,
+                      fontWeight: mode == 'default' ? FontWeight.w400 : FontWeight.w700,
+                      color: mode == 'default' ? ZT.inkSoft : ZT.lemonText)),
+            ]),
+            if (awaiting || liveBadge != null || cronIso != null || preview.isNotEmpty) ...[
+              const SizedBox(height: 7),
+              Row(children: [
+                if (awaiting)
+                  _pill('待确认', 'paused', maxWidth: 80)
+                else if (liveBadge != null)
+                  _pill(liveBadge.label, liveBadge.kind, maxWidth: 80)
+                else if (cronIso != null)
+                  Tooltip(message: cronNextLabel(cronIso, DateTime.now()),
+                      child: _pill(_cronCountdown(cronIso), 'cron', maxWidth: 88)),
+                if (preview.isNotEmpty) ...[
+                  if (awaiting || liveBadge != null || cronIso != null) const SizedBox(width: 8),
+                  Expanded(child: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: ZT.inkSoft))),
+                ],
+              ]),
+            ],
+          ]),
         ),
       ),
     );

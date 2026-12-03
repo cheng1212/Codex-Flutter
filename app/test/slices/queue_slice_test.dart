@@ -22,9 +22,9 @@ void main() {
       expect(slice.queueOf('s1').map((m) => m.text), ['A', 'B']);
     });
 
-    test('currentSessionId 为 null 时入队返回 queued 但不落盘', () {
+    test('currentSessionId 为 null 时拒绝入队且不落盘', () {
       sessionId = null;
-      expect(slice.enqueue('漂浮消息'), 'queued');
+      expect(slice.enqueue('漂浮消息'), 'session-changed');
       expect(slice.queueOf('s1'), isEmpty);
       expect(changes, 0);
     });

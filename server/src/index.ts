@@ -124,21 +124,19 @@ const app = await buildApp({
     }
     if (sessionIds.length === 0) gateway.notify({ kind: 'sessions_dirty', sessionId: null });
   },
-  // 真热切换:PATCH 落库后,有活着的 CLI 实例就现场设;没有则等下一条 send。
+  // REST 持久化后的列表失效通知与运行时是否存在无关。
+  onSessionsChanged: () => { gateway.notify({ kind: 'sessions_dirty' }); },
   onSessionPatched(sessionId, patch) {
     const runtime = runtimeOf(sessionId);
-    if (!runtime) return;
-    const ctx = refreshCfg(sessionId);
-    if (ctx) {
-      // PATCH 只改模型/模式:不带 thinkingLevel 键,保留本会话当前的推理强度
-      const { thinkingLevel: _keep, ...cfg } = ctx.cfg;
-      runtime.update(cfg);
+    if (runtime && (patch.model !== undefined || patch.permissionMode !== undefined || patch.cwd !== undefined)) {
+      const ctx = refreshCfg(sessionId);
+      if (ctx) {
+        const { thinkingLevel: _keep, ...cfg } = ctx.cfg;
+        runtime.update(cfg);
+      }
+      if (patch.permissionMode !== undefined) void runtime.setPermissionModeLive(patch.permissionMode);
+      if (patch.model !== undefined) void runtime.setModelLive(patch.model);
     }
-    if (patch.permissionMode) void runtime.setPermissionModeLive(patch.permissionMode);
-    if (patch.model) void runtime.setModelLive(patch.model);
-    // 置顶/归档/改名等列表属性变更也广播:否则手机置顶后,电脑端列表
-    // 要等下次手动刷新/重连才更新(跨端同步缺口)。sessions_dirty 走
-    // gateway.notify(无 seq 不落库,各端 250ms 防抖拉列表),与开跑/跑完同路。
     gateway.notify({ kind: 'sessions_dirty', sessionId });
   },
   // app 点「重启服务器」:拉起脱离进程树的新实例,再走优雅停机退出。
@@ -222,7 +220,10 @@ const cronScheduler = startCronScheduler(db, (sessionId, prompt) =>
 void (async () => {
   try {
     const sum = importLocalSessions(db);
-    if (sum.imported > 0) console.log(`[codex-flutter-server] imported ${sum.imported} local sessions (${sum.skipped} skipped)`);
+    if (sum.imported > 0) {
+      console.log(`[codex-flutter-server] imported ${sum.imported} local sessions (${sum.skipped} skipped)`);
+      gateway.notify({ kind: 'sessions_dirty' });
+    }
   } catch (error) {
     console.warn('[codex-flutter-server] local session import failed:', error instanceof Error ? error.message : error);
   }

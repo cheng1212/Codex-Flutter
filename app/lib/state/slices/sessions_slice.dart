@@ -24,15 +24,20 @@ class SessionsSlice {
 
   Timer? _dirtyTimer;
   bool _disposed = false;
+  int _loadVersion = 0;
 
   /// 拉取会话列表。[silent] = 后台自动刷新(定时/事件驱动),失败保持静默:
   /// 一次 REST 抖动不该在聊天页顶上弹错误条。
   Future<void> load({bool silent = false}) async {
+    final version = ++_loadVersion;
     try {
-      sessions = await fetchSessions();
+      final rows = await fetchSessions();
+      if (_disposed || version != _loadVersion) return;
+      sessions = rows;
       sessionsLoaded = true;
       onChanged();
     } on Object catch (e) {
+      if (_disposed || version != _loadVersion) return;
       sessionsLoaded = true;
       if (!silent) onError('$e');
       onChanged();
@@ -41,15 +46,21 @@ class SessionsSlice {
 
   /// 手动刷新:把成败**报给调用方**(页面据此给可见反馈——转圈/条数/失败原因)。
   Future<({bool ok, int count, String? error})> refresh() async {
+    final version = ++_loadVersion;
     try {
-      sessions = await fetchSessions();
-      sessionsLoaded = true;
-      onChanged();
-      return (ok: true, count: sessions.length, error: null);
+      final rows = await fetchSessions();
+      if (!_disposed && version == _loadVersion) {
+        sessions = rows;
+        sessionsLoaded = true;
+        onChanged();
+      }
+      return (ok: true, count: rows.length, error: null);
     } on Object catch (e) {
       final msg = '$e';
-      onError(msg);
-      onChanged();
+      if (!_disposed && version == _loadVersion) {
+        onError(msg);
+        onChanged();
+      }
       return (ok: false, count: 0, error: msg);
     }
   }
