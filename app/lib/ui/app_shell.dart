@@ -417,7 +417,7 @@ class _AppShellState extends State<AppShell> {
             ],
             const SizedBox(height: 12),
             Divider(height: 1, color: ZT.line),
-            _row('引擎', 'Codex + OpenCode'),
+            _row('引擎', 'Codex / OpenCode / Claude Code'),
             Divider(height: 1, color: ZT.line),
             _row('会话数', '${app.sessions.length}', big: true),
             Divider(height: 1, color: ZT.line),

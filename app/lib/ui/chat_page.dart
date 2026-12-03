@@ -382,7 +382,7 @@ class _ChatPageState extends State<ChatPage> {
   /// 先不拉,等 _onApp 里行出现再补。只请求一次,失败由选择器打开时重试。
   void _ensureEngineModels() {
     if (_engineModelsRequested || _session == null) return;
-    if (_engine != kEngineOpencode) return;
+    if (isCodex(_engine)) return;
     _engineModelsRequested = true;
     unawaited(app.ensureModels(_engine));
   }
@@ -608,7 +608,7 @@ class _ChatPageState extends State<ChatPage> {
 
   /// 思考等级是 Codex 推理强度;OpenCode 不广告 efforts,发送时不带。
   String? get _effectiveThinking {
-    if (_engine == kEngineOpencode || _thinking == null) return null;
+    if (!supportsThinking(_engine) || _thinking == null) return null;
     final options = thinkingOptionsFor(_model, efforts: effortsOf(app.modelGroupsFor(_engine), _model));
     return options.any((option) => option.$2 == _thinking) ? _thinking : null;
   }
@@ -1099,7 +1099,7 @@ class _ChatPageState extends State<ChatPage> {
     if (picked == null || picked == current) return;
     await app.patchSession(widget.sessionId, permissionMode: picked);
     // 跨会话记忆:下个新建会话自动沿用,不用每次重选「完全访问」
-    await app.rememberPermissionMode(picked);
+    await app.rememberPermissionMode(picked, engine: _engine);
   }
 
   // ---------------------------------------------------------------- 顶栏
@@ -1120,9 +1120,9 @@ class _ChatPageState extends State<ChatPage> {
       onSelected: (v) => unawaited(_onOverflowAction(v)),
       itemBuilder: (ctx) => [
         _overflowItem('refresh', Icons.refresh_rounded,
-            _engine == kEngineOpencode ? '刷新会话记录' : '刷新(全量重载)'),
+            isCodex(_engine) ? '刷新(全量重载)' : '刷新会话记录'),
         _overflowItem('export', Icons.ios_share_rounded, '导出会话'),
-        if (_engine != kEngineOpencode)
+        if (isCodex(_engine))
           _overflowItem('compress', Icons.compress_rounded, '压缩上下文'),
         _overflowItem('settings', Icons.settings_outlined, '会话设置'),
         _overflowItem('usage', Icons.query_stats_rounded, '用量信息'),
@@ -1509,7 +1509,7 @@ class _ChatPageState extends State<ChatPage> {
                           ),
                         ]),
                       // —— 压缩上下文:Codex 专属(/compact),OpenCode 不显示 ——
-                      if (_engine != kEngineOpencode)
+                      if (isCodex(_engine))
                       _usageSection('压缩上下文', [
                         Text('压缩会把前面的对话总结成摘要,腾出空间继续干活。摘要会替代原文进入后续上下文,细节可能丢失。',
                             style: TextStyle(fontSize: 12, height: 1.5, color: ZT.inkSoft)),
@@ -3488,7 +3488,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final isOc = widget.engine == kEngineOpencode;
+    final hasThinking = supportsThinking(widget.engine);
     final options = thinkingOptionsFor(_model, efforts: effortsOf(widget.groups, _model));
     // 换了模型后原档位不在新选项里 → 回落默认
     final selected = options.any((o) => o.$2 == _thinking) ? _thinking : null;
@@ -3520,8 +3520,8 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
             }),
           ),
         ),
-        // 思考等级 = Codex 推理强度;OpenCode 不显示、不发送。
-        if (!isOc) ...[
+        // Codex 与 Claude 使用自身模型的推理选项；OpenCode 不显示。
+        if (hasThinking) ...[
         const SizedBox(height: 10),
         Row(children: [
           Icon(Icons.psychology_alt_rounded, size: 15, color: ZT.grape),
@@ -3545,7 +3545,7 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
           label: '完成',
           icon: Icons.check_rounded,
           onPressed: () =>
-              Navigator.pop(context, (_model, isOc ? null : _thinking)),
+              Navigator.pop(context, (_model, hasThinking ? selected : null)),
         ),
       ],
     );
@@ -3635,9 +3635,7 @@ class _ModelGroupPickerState extends State<_ModelGroupPicker> {
             ? Padding(
                 padding: const EdgeInsets.symmetric(vertical: 18),
                 child: Text(
-                    widget.engine == kEngineOpencode
-                        ? 'OpenCode 模型列表为空(请确认服务器电脑已安装并登录 OpenCode CLI)'
-                        : '模型列表为空(后端 /api/models/grouped 没拉到)',
+                    '${engineLabel(widget.engine)} 模型列表为空，请检查服务端连接和登录设置。',
                     style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
               )
             : ListView(shrinkWrap: true, children: [
