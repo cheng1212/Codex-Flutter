@@ -117,6 +117,8 @@ void main() {
       expect(find.text('新建会话'), findsNothing);
       expect(find.text('修bug'), findsNothing);
       expect(engineChanges, isEmpty);
+      await tester.ensureVisible(find.text('Codex'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Codex'));
       await tester.pumpAndSettle();
       expect(find.text('修bug'), findsOneWidget);
