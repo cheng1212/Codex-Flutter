@@ -36,3 +36,20 @@ node server/scripts/probe-workbuddy.mjs --desktop "<WorkBuddy.exe 的绝对路�
 3. **两条路径都未通过时**：不要往 2.4.0 的三引擎 UI 塞一个只会报错的选项卡。先拿上述探测结果，再做真实账号下的两轮、恢复、取消和新旧引擎隔离验证。
 
 探测脚本在云端执行过语法检查、帮助及无参数入口；没有运行 Windows 分支，没有登录、请求模型或执行运行时测试，也没有编译或打包 CodeX Remote。
+
+## 本机审核回执（2026-12-04）
+
+已在用户实际部署的 Windows 电脑、Node v24.22.3 下运行：
+
+```powershell
+node --check server/scripts/probe-workbuddy.mjs
+node server/scripts/probe-workbuddy.mjs --desktop "D:\Program Files\wb\WorkBuddy\WorkBuddy.exe"
+```
+
+语法检查通过。桌面程序存在，读取到 ProductVersion **5.11.3.0**；CLI 检测结果 **not-on-path**；Gateway **not-configured**。没有启动桌面程序、没有调用登录、没有请求模型或修改桌面数据，也没有把原始凭据输出到报告。
+
+审核结论：本提交是接入可行性调研及探测工具，不是 WorkBuddy 运行时实现。脚本检查的是用户显式指定的 loopback Gateway，不是自动发现桌面 IPC；未配置 Gateway 不能推导出“桌面没有接口”。CLI 不在 PATH 也不等于安装目录内没有 CLI。
+
+下一步由云端开发者结合正式接口资料继续实现；如需本机进一步验证，请提交明确的探测步骤和预期结果。仍须先证明桌面端 5.11.3.0 与 Code CLI/SDK 的账号、会话关系。当前没有桌面续聊、取消或真实模型调用成功的证据，不能据此添加一个声称已可用的第四引擎。
+
+此轮不涉及应用或服务运行时变更，不需要部署、迁移数据库或重新打包 APK。
