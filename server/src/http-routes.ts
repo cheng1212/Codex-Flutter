@@ -9,7 +9,9 @@ import { nextFire } from './cron.js';
 import { importLocalSessions, reloadSessionTranscript, listSubagents, readSubagentTranscript, subagentCounts, isTranscriptActive } from './local-sessions.js';
 import { readOutputTail } from './backgrounds.js';
 import { listProjects, createProject, renameProject, renameProjectSessions, deleteProjectDir, projectSessionIds } from './projects.js';
-import { listModels, listModelGroups } from './models.js';
+import { listModels, listModelGroups, OpenCodeModelCatalog } from './models.js';
+import { isEngine, parseEngineQuery } from './engine.js';
+import { deleteOpenCodeProviderSession, type OpenCodeCaptureRunner } from './opencode/cli.js';
 import { normalizePermissionMode, ASK_TIMEOUT_MS } from './protocol/codex-options.js';
 import { latestRateLimits } from './protocol/rollout.js';
 
@@ -465,9 +467,23 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
   timer.unref?.();
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string; opencodeRunner?: OpenCodeCaptureRunner; deleteOpenCodeSession?: (providerSessionId: string) => Promise<unknown> | unknown }): void {
   const dataDir = deps.dataDir ?? path.join(os.tmpdir(), 'codex-flutter-upload-tmp');
   registerUploadRoutes(app, { db: deps.db, projectsRoot: deps.projectsRoot, dataDir });
+  // OpenCode 模型探针:每进程一份短缓存目录;runner 可注入(测试不碰真 CLI)
+  const openCodeCatalog = new OpenCodeModelCatalog({ runner: deps.opencodeRunner });
+  // 删 OpenCode 会话时 best-effort 删 provider 会话:fire-and-forget,
+  // CLI 缺失/子命令不存在/超时都吞掉,绝不阻塞或弄失败 App 侧删除。
+  const scheduleOpenCodeDelete = (row: { engine?: string; provider_session_id?: string | null } | undefined) => {
+    if (!row || row.engine !== 'opencode' || !row.provider_session_id) return;
+    const providerId = row.provider_session_id;
+    try {
+      const r = deps.deleteOpenCodeSession
+        ? deps.deleteOpenCodeSession(providerId)
+        : deleteOpenCodeProviderSession(providerId, deps.opencodeRunner);
+      void Promise.resolve(r).catch(() => {});
+    } catch { /* best-effort */ }
+  };
   // 自我重启:先回 202(客户端拿得到响应),再由 index 侧延迟拉起新实例并退出。
   // 重启会掐断本进程所有 WS/在跑回合 —— app 端会看到连接断几秒后自动重连。
   app.post('/api/server/restart', async (_req, reply) => {
@@ -517,44 +533,79 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const running = ids.filter((id) => deps.isRunning?.(id));
     if (running.length) return reply.code(409).send({ error: `项目下有 ${running.length} 个会话正在运行,先停止再操作` });
     for (const id of ids) {
+      const row = getSession(deps.db, id);
       deps.onSessionDeleted?.(id); // 先中止 runtime/清 registry,防幽灵事件继续落库
       deleteSessionUploadFiles(deps.db, dataDir, id, path.join(root, name), deps.projectsRoot);
-      deleteSession(deps.db, id);
+      if (deleteSession(deps.db, id)) scheduleOpenCodeDelete(row);
     }
     const r = deleteProjectDir(root, name);
     if (!r.ok) return reply.code(400).send({ error: r.error ?? '删除失败' });
     return { ok: true, removed: ids.length };
   });
 
-  app.get('/api/models', async () => listModels(deps.routesPath));
+  // 模型目录按引擎:?engine= 缺省 codex(旧客户端兼容),非法值 400 不猜。
+  // OpenCode 返回 string[](默认在首位);分组带 available/error/version 元数据。
+  app.get('/api/models', async (req, reply) => {
+    const engine = parseEngineQuery((req.query as { engine?: string }).engine);
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    if (engine === 'opencode') {
+      const r = await openCodeCatalog.get();
+      const ids: string[] = [];
+      for (const g of r.groups) for (const m of g.models) if (!ids.includes(m.id)) ids.push(m.id);
+      return ids;
+    }
+    return listModels(deps.routesPath);
+  });
 
-  // 分组模型:一级 默认/OpenAI 官方/自定义路由供应商;每个模型带 efforts(推理强度可选值)
-  app.get('/api/models/grouped', async () => ({ groups: listModelGroups(deps.routesPath) }));
+  // 分组模型:Codex 一级 默认/OpenAI 官方/自定义路由供应商(带 efforts);
+  // OpenCode 按 provider 分组(条目无 efforts)。两者都带 engine/available。
+  app.get('/api/models/grouped', async (req, reply) => {
+    const engine = parseEngineQuery((req.query as { engine?: string }).engine);
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    if (engine === 'opencode') return openCodeCatalog.get();
+    return { groups: listModelGroups(deps.routesPath), engine: 'codex' as const, available: true };
+  });
 
   // 附带 isRunning/awaitingApproval:手机列表标"运行中"/"待确认"徽章;排序本就是 置顶 → 最近更新
   app.get('/api/sessions', async () => {
     const counts = subagentCounts();
     return listSessions(deps.db).map((row) => ({
       ...row,
-      subagentCount: counts.get(String(row.provider_session_id ?? '')) ?? 0,
+      // 子代理计数/转录活跃度是 Codex rollout 概念:OpenCode 行恒 0/false,
+      // 不能拿它的 provider id 去撞 Codex 线程。
+      subagentCount: row.engine === 'codex'
+        ? counts.get(String(row.provider_session_id ?? '')) ?? 0 : 0,
       // 「在跑」有两个来源,缺一不可:
       //  ①本进程 runtime(经本服务发的回合)
       //  ②rollout 最近还在写 = 电脑端 codex CLI 直接在跑这个 local 会话
       //     (这类回合不经本服务,runs 表停在上一轮的 success,只看 ① 会显示"已完成")
       isRunning: (deps.isRunning?.(row.id) ?? false)
-        || isTranscriptActive(row.provider_session_id),
+        || (row.engine === 'codex' && isTranscriptActive(row.provider_session_id)),
       awaitingApproval: deps.isAwaiting?.(row.id) ?? false,
     }));
   });
 
-  app.post('/api/sessions/import-local', async (req) => {
-    const body = (req.body ?? {}) as { sessionsDir?: string; projectsDir?: string };
+  app.post('/api/sessions/import-local', async (req, reply) => {
+    const body = (req.body ?? {}) as { sessionsDir?: string; projectsDir?: string; engine?: string };
+    // 本地导入是 Codex rollout 专属:OpenCode 暂不导入本地旧会话,如实回 0
+    const engine = parseEngineQuery(body.engine ?? (req.query as { engine?: string }).engine);
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    if (engine === 'opencode') return { imported: 0, skipped: 0 };
     return importLocalSessions(deps.db, { sessionsDir: body.sessionsDir ?? body.projectsDir });
   });
 
-  app.post('/api/sessions', async (req) => {
-    const body = (req.body ?? {}) as { title?: string; cwd?: string; model?: string };
-    return createSession(deps.db, body);
+  app.post('/api/sessions', async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // engine 缺省 codex(旧客户端);给了非法值 400,绝不静默建错引擎的会话
+    if (body.engine !== undefined && !isEngine(body.engine)) {
+      return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    }
+    return createSession(deps.db, {
+      title: typeof body.title === 'string' ? body.title : undefined,
+      cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+      model: typeof body.model === 'string' ? body.model : undefined,
+      engine: isEngine(body.engine) ? body.engine : 'codex',
+    });
   });
 
   app.get('/api/sessions/:id', async (req, reply) => {
@@ -567,6 +618,15 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // permissionMode 只认四个模式(旧客户端发来的 acceptEdits/auto 归一成 default),未知值拒收保持原值。
   app.patch('/api/sessions/:id', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
+    // engine 是会话不可变归属:PATCH 想改引擎(或给非法值)直接 400,
+    // 防 Codex 会话被改成 OpenCode 后拿旧 provider id 去 resume(反之亦然)。
+    if (body.engine !== undefined) {
+      const cur = getSession(deps.db, (req.params as { id: string }).id);
+      if (!cur) return reply.code(404).send({ error: 'not found' });
+      if (!isEngine(body.engine) || body.engine !== cur.engine) {
+        return reply.code(400).send({ error: 'engine 不可修改:会话引擎在创建时定死' });
+      }
+    }
     const patch: { title?: string; isPinned?: boolean; providerSessionId?: string; model?: string; permissionMode?: string; cwd?: string; archived?: boolean; tags?: string[] } = {};
     if (typeof body.title === 'string') patch.title = body.title;
     if (body.isPinned !== undefined) patch.isPinned = body.isPinned === true || body.isPinned === 'true';
@@ -693,11 +753,14 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // 幂等删除:会话不存在 = 已删过,照样 {ok:true}。手机端批量循环里重复删不再 404 报错。
   app.delete('/api/sessions/:id', async (req) => {
     const id = (req.params as { id: string }).id;
-    const row = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+    const row = getSession(deps.db, id);
     // 只清本会话自己的上传记录/专属目录,绝不整删共享的 <cwd>/uploads
     deleteSessionUploadFiles(deps.db, dataDir, id, row?.cwd ?? null, deps.projectsRoot);
     const existed = deleteSession(deps.db, id);
-    if (existed) deps.onSessionDeleted?.(id); // 中止 runtime + 清 registry,防幽灵事件落库
+    if (existed) {
+      deps.onSessionDeleted?.(id); // 中止 runtime + 清 registry,防幽灵事件落库
+      scheduleOpenCodeDelete(row);
+    }
     return { ok: true };
   });
 
@@ -706,13 +769,17 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as { ids?: unknown };
     const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean).slice(0, 500) : [];
     const deleted: string[] = [];
+    const deletedRows = new Map<string, ReturnType<typeof getSession>>();
     for (const id of ids) {
-      const row = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+      const row = getSession(deps.db, id);
       if (!row) { deleteSession(deps.db, id); continue; } // 不存在:清孤儿消息,计入 missing
       deleteSessionUploadFiles(deps.db, dataDir, id, row.cwd, deps.projectsRoot);
-      if (deleteSession(deps.db, id)) deleted.push(id);
+      if (deleteSession(deps.db, id)) { deleted.push(id); deletedRows.set(id, row); }
     }
-    for (const id of deleted) deps.onSessionDeleted?.(id);
+    for (const id of deleted) {
+      deps.onSessionDeleted?.(id);
+      scheduleOpenCodeDelete(deletedRows.get(id));
+    }
     return { ok: true, deleted: deleted.length, missing: ids.filter((i) => !deleted.includes(i)) };
   });
 
@@ -758,6 +825,10 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const id = (req.params as { id: string }).id;
     const body = (req.body ?? {}) as { questions?: unknown };
     if (!Array.isArray(body.questions) || body.questions.length === 0) return reply.code(400).send({ error: 'questions 必填' });
+    // 手机桥 MCP 是 Codex 专属:OpenCode 会话不弹问询卡
+    if (getSession(deps.db, id)?.engine === 'opencode') {
+      return reply.code(409).send({ error: 'OpenCode 不支持手机桥问询卡' });
+    }
     if (!deps.askUser || !deps.isRunning?.(id)) return reply.code(409).send({ error: '会话不在运行,无法提问' });
     // 长轮询期间对端断开(codex 被中止/MCP 工具超时杀了桥进程)→ 撤掉手机上的问询卡,
     // 否则卡一直挂着、用户作答也无人接收
@@ -832,7 +903,13 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
 
   // 剩余额度:最近一次 Codex 请求写进 rollout 的 rate_limits 快照(5 小时/7 天窗口)。
   // 无数据(还没跑过/读不到)返回空 windows,App 显示如实空态,不报错。
-  app.get('/api/rate-limits', async () => {
-    return latestRateLimits() ?? { planType: null, updatedAt: null, windows: [] };
+  app.get('/api/rate-limits', async (req, reply) => {
+    const engine = parseEngineQuery((req.query as { engine?: string }).engine);
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    // 剩余额度是 Codex rollout 快照:OpenCode 如实回空窗口,不冒充有额度数据
+    if (engine === 'opencode') {
+      return { planType: null, updatedAt: null, windows: [], engine: 'opencode' as const, available: false };
+    }
+    return { ...(latestRateLimits() ?? { planType: null, updatedAt: null, windows: [] }), engine: 'codex' as const, available: true };
   });
 }

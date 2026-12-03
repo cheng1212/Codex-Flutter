@@ -9,6 +9,7 @@ import { registerHttpRoutes } from './http-routes.js';
 import type { Db } from './db.js';
 import { createAuthThrottle, type AuthThrottle } from './auth-throttle.js';
 import { isWeakToken } from './config.js';
+import type { OpenCodeCaptureRunner } from './opencode/cli.js';
 
 export type AppOptions = {
   token: string;
@@ -49,6 +50,10 @@ export type AppOptions = {
   authThrottle?: AuthThrottle;
   /** 分块上传临时目录根(<dataDir>/upload-tmp):不传则用系统临时目录 */
   dataDir?: string;
+  /** OpenCode CLI 一次性探针(models/--version/session delete):测试注入假件 */
+  opencodeRunner?: OpenCodeCaptureRunner;
+  /** 删 OpenCode provider 会话的 best-effort 钩子:测试注入 */
+  deleteOpenCodeSession?: (providerSessionId: string) => Promise<unknown> | unknown;
 };
 
 // /download 只认安全文件名:杜绝路径穿越(../、反斜杠、隐藏文件)
@@ -167,7 +172,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
   if (opts.db && opts.routesPath) {
-    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, onProjectRenamed: opts.onProjectRenamed, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs });
+    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionPatched: opts.onSessionPatched, onProjectRenamed: opts.onProjectRenamed, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs, opencodeRunner: opts.opencodeRunner, deleteOpenCodeSession: opts.deleteOpenCodeSession });
   }
   if (opts.webDir) {
     // SPA 静态托管:非 /api 的 GET → webDir 下文件,未命中回 index.html(前端路由刷新不 404)。

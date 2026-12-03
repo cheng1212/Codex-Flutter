@@ -12,7 +12,7 @@ import '../debug_log.dart';
 import '../image_echo_map.dart';
 import '../ws.dart';
 import '../notify.dart';
-import '../session_utils.dart' show isCleartextBaseUrl, normalizePermissionMode;
+import '../session_utils.dart' show engineOf, isCleartextBaseUrl, kEngineOpencode, normalizeEngine, normalizePermissionMode;
 import 'reducer.dart';
 import 'slices/chat_slice.dart';
 import 'slices/models_slice.dart';
@@ -242,11 +242,22 @@ class ZApp extends ChangeNotifier {
   late final ModelsSlice modelsSlice = ModelsSlice(
     onChanged: notifyListeners,
     onError: (msg) => error = msg,
-    fetchModels: () => _api.models(),
-    fetchModelGroups: () => _api.modelGroups(),
+    fetchModels: (engine) => _api.models(engine: engine),
+    fetchModelGroups: (engine) => _api.modelGroupsInfo(engine: engine),
   );
   List<String> get models => modelsSlice.models;
   List<Map<String, dynamic>> get modelGroups => modelsSlice.modelGroups;
+
+  /// 按引擎取模型缓存(两份严格隔离,选择器只看自己引擎的那份)。
+  List<String> modelsFor(String engine) => modelsSlice.of(engine).models;
+  List<Map<String, dynamic>> modelGroupsFor(String engine) =>
+      modelsSlice.of(engine).groups;
+  bool modelsLoadedFor(String engine) => modelsSlice.of(engine).loaded;
+  bool modelsAvailableFor(String engine) => modelsSlice.of(engine).available;
+  String? modelsErrorFor(String engine) => modelsSlice.of(engine).error;
+
+  /// OpenCode 懒加载入口:切 Tab / 打开它的会话 / 新建对话框时调。
+  Future<void> ensureModels(String engine) => modelsSlice.ensureLoaded(engine);
   /// 会话列表切片(T4 第三刀):状态在 slice,以下 getter 保持 UI 零改动。
   late final SessionsSlice sessionsSlice = SessionsSlice(
     onChanged: notifyListeners,
@@ -321,6 +332,7 @@ class ZApp extends ChangeNotifier {
     currentSessionId = null;
     chat = const ChatState();
     error = null;
+    modelsSlice.reset(); // 旧服务器的模型缓存不能串到新连接
     _bind();
     unawaited(bootstrap());
   }
@@ -528,7 +540,8 @@ class ZApp extends ChangeNotifier {
   // ---------------------------------------------------------------- 会话
 
   /// 选择器打开时的兜底重拉,成功后刷新状态。
-  Future<List<Map<String, dynamic>>> apiGroups() => modelsSlice.reloadGroups();
+  Future<List<Map<String, dynamic>>> apiGroups({String engine = 'codex'}) =>
+      modelsSlice.reloadGroups(engine: engine);
 
   /// 手动刷新:把成败**报给调用方**(页面据此给可见反馈——转圈/条数/失败原因)。
   Future<({bool ok, int count, String? error})> refreshSessions() async {
@@ -669,8 +682,10 @@ class ZApp extends ChangeNotifier {
   /// 新建会话,建完刷新列表,返回会话行。
   /// 权限模式跨会话记忆:server 端新会话一律 default(工作区沙箱),不记的话
   /// 每开一个新会话都得重选一遍「完全访问」等模式。
-  Future<Map<String, dynamic>> createSession({String? title, String? cwd, String? model}) async {
-    final s = await _api.createSession(title: title, cwd: cwd, model: model);
+  Future<Map<String, dynamic>> createSession({String? title, String? cwd, String? model, String engine = 'codex'}) async {
+    final e = normalizeEngine(engine);
+    final s = await _api.createSession(title: title, cwd: cwd, model: model, engine: e);
+    s['engine'] ??= e; // 旧服务端不回 engine 时按创建意图回填,聊天页身份不串
     final last = await _readLastMode();
     if (last != null && last != 'default') {
       final id = s['id'];
@@ -766,6 +781,13 @@ class ZApp extends ChangeNotifier {
   Future<void> compactContext() async {
     final sid = currentSessionId;
     if (sid == null || compacting) return;
+    // /compact 是 Codex 的指令;OpenCode 会话发过去只会变成一条普通消息。
+    final row = sessions.where((s) => '${s['id']}' == sid).firstOrNull;
+    if (row != null && engineOf(row) == kEngineOpencode) {
+      error = 'OpenCode 会话不支持压缩上下文';
+      notifyListeners();
+      return;
+    }
     if (chat.running) {
       error = '正在回复中,等这一轮结束再压缩上下文';
       notifyListeners();
@@ -785,7 +807,7 @@ class ZApp extends ChangeNotifier {
     Timer(const Duration(seconds: 60), () {
       if (_disposed || !compacting) return;
       compacting = false;
-      error = '压缩没有回应(Codex 可能未能完成压缩)';
+      error = '压缩没有回应,可能未能完成压缩';
       notifyListeners();
     });
   }

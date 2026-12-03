@@ -1,10 +1,15 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { nextFire } from './cron.js';
+import { isEngine, normalizeEngine, type Engine } from './engine.js';
+
+export type { Engine };
 
 export type Db = Database.Database;
 export type SessionRow = {
   id: string; title: string; cwd: string | null; provider_session_id: string | null;
+  /** 引擎归属(不可变):provider_session_id 只在该引擎内有意义 */
+  engine: Engine;
   model: string | null; permission_mode: string; is_pinned: number; source: string;
   created_at: string; updated_at: string;
   /** 列表副标题:最后一条文本消息截 120 字(listSessions 附带,非表列) */
@@ -31,6 +36,7 @@ export function openDb(file: string): Db {
   db.exec(`
     CREATE TABLE IF NOT EXISTS sessions(
       id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT, provider_session_id TEXT,
+      engine TEXT NOT NULL DEFAULT 'codex',
       model TEXT, permission_mode TEXT NOT NULL DEFAULT 'default',
       is_pinned INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'app',
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -88,6 +94,12 @@ export function openDb(file: string): Db {
   if (!sessionCols.some((c) => c.name === 'fork_from')) {
     db.exec('ALTER TABLE sessions ADD COLUMN fork_from TEXT');
   }
+  // 迁移:OpenCode 第二引擎。存量会话一律归 Codex;非法值也归一,
+  // 免得一行坏数据让会话落进没有 runtime 的引擎。
+  if (!sessionCols.some((c) => c.name === 'engine')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN engine TEXT NOT NULL DEFAULT 'codex'");
+  }
+  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine NOT IN ('codex','opencode')");
   // 迁移:Claude-Flutter 时代的 acceptEdits/auto 在 Codex 没有对应物,落库值归一成 default
   db.exec("UPDATE sessions SET permission_mode='default' WHERE permission_mode IN ('acceptEdits','auto')");
   return db;
@@ -97,26 +109,37 @@ const now = () => new Date().toISOString();
 
 export function createSession(
   db: Db,
-  input: { title?: string; cwd?: string; model?: string; source?: 'app' | 'local'; providerSessionId?: string; createdAt?: string; updatedAt?: string; tags?: string[]; forkFrom?: string } = {},
+  input: { title?: string; cwd?: string; model?: string; source?: 'app' | 'local'; providerSessionId?: string; createdAt?: string; updatedAt?: string; tags?: string[]; forkFrom?: string; engine?: Engine } = {},
 ): SessionRow {
+  // API 边界已校验;这里再挡一层,内部调用方传错引擎宁可抛错也不能静默串引擎
+  if (input.engine !== undefined && !isEngine(input.engine)) {
+    throw new Error(`invalid engine: ${String(input.engine)}`);
+  }
   const id = randomUUID();
   const ts = now();
-  db.prepare('INSERT INTO sessions(id,title,cwd,model,source,provider_session_id,created_at,updated_at,tags,fork_from) VALUES(?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO sessions(id,title,cwd,model,source,provider_session_id,created_at,updated_at,tags,fork_from,engine) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
     .run(
       id, input.title?.trim() || '新会话', input.cwd ?? null, input.model ?? null,
       input.source ?? 'app', input.providerSessionId ?? null,
       input.createdAt ?? ts, input.updatedAt ?? ts,
-      JSON.stringify(input.tags ?? []), input.forkFrom ?? null,
+      JSON.stringify(input.tags ?? []), input.forkFrom ?? null, input.engine ?? 'codex',
     );
   return getSession(db, id)!;
 }
 
 export function getSession(db: Db, id: string): SessionRow | undefined {
-  return db.prepare('SELECT * FROM sessions WHERE id=?').get(id) as SessionRow | undefined;
+  const row = db.prepare('SELECT * FROM sessions WHERE id=?').get(id) as SessionRow | undefined;
+  // 契约保证:返回行永远带合法 engine(旧库迁移前/手工改库的坏值归一成 codex)
+  return row ? { ...row, engine: normalizeEngine(row.engine) } : undefined;
 }
 
-export function getSessionByProviderSessionId(db: Db, providerSessionId: string): SessionRow | undefined {
-  return db.prepare('SELECT * FROM sessions WHERE provider_session_id=?').get(providerSessionId) as SessionRow | undefined;
+/** provider id 按引擎作用域查:Codex 导入器只认 Codex 会话,同 id 的 OpenCode 会话不挡导入。 */
+export function getSessionByProviderSessionId(
+  db: Db, providerSessionId: string, engine: Engine = 'codex',
+): SessionRow | undefined {
+  const row = db.prepare('SELECT * FROM sessions WHERE provider_session_id=? AND engine=?')
+    .get(providerSessionId, engine) as SessionRow | undefined;
+  return row ? { ...row, engine: normalizeEngine(row.engine) } : undefined;
 }
 
 export function maxSeq(db: Db, sessionId: string): number {
@@ -186,7 +209,7 @@ export function listSessions(db: Db): SessionListRow[] {
     let tags: unknown = [];
     try { tags = JSON.parse(r.tags ?? '[]'); } catch { tags = []; }
     const { __kind: _k, __content: _c, __meta: _m, ...rest } = r;
-    return { ...rest, last_preview: preview, project, last_status: r.last_status ?? null, tags: tags as string[], totalTokens: tokenTotals.get(r.id) ?? 0 };
+    return { ...rest, engine: normalizeEngine(r.engine), last_preview: preview, project, last_status: r.last_status ?? null, tags: tags as string[], totalTokens: tokenTotals.get(r.id) ?? 0 };
   });
 }
 
@@ -219,7 +242,9 @@ export function deleteSession(db: Db, id: string): boolean {
   const cur = getSession(db, id);
   // 删除的会话在磁盘上的转录文件还在,启动导入器会把它重新导回来。
   // 记墓碑:按 provider_session_id(= 转录文件名)永久拉黑,重启不复活。
-  if (cur?.provider_session_id) {
+  // 墓碑是 Codex 本地导入器的拉黑名单:OpenCode 的 provider id 绝不写进去,
+  // 否则同 id 的 Codex 本地会话会被误杀、永远导不进来。
+  if (cur?.provider_session_id && normalizeEngine(cur.engine) === 'codex') {
     db.prepare('INSERT OR IGNORE INTO session_tombstones(provider_session_id, deleted_at) VALUES(?,?)')
       .run(cur.provider_session_id, now());
   }
@@ -240,6 +265,7 @@ export function buildSessionExport(db: Db, sessionId: string): { filename: strin
   const parts: string[] = [
     `# ${s.title}`,
     '',
+    `- 引擎:${normalizeEngine(s.engine) === 'opencode' ? 'OpenCode' : 'Codex'}`,
     `- 模型:${s.model ?? 'default'}`,
     `- 项目:${s.cwd ?? '未知'}`,
     `- 消息数:${msgs.length}`,
@@ -384,6 +410,9 @@ export function deleteCronsOfSession(db: Db, sessionId: string): void {
 
 /** fanout 拦截:CronCreate/CronDelete 工具事件 → 服务端登记(倒计时数据源)。 */
 export function recordCronToolUse(db: Db, sessionId: string, event: { toolName?: unknown; toolInput?: unknown }): void {
+  // 手机桥 MCP(CronCreate 等)是 Codex 专属:OpenCode 会话里同名工具不登记,
+  // 服务端调度触发 OpenCode 会话走的是 crons 表本身,不靠工具拦截。
+  if (getSession(db, sessionId)?.engine === 'opencode') return;
   const name = String(event.toolName ?? '');
   if (name !== 'CronCreate' && name !== 'CronDelete') return;
   const input = (event.toolInput ?? {}) as { cron?: unknown; prompt?: unknown; recurring?: unknown; durable?: unknown };
@@ -405,13 +434,14 @@ export function recordCronToolUse(db: Db, sessionId: string, event: { toolName?:
   }
 }
 
-/** 复制会话:拷贝消息与配置;fork_from 记源 CLI 会话,首轮 send 由 SDK forkSession 分叉。 */
+/** 复制会话:拷贝消息与配置(含 engine);fork_from 记源 provider 会话,首轮 send 分叉(Codex 拷 rollout / OpenCode --fork)。 */
 export function forkSession(db: Db, sourceId: string): SessionRow | null {
   const src = getSession(db, sourceId);
   if (!src) return null;
   let tags: string[] = [];
   try { tags = JSON.parse(src.tags ?? '[]') as string[]; } catch { tags = []; }
   const copy = createSession(db, {
+    engine: normalizeEngine(src.engine),
     title: (src.title || '会话') + ' 副本',
     cwd: src.cwd ?? undefined,
     model: src.model ?? undefined,

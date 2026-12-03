@@ -223,21 +223,15 @@ class _ChatPageState extends State<ChatPage> {
       (
         Icons.checklist_rounded,
         '任务',
-        '子代理 · 后台任务 · 定时任务',
+        _engine == kEngineOpencode ? '后台任务 · 定时任务' : '子代理 · 后台任务 · 定时任务',
         (taskOn || _cronsOn) ? ZT.grape : null,
         false,
         _openTasks,
       ),
-      (Icons.refresh_rounded, '刷新', '全量重载:从 Codex 转录补回丢失消息', null,
+      (Icons.refresh_rounded, '刷新', reloadTooltip(_engine), null,
           app.historyLoading, () async {
         final merged = await app.fullReload(widget.sessionId);
-        if (mounted) {
-          showToast(context, switch (merged) {
-            > 0 => '完整重载:补回 $merged 条丢失消息',
-            == 0 => '已对齐 Codex 转录,没有缺失消息',
-            _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
-          });
-        }
+        if (mounted) showToast(context, reloadResultLabel(_engine, merged));
       }),
     ];
     return Container(
@@ -380,6 +374,7 @@ class _ChatPageState extends State<ChatPage> {
     _anchorSample = null; // 新会话:锚行基线作废(内容整体更换)
     _followLocked = false;
     app.openSession(widget.sessionId);
+    _ensureEngineModels();
     // 定时任务徽标进页面拉一次即可;放 build 里会随每帧重绘反复打接口
     app.crons(sessionId: widget.sessionId).then((list) {
       if (mounted && _cronsOn != list.isNotEmpty) setState(() => _cronsOn = list.isNotEmpty);
@@ -401,8 +396,20 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
+  bool _engineModelsRequested = false;
+
+  /// OpenCode 会话进页懒拉它的模型(选择器/模型名要用);会话行还没到时
+  /// 先不拉,等 _onApp 里行出现再补。只请求一次,失败由选择器打开时重试。
+  void _ensureEngineModels() {
+    if (_engineModelsRequested || _session == null) return;
+    if (_engine != kEngineOpencode) return;
+    _engineModelsRequested = true;
+    unawaited(app.ensureModels(_engine));
+  }
+
   void _onApp() {
     if (!mounted) return;
+    _ensureEngineModels();
     _syncUploadBar();
     _queueAnchorCheck();
     setState(() {});
@@ -614,7 +621,13 @@ class _ChatPageState extends State<ChatPage> {
     return normalizePermissionMode(s?['permissionMode'] ?? s?['permission_mode']);
   }
 
-  String _modeLabel(String mode) => permissionModeLabel(mode);
+  /// 本会话引擎:缺失/未知按 Codex(旧会话迁移口径)。
+  String get _engine => engineOf(_session ?? const {});
+
+  String _modeLabel(String mode) => permissionModeLabel(mode, engine: _engine);
+
+  /// 思考等级是 Codex 推理强度;OpenCode 不广告 efforts,发送时不带。
+  String? get _effectiveThinking => _engine == kEngineOpencode ? null : _thinking;
 
   // ---------------------------------------------------------------- 动作
 
@@ -742,7 +755,7 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       final ok = app.sendChat(effectiveText,
-          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
+          model: _model, permissionMode: _mode, thinking: _effectiveThinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
       if (ok) {
         _clearSentComposer(sentText: text, sentImages: stagedImages, sentFiles: stagedFiles);
         _noteUploadMessageConsumed();
@@ -773,7 +786,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     _stopping = false;
     final ok = app.sendChat(text,
-        model: _model, permissionMode: _mode, thinking: _thinking, expectedSessionId: sendSid);
+        model: _model, permissionMode: _mode, thinking: _effectiveThinking, expectedSessionId: sendSid);
     if (ok) {
       _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
     } else {
@@ -874,7 +887,7 @@ class _ChatPageState extends State<ChatPage> {
       // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
       // A-H2:interruptAndSend 内部再复核会话,等待期间切走返回 false。
       final ok = await app.interruptAndSend(text,
-          model: _model, permissionMode: _mode, thinking: _thinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
+          model: _model, permissionMode: _mode, thinking: _effectiveThinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
       if (!mounted) return false;
       if (ok) {
         _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
@@ -1050,12 +1063,13 @@ class _ChatPageState extends State<ChatPage> {
   /// 模型选择弹层:选模型(分组)→ 思考等级(随模型动态变档位)→ 完成。
   Future<void> _pickModel() async {
     final current = _model;
-    // 分组数据还没拉到就现拉一次
-    if (app.modelGroups.isEmpty) {
+    final engine = _engine;
+    // 本引擎分组还没拉到/不可用就现拉一次(只拉自己的,绝不串台)
+    if (app.modelGroupsFor(engine).isEmpty || !app.modelsAvailableFor(engine)) {
       try {
-        await app.apiGroups();
+        await app.apiGroups(engine: engine);
       } on Object {
-        // 拉不到就退回一级平铺
+        // 拉不到就退回已有缓存/空态,弹层里如实显示原因
       }
     }
     if (!mounted) return;
@@ -1076,9 +1090,13 @@ class _ChatPageState extends State<ChatPage> {
             sheetHandle(),
             Expanded(
               child: _ModelThinkingSheet(
-                groups: app.modelGroups,
+                groups: app.modelGroupsFor(engine),
                 currentModel: current,
-                currentThinking: _thinking,
+                currentThinking: _effectiveThinking,
+                engine: engine,
+                error: app.modelsAvailableFor(engine)
+                    ? null
+                    : app.modelsErrorFor(engine),
               ),
             ),
           ]),
@@ -1093,7 +1111,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _pickMode() async {
-    const modes = kPermissionModes;
+    final modes = permissionModesFor(_engine);
     final current = _mode;
     final picked = await showModalBottomSheet<String>(
       context: context,
@@ -1105,12 +1123,13 @@ class _ChatPageState extends State<ChatPage> {
       builder: (ctx) => SafeArea(
         child: Container(
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             sheetHandle(),
             Row(children: [
               Icon(Icons.shield_rounded, size: 18, color: ZT.lemon),
               SizedBox(width: 8),
-              Text('权限模式',
+              Text('权限模式 · ${engineLabel(_engine)}',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
               IconButton(
@@ -1131,7 +1150,8 @@ class _ChatPageState extends State<ChatPage> {
                   onTap: () => Navigator.pop(ctx, value),
                 ),
               ),
-          ]),
+            ]),
+          ),
         ),
       ),
     );
@@ -1177,9 +1197,11 @@ class _ChatPageState extends State<ChatPage> {
             ),
           ]),
         ),
-        _overflowItem('refresh', Icons.refresh_rounded, '刷新(全量重载)'),
+        _overflowItem('refresh', Icons.refresh_rounded,
+            _engine == kEngineOpencode ? '刷新会话记录' : '刷新(全量重载)'),
         _overflowItem('export', Icons.ios_share_rounded, '导出会话'),
-        _overflowItem('compress', Icons.compress_rounded, '压缩上下文'),
+        if (_engine != kEngineOpencode)
+          _overflowItem('compress', Icons.compress_rounded, '压缩上下文'),
         _overflowItem('settings', Icons.settings_outlined, '会话设置'),
         _overflowItem('usage', Icons.query_stats_rounded, '用量信息'),
       ],
@@ -1214,15 +1236,11 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  /// 全量重载:从 Codex 转录补回丢失消息(原底部快捷条「刷新」磁贴)。
+  /// 全量重载:Codex 从转录补回;OpenCode 只重载服务器记录(文案随引擎)。
   Future<void> _fullReload() async {
     final merged = await app.fullReload(widget.sessionId);
     if (!mounted) return;
-    showToast(context, switch (merged) {
-      > 0 => '完整重载:补回 $merged 条丢失消息',
-      == 0 => '已对齐 Codex 转录,没有缺失消息',
-      _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
-    });
+    showToast(context, reloadResultLabel(_engine, merged));
   }
 
   /// 任务图标:有子代理/后台/定时活动时右上角亮紫点(原底部快捷条「任务」磁贴)。
@@ -1355,6 +1373,7 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
             const SizedBox(height: 12),
+            _infoRow('引擎', engineLabel(_engine)),
             _infoRow('模型', _modelLabel()),
             _infoRow('权限模式', _modeLabel(_mode)),
             _infoRow('工作目录', '${s?['cwd'] ?? '—'}'),
@@ -1569,7 +1588,8 @@ class _ChatPageState extends State<ChatPage> {
                             ],
                           ),
                         ]),
-                      // —— 压缩上下文:单独放底部,配说明 ——
+                      // —— 压缩上下文:Codex 专属(/compact),OpenCode 不显示 ——
+                      if (_engine != kEngineOpencode)
                       _usageSection('压缩上下文', [
                         Text('压缩会把前面的对话总结成摘要,腾出空间继续干活。摘要会替代原文进入后续上下文,细节可能丢失。',
                             style: TextStyle(fontSize: 12, height: 1.5, color: ZT.inkSoft)),
@@ -1844,13 +1864,23 @@ class _ChatPageState extends State<ChatPage> {
               // 标题左置:会话名 + 状态点(运行/待审批/断连一眼可辨)。
               title: Row(children: [
                 Expanded(
-                  child: Text(_title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.2)),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.2)),
+                      Text('${engineLabel(_engine)} · ${_modelLabel()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: ZT.inkFaint)),
+                    ],
+                  ),
                 ),
                 // Token 总量只在会话列表卡片上显示(用户要求聊天页不显示,避免标题拥挤)
                 const SizedBox(width: 8),
@@ -2073,7 +2103,7 @@ class _ChatPageState extends State<ChatPage> {
   String _modelLabel() {
     final id = _model;
     if (id == 'default') return '默认模型';
-    for (final g in app.modelGroups) {
+    for (final g in app.modelGroupsFor(_engine)) {
       for (final m in (g['models'] as List? ?? const [])) {
         if (m is Map && '${m['id']}' == id) return '${m['label'] ?? id}';
       }
@@ -2878,7 +2908,7 @@ class _ChatPageState extends State<ChatPage> {
             shape: StadiumBorder(side: ZT.inkSide(w: 1.1, color: ZT.line)),
           ),
           child: Text(
-            '${_modelLabel()} · ${_modeLabel(_mode)}',
+            '${engineLabel(_engine)} · ${_modelLabel()} · ${_modeLabel(_mode)}',
             style: TextStyle(
                 fontSize: 12, fontWeight: FontWeight.w700, color: ZT.inkFaint),
           ),
@@ -3505,10 +3535,18 @@ class _ModelThinkingSheet extends StatefulWidget {
   final String currentModel;
   final String? currentThinking;
 
+  /// 本会话引擎:OpenCode 没有思考等级选择器(efforts 不广告),只选模型。
+  final String engine;
+
+  /// 引擎不可用时服务端给的原因(CLI 缺失/未登录),弹层顶部如实显示。
+  final String? error;
+
   const _ModelThinkingSheet({
     required this.groups,
     required this.currentModel,
     this.currentThinking,
+    this.engine = kEngineCodex,
+    this.error,
   });
 
   @override
@@ -3528,22 +3566,40 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final isOc = widget.engine == kEngineOpencode;
     final options = thinkingOptionsFor(_model, efforts: effortsOf(widget.groups, _model));
     // 换了模型后原档位不在新选项里 → 回落默认
     final selected = options.any((o) => o.$2 == _thinking) ? _thinking : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (widget.error != null) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+              borderRadius: BorderRadius.circular(ZT.radius),
+              border: Border.all(width: 1, color: ZT.rose.withValues(alpha: 0.35)),
+            ),
+            child: Text(widget.error!,
+                style: TextStyle(fontSize: 12, height: 1.45, color: ZT.roseText)),
+          ),
+          const SizedBox(height: 10),
+        ],
         Expanded(
           child: _ModelGroupPicker(
             groups: widget.groups,
             current: _model,
+            engine: widget.engine,
             onPick: (m) => setState(() {
               _model = m;
               if (!thinkingOptionsFor(m, efforts: effortsOf(widget.groups, m)).any((o) => o.$2 == _thinking)) _thinking = null;
             }),
           ),
         ),
+        // 思考等级 = Codex 推理强度;OpenCode 不显示、不发送。
+        if (!isOc) ...[
         const SizedBox(height: 10),
         Row(children: [
           Icon(Icons.psychology_alt_rounded, size: 15, color: ZT.grape),
@@ -3561,11 +3617,13 @@ class _ModelThinkingSheetState extends State<_ModelThinkingSheet> {
             for (final (label, value) in options) _thinkingPill(label, value, selected == value),
           ],
         ),
+        ],
         const SizedBox(height: 12),
         BigButton(
           label: '完成',
           icon: Icons.check_rounded,
-          onPressed: () => Navigator.pop(context, (_model, _thinking)),
+          onPressed: () =>
+              Navigator.pop(context, (_model, isOc ? null : _thinking)),
         ),
       ],
     );
@@ -3598,11 +3656,13 @@ class _ModelGroupPicker extends StatefulWidget {
   final List<Map<String, dynamic>> groups;
   final String current;
   final void Function(String modelId) onPick;
+  final String engine;
 
   const _ModelGroupPicker({
     required this.groups,
     required this.current,
     required this.onPick,
+    this.engine = kEngineCodex,
   });
 
   @override
@@ -3647,12 +3707,15 @@ class _ModelGroupPickerState extends State<_ModelGroupPicker> {
   /// 一级:供应商(默认 / OpenAI 官方 / codex-routes.json 里的自定义路由供应商…)。
   Widget _level1() {
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _header('选择供应商'),
+      _header('选择供应商 · ${engineLabel(widget.engine)}'),
       Flexible(
         child: widget.groups.isEmpty
             ? Padding(
                 padding: const EdgeInsets.symmetric(vertical: 18),
-                child: Text('模型列表为空(后端 /api/models/grouped 没拉到)',
+                child: Text(
+                    widget.engine == kEngineOpencode
+                        ? 'OpenCode 模型列表为空(请确认服务器电脑已安装并登录 OpenCode CLI)'
+                        : '模型列表为空(后端 /api/models/grouped 没拉到)',
                     style: TextStyle(fontSize: 12.5, color: ZT.inkFaint)),
               )
             : ListView(shrinkWrap: true, children: [
@@ -3685,6 +3748,9 @@ class _ModelGroupPickerState extends State<_ModelGroupPicker> {
               padding: const EdgeInsets.only(bottom: 6),
               child: _OptionRow(
                 name: '${m['label'] ?? m['id']}',
+                desc: '${m['description'] ?? ''}'.trim().isEmpty
+                    ? null
+                    : '${m['description']}',
                 selected: '${m['id']}' == widget.current,
                 accent: ZT.primary,
                 onTap: () => widget.onPick('${m['id']}'),

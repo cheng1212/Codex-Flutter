@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -68,7 +69,13 @@ class SessionsPage extends StatefulWidget {
   /// 跳到「我的」Tab(AppShell 注入);AppBar 设置图标与抽屉的唯一设置入口。
   final VoidCallback? onOpenMine;
 
-  const SessionsPage({super.key, required this.app, required this.onLogout, this.initialProject, this.onOpenMine});
+  /// 当前引擎(AppShell 持有,与项目 tab 共用);独立使用时默认 Codex。
+  final String engine;
+
+  /// 引擎 Tab 切换回调(AppShell 同步项目 tab 的计数口径)。
+  final ValueChanged<String>? onEngineChanged;
+
+  const SessionsPage({super.key, required this.app, required this.onLogout, this.initialProject, this.onOpenMine, this.engine = kEngineCodex, this.onEngineChanged});
 
   @override
   State<SessionsPage> createState() => _SessionsPageState();
@@ -83,6 +90,7 @@ class _SessionsPageState extends State<SessionsPage> {
 
   final _search = TextEditingController();
   String _query = '';
+  late String _engine = normalizeEngine(widget.engine);
   SessionFilter _filter = SessionFilter.all;
   String? _project; // 项目 chip 选中时生效
   String _sort = _kSortUpdated;
@@ -105,6 +113,7 @@ class _SessionsPageState extends State<SessionsPage> {
       _project = widget.initialProject;
       _filter = SessionFilter.project;
     }
+    if (_engine == kEngineOpencode) unawaited(app.ensureModels(_engine));
     app.refreshSessions();
     _loadCrons();
     // 「下次 HH:MM」显示粒度是分钟,30s 刷一次足够;1s 全页 setState 会让
@@ -112,6 +121,30 @@ class _SessionsPageState extends State<SessionsPage> {
     _tick = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted && _cronNext.isNotEmpty) setState(() {});
     });
+  }
+
+  @override
+  void didUpdateWidget(SessionsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final e = normalizeEngine(widget.engine);
+    if (e != _engine) {
+      _engine = e;
+      _picked.clear(); // 批量选择不跨引擎,免得删到看不见的会话
+      if (_engine == kEngineOpencode) unawaited(app.ensureModels(_engine));
+    }
+  }
+
+  /// 切引擎 Tab:与搜索/置顶/归档/项目筛选叠加,不清掉它们;
+  /// OpenCode 模型此时懒拉(不可用时空态/横条如实显示服务端原因)。
+  void _setEngine(String engine) {
+    final e = normalizeEngine(engine);
+    if (e == _engine) return;
+    setState(() {
+      _engine = e;
+      _picked.clear();
+    });
+    widget.onEngineChanged?.call(e);
+    if (e == kEngineOpencode) unawaited(app.ensureModels(e));
   }
 
   @override
@@ -149,7 +182,21 @@ class _SessionsPageState extends State<SessionsPage> {
       _restartTimer?.cancel();
       showToast(context, '服务器已重启,连接恢复正常');
     }
-    setState(() {});
+    _safeSetState();
+  }
+
+  /// 聊天页 initState 里 openSession 会同步 notify,而那时正处在路由
+  /// build 阶段,直接 setState 会抛「setState during build」;延到帧后。
+  void _safeSetState() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
   }
 
   /// 重启服务器:确认 → 调接口 → 等自动重连 → 回执。失败(如旧版 server 无此接口)如实报错。
@@ -201,7 +248,7 @@ class _SessionsPageState extends State<SessionsPage> {
   Future<void> _newSession() async {
     final created = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _NewSessionDialog(app: app),
+      builder: (_) => _NewSessionDialog(app: app, engine: _engine),
     );
     if (created == null || !mounted) return;
     final id = '${created['id']}';
@@ -397,7 +444,7 @@ class _SessionsPageState extends State<SessionsPage> {
   List<Map<String, dynamic>> _visibleSessions() {
     // 置顶优先,不能只按时间排(会把服务端 is_pinned 顺序冲掉,置顶等于没置)
     final sorted = sortSessions(app.sessions, byCreated: _sort == _kSortCreated);
-    return filterSessions(sorted, filter: _filter, query: _query, project: _project);
+    return filterSessions(sorted, filter: _filter, query: _query, project: _project, engine: _engine);
   }
 
   String _previewOf(Map<String, dynamic> s) {
@@ -661,10 +708,10 @@ class _SessionsPageState extends State<SessionsPage> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('Codex Flutter',
+                    Text('Remote',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
                     const SizedBox(height: 2),
-                    Text('远程指挥 · AI 编程助手',
+                    Text('远程指挥 · Codex + OpenCode',
                         style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
                   ]),
                 ),
@@ -699,7 +746,7 @@ class _SessionsPageState extends State<SessionsPage> {
                 }),
                 _drawerRow(Icons.pie_chart_outline_rounded, '用量信息', ZT.inkSoft, onTap: () {
                   Navigator.pop(context);
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => UsagePage(app: app)));
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => UsagePage(app: app, engine: _engine)));
                 }),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
@@ -722,7 +769,7 @@ class _SessionsPageState extends State<SessionsPage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Divider(height: 1, color: ZT.line),
                 const SizedBox(height: 12),
-                Text('关于 Codex Flutter',
+                Text('关于 Remote',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: ZT.inkSoft)),
                 const SizedBox(height: 4),
                 FutureBuilder<PackageInfo>(
@@ -754,6 +801,11 @@ class _SessionsPageState extends State<SessionsPage> {
         if (!app.linked) _linkStrip(),
         // 批量管理模式:搜索/筛选让位给批量操作条(不再额外包 ZDotBg,AppShell 已有)
         if (_picking) _batchBar() else ...[
+        _engineTabs(),
+        if (_engine == kEngineOpencode &&
+            app.modelsLoadedFor(_engine) &&
+            !app.modelsAvailableFor(_engine))
+          _engineUnavailableStrip(),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
           child: SizedBox(
@@ -842,8 +894,9 @@ class _SessionsPageState extends State<SessionsPage> {
             onRefresh: () async {
               final r = await app.refreshSessions();
               if (!mounted) return;
-              // ignore: use_build_context_synchronously —— 上一行已按 State.mounted 守卫
-              showToast(context, r.ok ? '已刷新 · ${r.count} 个会话' : '刷新失败:${r.error ?? '未知原因'}');
+              final mine = app.sessions.where((s) => engineOf(s) == _engine).length;
+              // ignore: use_build_context_synchronously —— 上面已按 State.mounted 守卫
+              showToast(context, r.ok ? '已刷新 · $mine 个 ${engineLabel(_engine)} 会话' : '刷新失败:${r.error ?? '未知原因'}');
             },
             child: sessions.isEmpty
                 ? (app.sessionsLoaded
@@ -854,7 +907,12 @@ class _SessionsPageState extends State<SessionsPage> {
                             child: Column(mainAxisSize: MainAxisSize.min, children: [
                               Icon(Icons.chat_bubble_outline_rounded, size: 40, color: ZT.inkFaint),
                               const SizedBox(height: 12),
-                              Text(app.linked ? '这里空空如也' : '等待连接…',
+                              Text(
+                                  !app.linked
+                                      ? '等待连接…'
+                                      : (_filter == SessionFilter.all && _query.isEmpty && _project == null
+                                          ? '还没有 ${engineLabel(_engine)} 会话,点右下角新建'
+                                          : '这里空空如也'),
                                   style: TextStyle(fontSize: 13, color: ZT.inkFaint)),
                             ]),
                           ),
@@ -876,6 +934,75 @@ class _SessionsPageState extends State<SessionsPage> {
           ),
         ),
       ]),
+    );
+  }
+
+  /// 引擎分段 Tab:Codex | OpenCode(柑橘工坊同款描边胶囊,选中淡橘底)。
+  Widget _engineTabs() {
+    Widget seg(String engine) {
+      final selected = _engine == engine;
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => _setEngine(engine),
+          child: Container(
+            height: 38,
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(
+              color: selected ? ZT.primaryTint : Colors.transparent,
+              shape: StadiumBorder(
+                side: BorderSide(
+                    width: selected ? 1.2 : 1,
+                    color: selected ? ZT.primary : Colors.transparent),
+              ),
+            ),
+            child: Text(engineLabel(engine),
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? ZT.primaryText : ZT.inkSoft)),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: ShapeDecoration(
+          color: ZT.surface,
+          shape: StadiumBorder(side: BorderSide(width: 1, color: ZT.edge)),
+        ),
+        child: Row(children: [seg(kEngineCodex), seg(kEngineOpencode)]),
+      ),
+    );
+  }
+
+  /// OpenCode 不可用横条:服务端给的原因原样显示(CLI 缺失/未登录等),
+  /// 不装作只是「没有会话」。
+  Widget _engineUnavailableStrip() {
+    final error = app.modelsErrorFor(_engine);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+          borderRadius: BorderRadius.circular(ZT.radius),
+          border: Border.all(width: 1, color: ZT.rose.withValues(alpha: 0.35)),
+        ),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(Icons.error_outline_rounded, size: 15, color: ZT.roseText),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+                error ?? 'OpenCode 不可用:请确认服务器电脑已安装并登录 OpenCode CLI',
+                style: TextStyle(fontSize: 12, height: 1.45, color: ZT.roseText)),
+          ),
+        ]),
+      ),
     );
   }
 
@@ -984,6 +1111,7 @@ class _SessionsPageState extends State<SessionsPage> {
   Future<void> _pickProject() async {
     final projects = <String>{};
     for (final s in app.sessions) {
+      if (engineOf(s) != _engine) continue; // 只列当前引擎有会话的项目
       final p = '${s['project'] ?? ''}';
       final arch = s['archived'];
       if (p.isNotEmpty && !(arch == 1 || arch == true)) projects.add(p);
@@ -1405,6 +1533,7 @@ class _SessionsPageState extends State<SessionsPage> {
                               child: _pill(
                                   '${badge.label} · ⏰ ${_cronCountdown(cronIso)}', badge.kind),
                             ),
+                    _pill(engineLabel(engineOf(s)), 'engine', maxWidth: 84),
                     if (model.isNotEmpty) _pill(model, 'model', maxWidth: 120),
                     if (project.isNotEmpty) _pill(project, 'project', maxWidth: 96),
                   ]),
@@ -1525,11 +1654,13 @@ class _SessionsPageState extends State<SessionsPage> {
   }
 }
 
-/// 新建会话弹窗(保留原有交互)。
+/// 新建会话弹窗:引擎由会话页 Tab 决定,只列该引擎的模型;
+/// OpenCode 不可用时显示服务端原因并禁用开始,不建一个注定跑不了的会话。
 class _NewSessionDialog extends StatefulWidget {
   final ZApp app;
+  final String engine;
 
-  const _NewSessionDialog({required this.app});
+  const _NewSessionDialog({required this.app, this.engine = kEngineCodex});
 
   @override
   State<_NewSessionDialog> createState() => _NewSessionDialogState();
@@ -1541,20 +1672,39 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
   String? _cwd; // 选中的项目文件夹;null = 默认(服务器目录)
   String _projectLabel = '默认';
 
+  String get _engine => normalizeEngine(widget.engine);
+
   @override
   void initState() {
     super.initState();
-    // 模型友好名来自分组接口:没拉过就补一次,否则下拉只能显示原始 id,
-    // 和聊天页那个切换弹层对不上(用户反馈的"两处模型列表不一样")。
-    if (widget.app.modelGroups.isEmpty) {
-      widget.app.apiGroups().then((_) {
+    widget.app.addListener(_onApp);
+    // 只拉本引擎的模型(友好名来自分组接口):Codex 与 OpenCode 两份缓存
+    // 严格隔离,这里绝不能串到另一个引擎的列表。不可用时也重拉一次,
+    // 拿到服务端最新原因(用户可能刚装好 CLI)。
+    unawaited(widget.app.ensureModels(_engine));
+    if (widget.app.modelGroupsFor(_engine).isEmpty &&
+        widget.app.modelsAvailableFor(_engine)) {
+      widget.app.apiGroups(engine: _engine).then((_) {
+        if (mounted) setState(() {});
+      }, onError: (_) {});
+    }
+  }
+
+  void _onApp() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() {});
       });
+    } else {
+      setState(() {});
     }
   }
 
   @override
   void dispose() {
+    widget.app.removeListener(_onApp);
     _title.dispose();
     super.dispose();
   }
@@ -1580,6 +1730,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
         title: _title.text.trim().isEmpty ? null : _title.text.trim(),
         model: _model == 'default' ? null : _model,
         cwd: _cwd,
+        engine: _engine,
       );
       if (mounted) Navigator.pop(context, s);
     } on Object catch (e) {
@@ -1589,20 +1740,37 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final models = ['default', ...widget.app.models.where((m) => m != 'default')];
-    // 显示友好名(与聊天页的模型弹层同源):原来这里直接显示模型 id,
-    // 同一个模型两处两个叫法(新建会话显示 id / 切换弹层显示 label),
-    // 用户看着就是"两边的模型列表不一样"。
+    final unavailable = widget.app.modelsLoadedFor(_engine) &&
+        !widget.app.modelsAvailableFor(_engine);
+    final models = ['default', ...widget.app.modelsFor(_engine).where((m) => m != 'default')];
+    if (!models.contains(_model)) _model = 'default';
+    // 显示友好名(与聊天页的模型弹层同源、同引擎)。
     final labels = <String, String>{};
-    for (final g in widget.app.modelGroups) {
+    for (final g in widget.app.modelGroupsFor(_engine)) {
       for (final m in (g['models'] as List? ?? const [])) {
         if (m is Map) labels['${m['id']}'] = '${m['label'] ?? m['id']}';
       }
     }
     return zDialog(
-      title: '新会话',
+      title: '新 ${engineLabel(_engine)} 会话',
       icon: Icons.add_rounded,
       content: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (unavailable) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: ZStatus.of(ZStatusState.failed, dark: ZT.isDark).bg,
+              borderRadius: BorderRadius.circular(ZT.radius),
+              border: Border.all(width: 1, color: ZT.rose.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+                widget.app.modelsErrorFor(_engine) ??
+                    '${engineLabel(_engine)} 不可用:请确认服务器电脑已安装并登录 OpenCode CLI',
+                style: TextStyle(fontSize: 12, height: 1.45, color: ZT.roseText)),
+          ),
+          const SizedBox(height: 12),
+        ],
         TextField(
           controller: _title,
           autofocus: true,
@@ -1631,7 +1799,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
       ]),
       actions: [
         dialogAction('取消', onPressed: () => Navigator.pop(context)),
-        dialogAction('开始', primary: true, onPressed: _create),
+        dialogAction('开始', primary: true, onPressed: unavailable ? null : _create),
       ],
     );
   }

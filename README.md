@@ -1,17 +1,17 @@
 # Codex Flutter
 
-把电脑上的 **Codex CLI** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
+把电脑上的 **Codex CLI** 与 **OpenCode CLI** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。会话页以 Codex | OpenCode 双页签切换，两个引擎的会话、模型与权限语义互不串扰。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
 
 功能与交互和 [Claude-Flutter](https://github.com/cheng1212/Claude-Flutter)（v1.5.41）保持一致，只是底层从 Claude Agent SDK 换成了 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)。
 
 ## 功能一览
 
-- **多会话管理**：会话列表 / 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步
+- **多会话管理**：会话列表（Codex | OpenCode 双页签过滤）/ 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步；存量会话默认归 Codex
 - **电脑端旧会话导入**：自动读 `~/.codex/sessions` 下的 rollout，手机上能看到也能接着聊电脑上的 Codex 对话
 - **流式对话**：text / reasoning 增量渲染、命令与补丁工具卡、计划面板（`update_plan`）、子代理面板（`spawn_agent`）
 - **权限模式**：工作区沙箱 / 计划模式 / 沙箱不提权 / 完全访问（见下文）；被沙箱拦下的操作回合末弹「放开沙箱」卡
 - **问询卡与定时任务**：服务端给 Codex 挂了一个手机桥 MCP，补上 `AskUserQuestion`（手机弹问询卡）与 `CronCreate / CronDelete / CronList`（服务端 30s 扫描调度）
-- **模型与推理强度**：模型目录读 `~/.codex/models_cache.json`，思考等级 = 该模型支持的 reasoning effort；可用 `codex-routes.json` 接第三方端点
+- **模型与推理强度**：Codex 模型目录读 `~/.codex/models_cache.json`，思考等级 = 该模型支持的 reasoning effort，可用 `codex-routes.json` 接第三方端点；OpenCode 模型目录来自 `opencode models`（provider/model 分组），不带思考等级选项
 - **文件上传**：手机相册/文件 → 电脑项目目录，自研分块断点续传（4MiB 块，单个文件最大 1GB，≤5MB 走整包快路径；图片最多 30 张，点发送才开始传）
 - **用量统计**：按会话 / 全局的 token 与上下文占用图表（Codex 不回报费用，只统计 token）
 - **通知**：息屏/锁屏全屏弹出，亮屏顶部 heads-up
@@ -20,6 +20,7 @@
 
 ```
 app (Flutter)  ←─ WebSocket + REST ─→  server (Fastify + ws + SQLite)  ─→  @openai/codex-sdk (codex exec)
+                                                                          └→  opencode run --format json (NDJSON)
 ```
 
 - **事件映射层**：Codex 的 `ThreadEvent`（agent_message / reasoning / command_execution / file_change / mcp_tool_call / web_search / todo_list / collab_tool_call）翻译成 App 已有的事件词汇；SDK 流里缺的用量、上下文、补丁 diff、沙箱拦截信息从 rollout 文件补齐
@@ -39,6 +40,14 @@ app (Flutter)  ←─ WebSocket + REST ─→  server (Fastify + ws + SQLite)  �
 
 旧版本存下的 `acceptEdits` / `auto` 一律按工作区沙箱处理。
 
+OpenCode 会话的权限语义不同（没有沙箱，也没有逐次审批卡）：
+
+| 模式 | OpenCode agent | 行为 |
+|---|---|---|
+| 默认（`default`）/ 不询问（`dontAsk`） | `build`，不自动批准 | 非交互运行里需要询问（ask）的权限会被 OpenCode 拒绝，工具错误如实显示 |
+| 计划模式（`plan`） | `plan` | 只读调研出计划 |
+| 完全访问（`bypassPermissions`） | `build` + 自动批准 flag（探测 `--auto`，旧版 `--dangerously-skip-permissions`） | 自动批准非 deny 的权限；显式 deny 规则始终生效。CLI 不支持该 flag 时整轮报错，不悄悄降级 |
+
 ## 快速开始
 
 ### 1. 准备 Codex CLI（电脑上）
@@ -49,6 +58,10 @@ app (Flutter)  ←─ WebSocket + REST ─→  server (Fastify + ws + SQLite)  �
 codex login        # ChatGPT 账号或 API key 均可
 codex exec "hi"    # 能正常回复即可
 ```
+
+### 1b.（可选）准备 OpenCode CLI
+
+要用 OpenCode 页签，服务端电脑上需安装 OpenCode 并登录（`opencode --version`、`opencode models` 能正常输出）。服务端每轮以 `opencode run --format json` 非交互运行，prompt 走 stdin；Windows 上会自动定位真 `opencode.exe`（npm 的 `.cmd` shim 也能处理），找不到时可用环境变量 `OPENCODE_BIN` 指向可执行文件。CLI 缺失/未登录/模型不可用会在手机上显示可读错误，不会挂起或静默空回复。
 
 ### 2. 启动服务端
 
@@ -71,6 +84,7 @@ npm start          # tsx src/index.ts,监听 0.0.0.0:3005
 | `CODEXF_DATA_DIR` | `~/.codex-flutter-server` | 数据/配置目录（令牌、SQLite） |
 | `CODEXF_PROJECTS_ROOT` | `~/codex-projects` | 项目根目录（子文件夹 = 项目） |
 | `CODEXF_CODEX_ROUTES_PATH` | `~/litellm/codex-routes.json` | 自定义模型路由表（可选） |
+| `OPENCODE_BIN` | 自动定位 | OpenCode 可执行文件覆盖（Windows 找不到真 exe 时用） |
 
 ### 3. 安装手机客户端
 
@@ -107,6 +121,10 @@ cd app && flutter analyze && flutter test
 - **没有后台任务面板数据**：Codex 不产生 Claude Code 那种后台 Bash / task 事件，后台任务面板通常为空
 - **复制会话**靠拷贝 rollout 文件实现（SDK 没有 fork），**手动压缩**靠一轮带压缩阈值的特殊回合实现
 - 多代理协作事件（`collab_tool_call`）尚未进 SDK 类型，按 codex-cli 0.146.1 实测格式解析，CLI 升级后可能需要跟进
+- **OpenCode 经 CLI 非交互运行**（`opencode run --format json`）：服务端电脑必须装好并登录 OpenCode CLI（`OPENCODE_BIN` 可覆盖定位）；本版本没有交互式权限审批卡——需要询问的权限在非交互运行里会被拒绝，除非用完全访问的自动批准（显式 deny 仍生效）
+- **OpenCode 本地旧会话暂不导入**：只管理经本服务创建的 OpenCode 会话（历史以服务端 DB 为准，重载为 no-op）；剩余额度、子代理面板是 Codex 专属
+- **手机桥 MCP 是 Codex 专属**：`AskUserQuestion` / `CronCreate` 等桥工具 OpenCode 调不了；但服务端已排定的定时任务可以触发 OpenCode 会话
+- OpenCode 的确切 CLI 版本以服务端电脑实装为准：自动批准 flag 与 `--fork` 按 `opencode run --help` 探测，不支持时如实报错
 
 ## ⚠️ 安全提醒
 

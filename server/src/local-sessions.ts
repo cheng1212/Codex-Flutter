@@ -351,6 +351,9 @@ export function reloadSessionTranscript(
   opts: { sessionsDir?: string; isRunning?: boolean } = {},
 ): ReloadResult {
   const session = getSession(db, sessionId);
+  // OpenCode 没有 Codex rollout:DB 历史即权威,重载是 no-op(merged=0),绝不拿
+  // provider id 去扫 ~/.codex 把别人的转录盖进来。
+  if (session?.engine === 'opencode') return { merged: 0, ok: true };
   if (!session?.provider_session_id) return { merged: 0 };
   if (opts.isRunning) return { merged: 0 };
   const existing = db.prepare('SELECT * FROM messages WHERE session_id=? ORDER BY seq')
@@ -453,6 +456,7 @@ function firstUserMessage(file: string): string {
  */
 export function listSubagents(db: Db, sessionId: string, opts: { sessionsDir?: string } = {}): SubagentSummary[] {
   const session = getSession(db, sessionId);
+  if (session?.engine === 'opencode') return []; // 子代理面板是 Codex rollout 概念
   const parent = session?.provider_session_id;
   if (!parent) return [];
   const rows: SubagentSummary[] = [];
@@ -488,6 +492,7 @@ export function readSubagentTranscript(
 ): Array<{ seq: number } & ProtocolEvent> {
   if (!/^[A-Za-z0-9_-]+$/.test(agentId)) return [];
   const session = getSession(db, sessionId);
+  if (session?.engine === 'opencode') return [];
   if (!session?.provider_session_id) return [];
   const file = findRolloutPath(agentId, opts.sessionsDir ?? sessionsDir());
   if (!file) return [];
@@ -555,6 +560,7 @@ export function importLocalSessions(db: Db, opts: { sessionsDir?: string; projec
     const firstUser = events.find((e) => e.kind === 'text' && e.role === 'user') as { content?: string } | undefined;
     const title = normalizeTitle(names.get(meta.id) ?? firstUser?.content, normalizeTitle(path.basename(meta.cwd), '本地会话'));
     const session = createSession(db, {
+      engine: 'codex',
       title,
       cwd: meta.cwd,
       source: 'local',

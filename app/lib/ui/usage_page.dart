@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../session_utils.dart' show engineLabel, isOpencode, kEngineCodex;
 import '../state/zapp.dart';
 import '../theme.dart';
 import '../usage_stats.dart';
@@ -44,7 +45,10 @@ bool quotaSnapshotExpired(Object? resetsAtIso, DateTime now) {
 class UsagePage extends StatefulWidget {
   final ZApp app;
 
-  const UsagePage({super.key, required this.app});
+  /// 打开用量页时所在的引擎:剩余额度是 Codex 专属,OpenCode 不显示额度卡。
+  final String engine;
+
+  const UsagePage({super.key, required this.app, this.engine = kEngineCodex});
 
   @override
   State<UsagePage> createState() => _UsagePageState();
@@ -66,6 +70,12 @@ class _UsagePageState extends State<UsagePage> {
   }
 
   @override
+  void didUpdateWidget(UsagePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine) _load();
+  }
+
+  @override
   void dispose() {
     app.removeListener(_onApp);
     super.dispose();
@@ -77,7 +87,7 @@ class _UsagePageState extends State<UsagePage> {
 
   void _load() {
     app.loadUsageStats(range: _choice.serverRange);
-    app.loadRateLimits();
+    if (!isOpencode(widget.engine)) app.loadRateLimits();
   }
 
   @override
@@ -86,7 +96,7 @@ class _UsagePageState extends State<UsagePage> {
     return Scaffold(
       backgroundColor: ZT.bg,
       appBar: AppBar(
-        title: Text('用量信息', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
+        title: Text('用量信息 · ${engineLabel(widget.engine)}', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
         actions: [
           IconButton(
             tooltip: '刷新',
@@ -100,8 +110,10 @@ class _UsagePageState extends State<UsagePage> {
       ),
       body: view == null
           ? ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
-              _quotaCard(),
-              const SizedBox(height: 12),
+              if (!isOpencode(widget.engine)) ...[
+                _quotaCard(),
+                const SizedBox(height: 12),
+              ],
               Padding(
                 padding: const EdgeInsets.only(top: 60),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -121,8 +133,10 @@ class _UsagePageState extends State<UsagePage> {
               backgroundColor: ZT.surface,
               onRefresh: () async => _load(),
               child: ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
-                _quotaCard(),
-                const SizedBox(height: 12),
+                if (!isOpencode(widget.engine)) ...[
+                  _quotaCard(),
+                  const SizedBox(height: 12),
+                ],
                 _rangeCard(),
                 const SizedBox(height: 12),
                 _modelFilterCard(),
@@ -172,7 +186,7 @@ class _UsagePageState extends State<UsagePage> {
         Row(children: [
           Icon(Icons.battery_charging_full_rounded, size: 16, color: ZT.primary),
           const SizedBox(width: 7),
-          const Text('剩余额度', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          const Text('Codex 剩余额度', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           const Spacer(),
           if (app.rateLimitsLoading)
             const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),

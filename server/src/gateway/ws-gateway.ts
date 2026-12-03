@@ -124,12 +124,16 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
       if (event.kind === 'tool_use') {
         const cronToolName = String((event as { toolName?: unknown }).toolName ?? '');
         const cronToolId = String((event as { toolId?: unknown }).toolId ?? '');
-        recordCronToolUse(deps.db, sessionId, event as unknown as { toolName?: unknown; toolInput?: unknown });
-        // cron 双 id 绑定:CronCreate 记"等结果",CronDelete 按 CLI job id 命中镜像行标删
-        if (cronToolName === 'CronCreate') cronExpectCreate(sessionId, cronToolId);
-        if (cronToolName === 'CronDelete') {
-          const delId = String(((event as { toolInput?: unknown }).toolInput as { id?: unknown } | undefined)?.id ?? '');
-          if (delId) cronResolveDelete(deps.db, sessionId, delId);
+        // 手机桥 Cron 工具是 Codex 专属:OpenCode 同名工具不登记/不绑定
+        // (服务端调度触发 OpenCode 会话靠 crons 表,不靠工具拦截)。
+        if (sessionEngine(sessionId) === 'codex') {
+          recordCronToolUse(deps.db, sessionId, event as unknown as { toolName?: unknown; toolInput?: unknown });
+          // cron 双 id 绑定:CronCreate 记"等结果",CronDelete 按 CLI job id 命中镜像行标删
+          if (cronToolName === 'CronCreate') cronExpectCreate(sessionId, cronToolId);
+          if (cronToolName === 'CronDelete') {
+            const delId = String(((event as { toolInput?: unknown }).toolInput as { id?: unknown } | undefined)?.id ?? '');
+            if (delId) cronResolveDelete(deps.db, sessionId, delId);
+          }
         }
         backgrounds?.onToolUse(
           sessionId,
@@ -140,7 +144,9 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
       }
       if (event.kind === 'tool_result') {
         const cronContent = String((event as { content?: unknown }).content ?? '');
-        cronResolveCreate(deps.db, sessionId, String((event as { toolId?: unknown }).toolId ?? ''), cronContent);
+        if (sessionEngine(sessionId) === 'codex') {
+          cronResolveCreate(deps.db, sessionId, String((event as { toolId?: unknown }).toolId ?? ''), cronContent);
+        }
         backgrounds?.onToolResult(
           sessionId,
           String((event as { toolId?: unknown }).toolId ?? ''),
@@ -206,6 +212,23 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
       }
     });
   };
+  const sessionEngine = (sessionId: string): string => {
+    try {
+      const row = deps.db.prepare('SELECT engine FROM sessions WHERE id=?').get(sessionId) as { engine?: string } | undefined;
+      return row?.engine === 'opencode' ? 'opencode' : 'codex';
+    } catch {
+      return 'codex';
+    }
+  };
+  const sessionModel = (sessionId: string): string | null => {
+    try {
+      const row = deps.db.prepare('SELECT model FROM sessions WHERE id=?').get(sessionId) as { model?: string | null } | undefined;
+      return row?.model ?? null;
+    } catch {
+      return null;
+    }
+  };
+
   const ensureSub = (sessionId: string): void => {
     const existing = sessionSubs.get(sessionId);
     if (existing) { existing.refs++; return; }
@@ -388,7 +411,7 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
         broadcastDirty(wss, sessionId); // 开跑:各端列表亮"运行中"
         // begin 之后任何同步异常都必须 finish 释放 running,否则会话永久卡死(所有 send 被 RUN_IN_PROGRESS 拒)。
         try {
-          activeRuns.set(sessionId, { runId: createRun(deps.db, sessionId, options.model ?? null).id, usage: null });
+          activeRuns.set(sessionId, { runId: createRun(deps.db, sessionId, options.model ?? sessionModel(sessionId)).id, usage: null });
           // 用户消息走 registry:拿到 seq、进环形缓冲(重连补发)、经 fanout 持久化。
           // meta 里只存图片 data URI 引用(前端气泡可回显),不发巨大的 base64 给其他端。
           // CLI 只回显 assistant 侧,不会重复。
@@ -428,7 +451,7 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
     deps.registry.begin(sessionId);
     broadcastDirty(wss, sessionId);
     try {
-      activeRuns.set(sessionId, { runId: createRun(deps.db, sessionId, null).id, usage: null });
+      activeRuns.set(sessionId, { runId: createRun(deps.db, sessionId, sessionModel(sessionId)).id, usage: null });
       deps.registry.push(sessionId, { kind: 'text', role: 'user', content: prompt });
     } catch {
       deps.registry.finish(sessionId, 1, false);

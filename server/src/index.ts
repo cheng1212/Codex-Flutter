@@ -10,6 +10,9 @@ import { BackgroundRegistry } from './backgrounds.js';
 import { RunRegistry } from './runs/run-registry.js';
 import { startCronScheduler } from './cron-scheduler.js';
 import { SessionRuntime } from './protocol/sdk-client.js';
+import { OpenCodeRuntime } from './opencode/runtime.js';
+import { normalizeEngine, type Engine } from './engine.js';
+import type { ProtocolEvent } from './protocol/types.js';
 import { restartPlan, spawnRestart } from './restart.js';
 
 const config = loadOrCreateConfig();
@@ -27,18 +30,36 @@ const staleRuns = failStaleRuns(db);
 if (staleRuns > 0) console.log(`[codex-flutter-server] marked ${staleRuns} stale run(s) as interrupted`);
 const registry = new RunRegistry();
 const backgrounds = new BackgroundRegistry();
-const runtimes = new Map<string, SessionRuntime>();
+// runtime 按会话引擎二选一;map 值带 engine,命中异引擎实例(理论不该发生,
+ // engine 创建时定死)就关掉重建,绝不拿 Codex runtime 跑 OpenCode 会话或反之。
+type AnyRuntime = {
+  send(text: string, images?: string[], imagePaths?: string[]): Promise<void>;
+  abort(): Promise<void>;
+  shutdown(graceMs?: number): Promise<boolean>;
+  update(cfg: Record<string, unknown>): void;
+  setPermissionModeLive(mode: string): Promise<void>;
+  setModelLive(model: string): Promise<void>;
+  pendingPermissions(): { requestId: string; toolName: string; input: unknown }[];
+  answerPermission(requestId: string, decision: { allow: boolean; updatedInput?: unknown; message?: string; rememberTool?: boolean }): void;
+  askUser(questions: unknown, signal?: AbortSignal): Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>;
+  currentProviderSessionId(): string | null;
+};
+const runtimes = new Map<string, { engine: Engine; runtime: AnyRuntime }>();
+const runtimeOf = (sessionId: string): AnyRuntime | undefined => runtimes.get(sessionId)?.runtime;
 
 // runtimeFor 与 PATCH 回调共用的"会话配置现算":DB 现值 + codex-routes 热读。
 // 返回 null = 会话不存在。
 const refreshCfg = (sessionId: string, opts?: { model?: string | null; permissionMode?: string; thinking?: string }) => {
   const session = db.prepare('SELECT * FROM sessions WHERE id=?').get(sessionId) as
-    | { cwd: string | null; provider_session_id: string | null; fork_from: string | null; model: string | null; permission_mode: string }
+    | { cwd: string | null; provider_session_id: string | null; fork_from: string | null; model: string | null; permission_mode: string; engine?: string }
     | undefined;
   if (!session) return null;
+  const engine = normalizeEngine(session.engine);
   const modelId = opts?.model ?? session.model ?? 'default';
-  // 路由表现读(不缓存启动快照):运行中改 codex-routes.json,聊天路由与 /api/models 立即一致
-  const route = resolveCodexRoute(loadCodexRoutes(config.routesPath), modelId);
+  // 路由表现读(不缓存启动快照):运行中改 codex-routes.json,聊天路由与 /api/models 立即一致。
+  // codex-routes 只对 Codex 有意义;OpenCode 模型是 provider/model 原样透传。
+  const route = engine === 'codex'
+    ? resolveCodexRoute(loadCodexRoutes(config.routesPath), modelId) : null;
   const cfg = {
     model: modelId === 'default' ? null : modelId,
     routeOptions: route,
@@ -48,11 +69,11 @@ const refreshCfg = (sessionId: string, opts?: { model?: string | null; permissio
     providerSessionId: session.provider_session_id ?? undefined,
     // 旧库/旧客户端的 acceptEdits/auto 归一成 default
     permissionMode: normalizePermissionMode(opts?.permissionMode ?? session.permission_mode) ?? 'default',
-    // 思考等级 = reasoning effort(会话内存态,chat.send options 传入)
-    thinkingLevel: opts?.thinking,
+    // 思考等级 = Codex reasoning effort;OpenCode 不广告 efforts,忽略该选项
+    thinkingLevel: engine === 'codex' ? opts?.thinking : undefined,
   };
   return {
-    session, cfg,
+    session, cfg, engine,
     // 复制会话:无独立 provider id 且记了 fork_from → 首轮前拷 rollout 分叉
     resumeId: session.provider_session_id ?? session.fork_from ?? null,
     fork: !session.provider_session_id && !!session.fork_from,
@@ -76,12 +97,12 @@ const app = await buildApp({
   backgrounds: (sessionId) => backgrounds.list(sessionId),
   // "待确认"徽章数据源:在跑且 runtime 手里有等审批的请求
   isAwaiting: (sessionId) => {
-    const runtime = runtimes.get(sessionId);
+    const runtime = runtimeOf(sessionId);
     return registry.isRunning(sessionId) && (runtime?.pendingPermissions().length ?? 0) > 0;
   },
   // 会话被删:中止还在跑的 runtime 并清 registry,防幽灵事件继续给已删会话发号落库
   onSessionDeleted(sessionId) {
-    const runtime = runtimes.get(sessionId);
+    const runtime = runtimeOf(sessionId);
     if (runtime) {
       runtimes.delete(sessionId);
       void runtime.shutdown().catch(() => {});
@@ -93,7 +114,7 @@ const app = await buildApp({
   // 并广播列表变更;没有会话也广播一嗓子(项目名本身变了)
   onProjectRenamed(sessionIds) {
     for (const sessionId of sessionIds) {
-      const runtime = runtimes.get(sessionId);
+      const runtime = runtimeOf(sessionId);
       const ctx = refreshCfg(sessionId);
       if (runtime && ctx) {
         const { thinkingLevel: _keep, ...cfg } = ctx.cfg;
@@ -105,7 +126,7 @@ const app = await buildApp({
   },
   // 真热切换:PATCH 落库后,有活着的 CLI 实例就现场设;没有则等下一条 send。
   onSessionPatched(sessionId, patch) {
-    const runtime = runtimes.get(sessionId);
+    const runtime = runtimeOf(sessionId);
     if (!runtime) return;
     const ctx = refreshCfg(sessionId);
     if (ctx) {
@@ -127,7 +148,7 @@ const app = await buildApp({
   triggerSession: (sessionId, prompt) => gateway.triggerSession(sessionId, prompt),
   // 手机桥 AskUserQuestion:转给在跑的 runtime 弹问询卡
   askUser: async (sessionId, questions, signal) => {
-    const runtime = runtimes.get(sessionId);
+    const runtime = runtimeOf(sessionId);
     if (!runtime) return { answered: false, answers: {}, reason: '会话不在运行' };
     return runtime.askUser(questions, signal);
   },
@@ -142,30 +163,49 @@ const gateway = attachWsGateway(app.server, {
     const ctx = refreshCfg(sessionId, opts);
     if (!ctx) throw new Error(`session not found: ${sessionId}`);
     const existing = runtimes.get(sessionId);
-    if (existing) {
-      existing.update(ctx.cfg);
-      return existing;
+    if (existing && existing.engine === ctx.engine) {
+      existing.runtime.update(ctx.cfg);
+      return existing.runtime;
     }
-    const runtime = new SessionRuntime({
-      appSessionId: sessionId,
-      forkSession: ctx.fork,
-      ...ctx.cfg,
-      // 构造时 provider 用 resumeId(含 fork 起点),cwd 与 cfg 同值;
-      // 后续 update() 只在 DB 有真实 provider 时才切换,不冲掉 fork 起点
-      providerSessionId: ctx.resumeId,
-      cwd: ctx.session.cwd || process.cwd(),
-      approvalTimeoutMs: config.approvalTimeoutMs,
-      imageDir: tmpImageDir(config.dataDir),
-      // 手机桥 MCP 回调本机服务(定时任务 / 问询卡);走回环地址,令牌同 App
-      bridge: { url: `http://127.0.0.1:${config.port}`, token: config.token },
-      // 计划获批:会话权限模式落库切回 default,各端列表/聊天页跟着刷新
-      onPermissionModeChange: (mode) => {
-        updateSession(db, sessionId, { permissionMode: mode });
-        gateway.notify({ kind: 'sessions_dirty', sessionId });
-      },
-      emit: (event) => registry.push(sessionId, event),
-    });
-    runtimes.set(sessionId, runtime);
+    if (existing) {
+      // 异引擎残留实例:关掉重建,不复用
+      runtimes.delete(sessionId);
+      void existing.runtime.shutdown().catch(() => {});
+    }
+    const emit = (event: ProtocolEvent) => registry.push(sessionId, event);
+    const runtime: AnyRuntime = ctx.engine === 'opencode'
+      ? new OpenCodeRuntime({
+        appSessionId: sessionId,
+        forkSession: ctx.fork,
+        model: ctx.cfg.model,
+        permissionMode: ctx.cfg.permissionMode,
+        providerSessionId: ctx.resumeId,
+        cwd: ctx.session.cwd || process.cwd(),
+        approvalTimeoutMs: config.approvalTimeoutMs,
+        imageDir: tmpImageDir(config.dataDir),
+        emit,
+      })
+      : new SessionRuntime({
+        appSessionId: sessionId,
+        forkSession: ctx.fork,
+        ...ctx.cfg,
+        // 构造时 provider 用 resumeId(含 fork 起点),cwd 与 cfg 同值;
+        // 后续 update() 只在 DB 有真实 provider 时才切换,不冲掉 fork 起点
+        providerSessionId: ctx.resumeId,
+        cwd: ctx.session.cwd || process.cwd(),
+        approvalTimeoutMs: config.approvalTimeoutMs,
+        imageDir: tmpImageDir(config.dataDir),
+        // 手机桥 MCP 回调本机服务(定时任务 / 问询卡);走回环地址,令牌同 App。
+        // 桥是 Codex 专属,OpenCode runtime 不挂(也不声称能调)。
+        bridge: { url: `http://127.0.0.1:${config.port}`, token: config.token },
+        // 计划获批:会话权限模式落库切回 default,各端列表/聊天页跟着刷新
+        onPermissionModeChange: (mode) => {
+          updateSession(db, sessionId, { permissionMode: mode });
+          gateway.notify({ kind: 'sessions_dirty', sessionId });
+        },
+        emit,
+      });
+    runtimes.set(sessionId, { engine: ctx.engine, runtime });
     return runtime;
   },
 });
@@ -201,10 +241,10 @@ const shutdown = (signal: string) => {
   // (SDK 不暴露子进程 pid,本层无法 SIGKILL)。
   const deadline = setTimeout(() => process.exit(0), 8000);
   deadline.unref();
-  void Promise.all(live.map(([, rt]) => rt.shutdown(2500).catch(() => false)))
+  void Promise.all(live.map(([, entry]) => entry.runtime.shutdown(2500).catch(() => false)))
     .then((results) => {
       const stuck = results.filter((ok) => !ok).length;
-      if (stuck > 0) console.warn(`[codex-flutter-server] shutdown: ${stuck} codex child process(es) did not settle in grace period`);
+      if (stuck > 0) console.warn(`[codex-flutter-server] shutdown: ${stuck} engine child process(es) did not settle in grace period`);
     })
     .finally(() => process.exit(0));
 };
@@ -228,9 +268,9 @@ async function restartSelf(): Promise<void> {
   if (live.length) console.log(`[codex-flutter-server] restart: aborting ${live.length} running session(s)...`);
   // 等子进程回收再拉新实例(宽限 1.5s:重启不该让用户干等;回收不了记日志继续,
   // 新实例的线程写锁协调会处理残留锁)
-  const settled = await Promise.all(live.map(([, rt]) => rt.shutdown(750).catch(() => false)));
+  const settled = await Promise.all(live.map(([, entry]) => entry.runtime.shutdown(750).catch(() => false)));
   const stuck = settled.filter((ok) => !ok).length;
-  if (stuck > 0) console.warn(`[codex-flutter-server] restart: ${stuck} codex child process(es) did not settle in grace period`);
+  if (stuck > 0) console.warn(`[codex-flutter-server] restart: ${stuck} engine child process(es) did not settle in grace period`);
   try {
     await app.close(); // 释放监听端口,让新实例能绑上
   } catch (error) {

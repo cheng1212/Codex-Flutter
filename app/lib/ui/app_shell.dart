@@ -25,12 +25,17 @@ class _AppShellState extends State<AppShell> {
   int _tab = 0;
   String? _projectFilter; // 项目 tab 选中的项目
 
+  /// 当前引擎(Codex | OpenCode):会话页 Tab 与项目 tab 共用同一份状态,
+  /// 项目计数只算当前引擎,点项目进会话页时引擎原样带过去,不悄悄藏会话。
+  String _engine = kEngineCodex;
+
   ZApp get app => widget.app;
 
   @override
   Widget build(BuildContext context) {
     final projects = <String, int>{};
     for (final s in app.sessions) {
+      if (engineOf(s) != _engine) continue; // 项目计数只含当前引擎
       final arch = s['archived'];
       if (arch == 1 || arch == true) continue;
       final p = '${s['project'] ?? ''}';
@@ -68,6 +73,8 @@ class _AppShellState extends State<AppShell> {
                 app: app,
                 onLogout: widget.onLogout,
                 initialProject: _projectFilter,
+                engine: _engine,
+                onEngineChanged: (e) => setState(() => _engine = e),
                 onOpenMine: () => setState(() => _tab = 2),
               ),
               _projectsTab(projectNames, projects),
@@ -117,6 +124,7 @@ class _AppShellState extends State<AppShell> {
   Widget _projectsTab(List<String> projectNames, Map<String, int> counts) {
     final uncategorized = app.sessions
         .where((s) {
+          if (engineOf(s) != _engine) return false;
           final arch = s['archived'];
           return !(arch == 1 || arch == true) && '${s['project'] ?? ''}'.isEmpty;
         })
@@ -135,6 +143,11 @@ class _AppShellState extends State<AppShell> {
         ],
       ),
       body: ListView(padding: const EdgeInsets.fromLTRB(20, 12, 20, 24), children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text('${engineLabel(_engine)} 会话 · 计数只含当前引擎,在会话页切换',
+              style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+        ),
         for (final p in projectNames)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -153,7 +166,7 @@ class _AppShellState extends State<AppShell> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
                     const SizedBox(height: 2),
-                    Text('${counts[p]} 个会话',
+                    Text('${counts[p]} 个 ${engineLabel(_engine)} 会话',
                         style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
                   ]),
                 ),
@@ -183,7 +196,7 @@ class _AppShellState extends State<AppShell> {
                     Text('未分类',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ZT.ink)),
                     const SizedBox(height: 2),
-                    Text('$uncategorized 个会话',
+                    Text('$uncategorized 个 ${engineLabel(_engine)} 会话',
                         style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
                   ]),
                 ),
@@ -404,9 +417,11 @@ class _AppShellState extends State<AppShell> {
             ],
             const SizedBox(height: 12),
             Divider(height: 1, color: ZT.line),
+            _row('引擎', 'Codex + OpenCode'),
+            Divider(height: 1, color: ZT.line),
             _row('会话数', '${app.sessions.length}', big: true),
             Divider(height: 1, color: ZT.line),
-            _row('模型数', '${app.models.length}', big: true),
+            _row('${engineLabel(_engine)} 模型数', '${app.modelsFor(_engine).length}', big: true),
             Divider(height: 1, color: ZT.line),
             FutureBuilder<PackageInfo>(
               future: PackageInfo.fromPlatform(),

@@ -3,6 +3,22 @@
 /// 筛选维度(对应参考稿 chips:全部/置顶/归档/项目)。
 enum SessionFilter { all, pinned, archived, project }
 
+/// 双引擎(暂时只有这两个,不做多引擎注册表):会话行 engine 字段取值。
+/// 缺失/未知一律归 Codex —— 旧会话与旧服务端都按 Codex 迁移口径显示。
+const String kEngineCodex = 'codex';
+const String kEngineOpencode = 'opencode';
+
+String normalizeEngine(Object? engine) =>
+    '$engine' == kEngineOpencode ? kEngineOpencode : kEngineCodex;
+
+String engineOf(Map<String, dynamic> session) =>
+    normalizeEngine(session['engine']);
+
+String engineLabel(Object? engine) =>
+    normalizeEngine(engine) == kEngineOpencode ? 'OpenCode' : 'Codex';
+
+bool isOpencode(Object? engine) => normalizeEngine(engine) == kEngineOpencode;
+
 /// 「未分类」哨兵:项目 tab 点未分类卡片时作为 project 传入,
 /// filterSessions 据此只保留没有项目归属的会话(AppBar 显示为「未分类」)。
 const String kUncategorizedProject = '__uncategorized__';
@@ -103,22 +119,25 @@ List<Map<String, dynamic>> sortSessions(
     });
 }
 
-/// 按维度 + 关键词过滤(标题/预览/项目名/模型包含,大小写不敏感)。
+/// 按引擎 + 维度 + 关键词过滤(标题/预览/项目名/模型/引擎包含,大小写不敏感)。
+/// [engine] 为 null 时不过滤引擎(兼容旧调用);给了就与搜索/置顶/归档/项目叠加。
 List<Map<String, dynamic>> filterSessions(
   List<Map<String, dynamic>> sessions, {
   required SessionFilter filter,
   String? query,
   String? project,
+  String? engine,
 }) {
   final q = (query ?? '').trim().toLowerCase();
   bool matchQuery(Map<String, dynamic> s) {
     if (q.isEmpty) return true;
     final preview = '${fieldOf(s, ['last_preview', 'lastMessage', 'last_message'])}';
-    final hay = '${s['title'] ?? ''} $preview ${s['project'] ?? ''} ${s['model'] ?? ''} ${tagsOf(s).join(' ')}'.toLowerCase();
+    final hay = '${s['title'] ?? ''} $preview ${s['project'] ?? ''} ${s['model'] ?? ''} ${engineOf(s)} ${engineLabel(engineOf(s))} ${tagsOf(s).join(' ')}'.toLowerCase();
     return hay.contains(q);
   }
 
   return sessions.where((s) {
+    if (engine != null && engineOf(s) != normalizeEngine(engine)) return false;
     final archived = _archivedOf(s);
     switch (filter) {
       case SessionFilter.all:
@@ -235,6 +254,23 @@ const List<(String, String, String)> kPermissionModes = [
   ('bypassPermissions', '完全访问', '不设沙箱,命令和 MCP 工具全部放行,慎用'),
 ];
 
+/// 权限模式(OpenCode 语义):同一个四档取值,真实含义与 Codex 沙箱完全不同,
+/// 标签/说明必须如实写,不能借用「工作区沙箱/完全访问」那套说法。
+/// - default/dontAsk:build agent、不自动批准;非交互运行里需要确认(ask)的
+///   操作会被 OpenCode 直接拒绝,不会弹审批卡(两档当前实际效果相同);
+/// - plan:plan agent,只出计划;
+/// - bypassPermissions:build agent + 自动批准,但显式 deny 规则仍然生效。
+const List<(String, String, String)> kOpenCodePermissionModes = [
+  ('default', '默认权限', 'build agent;需要确认(ask)的操作会被拒绝,不会弹审批卡'),
+  ('plan', '计划模式', 'plan agent,只读调研、先出计划,不直接动手'),
+  ('dontAsk', '不询问', 'build agent;需要确认(ask)的操作直接被拒绝,不会弹审批卡'),
+  ('bypassPermissions', '自动批准', '自动批准非拒绝权限;显式 deny 规则仍然生效,慎用'),
+];
+
+/// 按引擎取权限模式选项(取值四档不变,只有标签/说明随引擎)。
+List<(String, String, String)> permissionModesFor(Object? engine) =>
+    isOpencode(engine) ? kOpenCodePermissionModes : kPermissionModes;
+
 /// 归一权限模式:四个有效值原样;旧版存下的 acceptEdits/auto、空值与未知值 → default。
 String normalizePermissionMode(Object? mode) {
   final m = mode == null ? '' : '$mode';
@@ -244,8 +280,30 @@ String normalizePermissionMode(Object? mode) {
   return 'default';
 }
 
-/// 权限模式短标签(先归一)。
-String permissionModeLabel(Object? mode) {
+/// 权限模式短标签(先归一;标签随引擎)。
+String permissionModeLabel(Object? mode, {Object? engine}) {
   final m = normalizePermissionMode(mode);
-  return kPermissionModes.firstWhere((e) => e.$1 == m).$2;
+  return permissionModesFor(engine).firstWhere((e) => e.$1 == m).$2;
+}
+
+/// 刷新按钮说明:Codex 是从转录补回,OpenCode 只是重载服务器保存的记录
+/// (服务端 reload 对 OpenCode 是 DB 权威的 no-op),文案不能混。
+String reloadTooltip(Object? engine) => isOpencode(engine)
+    ? '刷新:重新加载服务器保存的会话记录'
+    : '全量重载:从 Codex 转录补回丢失消息';
+
+/// 刷新完成回执([merged] 为服务端补回条数;负数 = 重载接口失败后本地重建)。
+String reloadResultLabel(Object? engine, int merged) {
+  if (isOpencode(engine)) {
+    return switch (merged) {
+      > 0 => '完整重载:补回 $merged 条消息',
+      == 0 => '已刷新会话记录',
+      _ => '已重新加载会话记录',
+    };
+  }
+  return switch (merged) {
+    > 0 => '完整重载:补回 $merged 条丢失消息',
+    == 0 => '已对齐 Codex 转录,没有缺失消息',
+    _ => '已按 Codex 转录重建(清掉了 ${-merged} 条旧进程残留事件)',
+  };
 }

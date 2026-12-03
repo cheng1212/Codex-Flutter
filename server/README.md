@@ -1,12 +1,13 @@
 # codex-flutter-server
 
-手机上用 Codex 的本地后端：包装 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)（底层 `codex exec`），把 Codex 的 `ThreadEvent` 流翻译成 App 的 WebSocket 事件。对外协议与 Claude-Flutter 的 zcode-server 一致，App 不需要按 SDK 分支。
+手机上用 Codex / OpenCode 的本地后端：Codex 包装 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)（底层 `codex exec`），OpenCode 每轮起 `opencode run --format json` 子进程（prompt 走 stdin），两者都翻译成同一套 App WebSocket 事件。会话带不可变 `engine`（`codex`/`opencode`，存量默认 codex），服务端按引擎选 runtime，App 不需要按 SDK 分支。
 
 ## 前提
 
 - Node.js ≥ 20
 - 本机 Codex CLI 已登录：`codex login`（ChatGPT 账号或 API key）。服务端复用 `~/.codex/` 下的登录、`config.toml`、`models_cache.json` 与 `sessions/`（`CODEX_HOME` 可改位置）
 - SDK 自带对应平台的 codex 可执行文件；要用自己装的版本可设 `CODEX_CLI_PATH`
+- （可选）OpenCode 页签：本机装好 OpenCode CLI 并登录（`opencode models` 能列模型）。Windows 自动定位真 `opencode.exe`（npm `.cmd` shim 旁找 node_modules 真 exe，实在只有 shim 经 `cmd.exe` 严格引用调用）；`OPENCODE_BIN` 可覆盖
 
 ## 启动
 
@@ -36,6 +37,7 @@ npm run dev        # tsx watch
 | `CODEXF_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | CORS 白名单（只影响浏览器；App 不受限），逗号分隔，`*` 全放行 |
 | `CODEX_HOME` | `~/.codex` | Codex CLI 目录 |
 | `CODEX_CLI_PATH` | SDK 自带 | codex 可执行文件覆盖 |
+| `OPENCODE_BIN` | 自动定位 | OpenCode 可执行文件覆盖 |
 
 `CODEXF_URL` / `CODEXF_SESSION_ID` 由服务端注入给手机桥 MCP 子进程，不需要手动设。
 
@@ -45,6 +47,7 @@ npm run dev        # tsx watch
 - **官方目录**：读 `~/.codex/models_cache.json`（含每个模型支持的 reasoning effort）；缓存没生成时退回内置目录
 - **自定义路由**：`codex-routes.json` 的 `routes` / `providers`，只有显式列出的模型才注入 `model_provider`，按 provider 分组显示
 - App 的「思考等级」= `model_reasoning_effort`，选项取该模型声明的 efforts
+- **OpenCode**（`?engine=opencode`）：`opencode models` 按 provider 分组（首组「默认」= 不传 `--model`），条目无 efforts；探针超时封顶 + 30s 缓存，CLI 缺失/未登录回 `available:false` + 可读 `error`（分组响应带 `engine/available/error?/version?`）
 
 ## 权限模式 → 沙箱
 
@@ -59,9 +62,11 @@ npm run dev        # tsx watch
 
 旧库 / 旧客户端的 `acceptEdits`、`auto` 归一成 `default`（启动迁移 + PATCH 归一）。
 
+OpenCode 映射（无沙箱、无假审批卡）：`default`/`dontAsk` = `build` agent 不自动批准（非交互 ask 被拒，工具错误如实上屏）；`plan` = `plan` agent；`bypassPermissions` = `build` + 按 `opencode run --help` 探测的自动批准 flag（`--auto` 优先，旧版 `--dangerously-skip-permissions`），探不到整轮报错不降级；显式 deny 始终生效。
+
 ## 手机桥 MCP
 
-每轮 `codex exec` 的 `--config` 挂上 `mcp/codex-flutter-mcp.mjs`（零依赖 stdio JSON-RPC），给模型补上：
+每轮 `codex exec` 的 `--config` 挂上 `mcp/codex-flutter-mcp.mjs`（零依赖 stdio JSON-RPC），给模型补上（**桥是 Codex 专属，OpenCode 调不了**；服务端已排定的定时任务仍可触发 OpenCode 会话）：
 
 - `AskUserQuestion`：手机弹问询卡，阻塞到作答
 - `CronCreate` / `CronDelete` / `CronList`：定时任务存进 `crons` 表，服务端调度器每 30s 扫描到点触发（会话在跑则跳过本轮，一次性任务触发即删）
@@ -71,11 +76,11 @@ npm run dev        # tsx watch
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | /api/health | 免鉴权：版本、在跑数、弱令牌标记 |
-| GET | /api/models · /api/models/grouped | 模型列表 / 分组（带 efforts） |
-| GET/POST | /api/sessions | 列表 / 新建 `{title, cwd, model}` |
+| GET | /api/models · /api/models/grouped | 模型列表 / 分组；`?engine=codex\|opencode`（缺省 codex，非法 400），Codex 带 efforts，OpenCode 分组带 available/error/version |
+| GET/POST | /api/sessions | 列表 / 新建 `{title, cwd, model, engine}`（行带 `engine`；engine 创建定死，PATCH 改引擎 400） |
 | GET/PATCH/DELETE | /api/sessions/:id | 详情 / 改（title, isPinned, model, permissionMode, cwd, archived, tags）/ 删除 |
 | GET | /api/sessions/:id/messages | 分页历史 |
-| POST | /api/sessions/:id/reload · /fork · /ask | 从 rollout 重载 / 复制会话 / 问询应答 |
+| POST | /api/sessions/:id/reload · /fork · /ask | 从 rollout 重载（OpenCode 为 DB 权威 no-op）/ 复制会话（带 engine，OpenCode 首轮 `--fork`）/ 问询应答（Codex 专属） |
 | GET | /api/sessions/:id/export · /usage · /subagents · /backgrounds | 导出 Markdown / 会话用量 / 子代理 / 后台任务 |
 | POST | /api/sessions/:id/files | 文件上传（整包 base64 单次上传，≤50MB 快路径；>5MB 走分块上传） |
 | POST | /api/sessions/:id/uploads | 分块上传 init（4MiB 块，≤1GB，201 `{uploadId, chunkSize, totalChunks, have, expiresAt}`；507 磁盘不足） |
@@ -109,7 +114,7 @@ npm run dev        # tsx watch
 | kind | 说明 |
 |---|---|
 | authenticated / pong / subscribed / replay | 握手与重连补发（`subscribed.pending` 带待审批清单） |
-| session_created | Codex 线程 id（落库，resume 用） |
+| session_created | provider 会话 id（Codex 线程 / OpenCode ses_，落库，resume 用） |
 | text / thinking / tool_use / tool_result / error | 消息体（持久化）。同一 `toolId` 的 `tool_use` 重发 = 原地更新（todo_list → `update_plan`） |
 | stream_delta / thinking_delta | 增量流（不持久化） |
 | permission_request / permission_resolved | 「放开沙箱」/「批准计划」/ 问询卡 |
@@ -129,6 +134,8 @@ npm run dev        # tsx watch
 | todo_list | `update_plan`（同 id 重发） |
 | collab_tool_call: spawn_agent | `Task`（子代理面板） |
 
+OpenCode NDJSON（`{type,sessionID,part}`）映射：text→text（同 part 去重/增量 delta）、reasoning→thinking、tool_use 按工具名翻译（bash→`Bash`、todowrite→`update_plan`、task→`Task`、question→`AskUserQuestion`、edit/write 保留原生名）、step_finish 聚合 usage/cost（contextWindow 未知记 0）、error→error；每轮恰好一条 complete，resume 目标不存在且无有用事件时 fresh 重试一次。
+
 ## 测试
 
 ```bash
@@ -146,3 +153,4 @@ node scripts/smoke-abort.mjs <sessionId>   # 中止冒烟
 - 复制会话 = 拷贝 rollout；手动压缩 = 一轮 `model_auto_compact_token_limit=1` 的特殊回合
 - `collab_tool_call` 不在 SDK 类型里，按 codex-cli 0.146.1 实测格式解析
 - 不产生后台任务事件（`task_*`），后台任务面板通常为空
+- OpenCode 经 CLI `run --format json` 非交互运行：服务端电脑须装好并登录 OpenCode（`OPENCODE_BIN` 覆盖定位）；无交互式权限审批卡（ask 被拒，除非完全访问自动批准，显式 deny 仍生效）；暂不导入 OpenCode 本地旧会话（DB 历史权威）；剩余额度/子代理面板 Codex 专属；桥 MCP 工具 Codex 专属（服务端定时任务可触发 OpenCode 会话）；删除 OpenCode 会话仅 best-effort 删 provider 会话，失败不挡 App 删除；确切 CLI 版本以服务端电脑实装为准，未实机验证前自动批准/`--fork` 按 help 探测、缺失如实报错

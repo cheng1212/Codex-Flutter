@@ -17,21 +17,21 @@ There is no username/password auth and no `POST /api/auth/register|login`. The s
 All paths below are under `http://<host>:3005` and require the Bearer token except `GET /api/health`.
 
 - GET /api/health: server health (version, uptime, running sessions, weak-token flag). No auth.
-- GET /api/models, GET /api/models/grouped: model catalog / grouped catalog with effort options. The catalog reads the local Codex `models_cache.json`; presence is not a guarantee of account availability.
-- GET /api/sessions: session list (with `isRunning` / `awaitingApproval` badges).
-- POST /api/sessions: `{"title","cwd","model"}` → new session.
+- GET /api/models, GET /api/models/grouped: model catalog / grouped catalog. `?engine=` defaults to `codex` (invalid values → 400). Codex reads the local `models_cache.json` and entries carry effort options; presence is not a guarantee of account availability. `?engine=opencode` probes `opencode models` (bounded timeout, ~30s cache): `/api/models` returns `string[]` (default first), grouped returns `{groups:[{id,label,models:[{id,label,description?}]}], engine:'opencode', available, error?, version?}` with no `efforts` on OpenCode entries. Codex grouped keeps `{groups}` and adds `engine:'codex', available:true`.
+- GET /api/sessions: session list (with `isRunning` / `awaitingApproval` badges). Every row carries `engine: 'codex'|'opencode'` (existing sessions migrate/default to `codex`).
+- POST /api/sessions: `{"title","cwd","model","engine"}` → new session; `engine` defaults to `codex`, invalid values → 400. Engine is immutable: PATCH with a different/invalid `engine` → 400.
 - GET/PATCH/DELETE /api/sessions/:id: detail / update (title, isPinned, model, permissionMode, cwd, archived, tags) / delete.
 - POST /api/sessions/import-local: import local Codex CLI sessions from disk.
 - POST /api/sessions/batch-delete: `{"ids":[...]}` → `{deleted, missing}`.
 - GET /api/sessions/:id/messages?limit=&offset= / &beforeSeq=: paged history. Rows carry the full outbound event (including `seq`) in `meta`; user image messages carry the `images` data-URI list there.
-- POST /api/sessions/:id/reload: rebuild history from the on-disk CLI transcript (idempotent), returns `{ok, merged}`.
+- POST /api/sessions/:id/reload: rebuild history from the on-disk CLI transcript (idempotent), returns `{ok, merged}`. OpenCode sessions are DB-authoritative: reload is a no-op `{ok:true, merged:0}` and never reads Codex rollouts.
 - GET /api/sessions/:id/export: session as Markdown, returns `{filename, markdown}`.
-- POST /api/sessions/:id/fork: copy a session (messages + config).
+- POST /api/sessions/:id/fork: copy a session (messages + config, including `engine`); OpenCode forks use the provider id with `--fork` on the first turn when the CLI supports it.
 - POST /api/sessions/:id/files: single-shot file upload, JSON fileName/dataB64 (base64), max 50MB decoded (bodyLimit 72MB); stored under the session cwd's uploads/ and returns ok/path/fileName/size. This is the 5MB-and-under fast path.
 - Chunked resumable upload v1 (self-built, 4MiB chunks, 1GB cap, no tus): POST /api/sessions/:id/uploads (init, 201 with uploadId/chunkSize/totalChunks/have/expiresAt; 507 when disk free is under size x 1.2; max 2 concurrent uploads per session), GET /api/sessions/:id/uploads/:uploadId (status, have computed from chunk files on disk), PUT .../chunks/:index (octet-stream, bodyLimit 5MiB, 60s timeout), POST .../complete (409 missing chunks, 422 SHA-256 mismatch, renames into cwd/uploads/), DELETE .../:uploadId (idempotent cancel), GET /api/sessions/:id/uploads (list). Temp state lives in <dataDir>/upload-tmp/<uploadId>/ (meta.json + offset-written .part + chunk-<i> markers); incomplete uploads expire after 24h (startup + hourly sweep); deleting a session also removes its upload-tmp entries and cwd/uploads/.
 - POST /api/sessions/:id/ask: phone-bridge `AskUserQuestion` long-poll (409 when the session is not running).
 - GET /api/sessions/:id/usage: per-session usage (tokens / cost / context).
-- GET /api/sessions/:id/backgrounds, GET /api/sessions/:id/subagents, GET /api/sessions/:id/subagents/:agentId/messages: background tasks, subagent list and subagent transcript.
+- GET /api/sessions/:id/backgrounds, GET /api/sessions/:id/subagents, GET /api/sessions/:id/subagents/:agentId/messages: background tasks, subagent list and subagent transcript (subagents are Codex-rollout only; OpenCode returns empty).
 - GET /api/projects, POST /api/projects, PATCH/DELETE /api/projects/:name: project directories (subfolders of the projects root).
 - GET/POST /api/crons, GET /api/crons/:id/runs, PATCH /api/crons/:id, DELETE /api/crons/:id, POST /api/crons/:id/run, POST /api/crons/:id/restart: cron tasks (the server scheduler scans every 30s; a one-shot task is only marked fired after a successful trigger, a skipped run is retried on the next scan).
 - GET /api/usage?range=today|1d|7d|30d|all: global usage aggregation (calendar-day boundaries).
@@ -61,7 +61,7 @@ Incoming kinds:
 - sessions_dirty: seq-less broadcast that the session list changed.
 - context_usage / context_compacted: live context usage and compaction boundary.
 
-Model / permissionMode choices are sent with every `chat.send` and stored per session on the server. Cross-device preference synchronization is not implemented.
+Model / permissionMode choices are sent with every `chat.send` and stored per session on the server. Cross-device preference synchronization is not implemented. The server picks the runtime by the session's `engine` (Codex SDK vs `opencode run --format json` with the prompt on stdin) and refreshes config from the DB on every send; thinking level is ignored for OpenCode. `GET /api/rate-limits?engine=opencode` returns empty windows with `available:false` (rate limits are a Codex rollout snapshot). Deleting an OpenCode session best-effort deletes the provider session via CLI without blocking or failing the app delete, and never writes a Codex import tombstone.
 
 ## Remote access
 
@@ -69,7 +69,7 @@ Another developer should run their own backend and log into Codex locally. Your 
 
 ## Validation and limits
 
-Before merging, run the checks from `AGENTS.md`: server `npx tsc --noEmit && npm test` (`vitest run`), app `flutter analyze && flutter test`. The current app version is 2.0.0+1 (`app/pubspec.yaml`); bump `version: X.Y.Z+build` on every release. No physical-device UI acceptance test has been completed. Development dependency audit still reports issues; production-only audit reported zero at review time.
+Before merging, run the checks from `AGENTS.md`: server `npx tsc --noEmit && npm test` (`vitest run`), app `flutter analyze && flutter test`. OpenCode runs through the installed CLI on the server machine (Windows included; `OPENCODE_BIN` overrides resolution, `.cmd` shims are handled): it must be installed and logged in there. There is no interactive permission approval card for OpenCode in this version (ask is rejected in non-interactive runs unless bypass auto-approve is on; explicit deny rules still apply), no OpenCode local-session import yet, and bridge MCP tools are Codex-only although server-scheduled crons can trigger OpenCode sessions. The exact OpenCode CLI version on the user's machine is unverified until his run. The current app version is 2.0.0+1 (`app/pubspec.yaml`); bump `version: X.Y.Z+build` on every release. No physical-device UI acceptance test has been completed. Development dependency audit still reports issues; production-only audit reported zero at review time.
 
 ## App chat (2.0.0)
 

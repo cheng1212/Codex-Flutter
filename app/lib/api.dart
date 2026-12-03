@@ -6,6 +6,24 @@ import 'http_fn.dart';
 
 export 'http_fn.dart' show HttpFn, ZApiException, ApiErrorKind, apiErrorMessage, RawBody;
 
+/// 分组模型响应:groups 之外带引擎可用性元数据(OpenCode CLI 缺失/未登录时
+/// available=false + error 说明;旧 Codex 响应没有这些字段,默认可用)。
+class ModelGroupsResult {
+  const ModelGroupsResult({
+    required this.groups,
+    this.engine = 'codex',
+    this.available = true,
+    this.error,
+    this.version,
+  });
+
+  final List<Map<String, dynamic>> groups;
+  final String engine;
+  final bool available;
+  final String? error;
+  final String? version;
+}
+
 class ZApi {
   ZApi({required this.baseUrl, required this.token, HttpFn? http, this.onUnauthorized})
       : _http = http ?? platformHttp(baseUrl: baseUrl, token: token);
@@ -33,20 +51,41 @@ class ZApi {
     }
   }
 
-  Future<List<String>> models() async {
-    final res = await _call('GET', '/api/models', null);
+  /// 平铺模型。Codex 走裸路径(兼容旧服务端);OpenCode 带 engine 查询。
+  Future<List<String>> models({String engine = 'codex'}) async {
+    final path = engine == 'opencode' ? '/api/models?engine=opencode' : '/api/models';
+    final res = await _call('GET', path, null);
     return [if (res is List) for (final m in res) '$m'];
   }
 
-  /// 分组模型:/api/models/grouped → [{id,label,models:[{id,label}]}]
-  Future<List<Map<String, dynamic>>> modelGroups() async {
-    final res = await _call('GET', '/api/models/grouped', null);
-    final groups = (res is Map ? res['groups'] : null);
-    if (groups is List) {
-      return [for (final g in groups) (g as Map).cast<String, dynamic>()];
-    }
-    return const [];
+  /// 分组模型 + 可用性元数据:/api/models/grouped[?engine=opencode]
+  /// → {groups:[{id,label,models:[{id,label,description?}]}], engine,
+  ///    available, error?, version?}(Codex 旧形状只有 groups)。
+  Future<ModelGroupsResult> modelGroupsInfo({String engine = 'codex'}) async {
+    final path = engine == 'opencode'
+        ? '/api/models/grouped?engine=opencode'
+        : '/api/models/grouped';
+    final res = await _call('GET', path, null);
+    if (res is! Map) return ModelGroupsResult(groups: const [], engine: engine);
+    final groups = res['groups'];
+    final error = '${res['error'] ?? ''}'.trim();
+    final version = '${res['version'] ?? ''}'.trim();
+    return ModelGroupsResult(
+      groups: [
+        if (groups is List)
+          for (final g in groups)
+            if (g is Map) g.cast<String, dynamic>(),
+      ],
+      engine: '${res['engine'] ?? engine}',
+      available: res['available'] is bool ? res['available'] as bool : true,
+      error: error.isEmpty ? null : error,
+      version: version.isEmpty ? null : version,
+    );
   }
+
+  /// 分组模型(只要 groups 的旧入口)。
+  Future<List<Map<String, dynamic>>> modelGroups({String engine = 'codex'}) async =>
+      (await modelGroupsInfo(engine: engine)).groups;
 
   Future<List<Map<String, dynamic>>> sessions() async {
     final res = await _call('GET', '/api/sessions', null);
@@ -56,11 +95,12 @@ class ZApi {
     return const [];
   }
 
-  Future<Map<String, dynamic>> createSession({String? title, String? cwd, String? model}) async {
+  Future<Map<String, dynamic>> createSession({String? title, String? cwd, String? model, String? engine}) async {
     final res = await _call('POST', '/api/sessions', {
       'title': ?title,
       'cwd': ?cwd,
       'model': ?model,
+      'engine': ?engine,
     });
     return (res as Map).cast<String, dynamic>();
   }
