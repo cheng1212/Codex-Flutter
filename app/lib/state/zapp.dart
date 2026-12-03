@@ -12,7 +12,7 @@ import '../debug_log.dart';
 import '../image_echo_map.dart';
 import '../ws.dart';
 import '../notify.dart';
-import '../session_utils.dart' show engineOf, isCleartextBaseUrl, kEngineOpencode, normalizeEngine, normalizePermissionMode;
+import '../session_utils.dart' show engineLabel, engineOf, isCleartextBaseUrl, isCodex, kEngineCodex, normalizeEngine, normalizePermissionMode;
 import 'reducer.dart';
 import 'slices/chat_slice.dart';
 import 'slices/models_slice.dart';
@@ -691,7 +691,7 @@ class ZApp extends ChangeNotifier {
     final e = normalizeEngine(engine);
     final s = await _api.createSession(title: title, cwd: cwd, model: model, engine: e);
     s['engine'] ??= e; // 旧服务端不回 engine 时按创建意图回填,聊天页身份不串
-    final last = await _readLastMode();
+    final last = await _readLastMode(e);
     if (last != null && last != 'default') {
       final id = s['id'];
       if (id is String) {
@@ -711,21 +711,24 @@ class ZApp extends ChangeNotifier {
   /// 上次使用的权限模式(SharedPreferences 持久化);新建会话自动沿用。
   static const _kLastMode = 'zcode.lastPermissionMode';
 
+  String _modeKey(String engine) => normalizeEngine(engine) == kEngineCodex
+      ? _kLastMode : '$_kLastMode.${normalizeEngine(engine)}';
+
   /// 模式选择器确认后调用:记住选择,下个新会话自动应用。
   /// prefs 不可用(测试环境/插件异常)时静默放弃,只影响记忆不影响功能。
-  Future<void> rememberPermissionMode(String mode) async {
+  Future<void> rememberPermissionMode(String mode, {String engine = kEngineCodex}) async {
     try {
       final p = await SharedPreferences.getInstance();
-      await p.setString(_kLastMode, mode);
+      await p.setString(_modeKey(engine), mode);
     } on Object {
       // 放弃记忆
     }
   }
 
-  Future<String?> _readLastMode() async {
+  Future<String?> _readLastMode(String engine) async {
     try {
       final p = await SharedPreferences.getInstance();
-      final m = p.getString(_kLastMode);
+      final m = p.getString(_modeKey(engine));
       // 旧版记下的 acceptEdits/auto 归一成 default(= 不沿用)
       return m == null ? null : normalizePermissionMode(m);
     } on Object {
@@ -788,8 +791,8 @@ class ZApp extends ChangeNotifier {
     if (sid == null || compacting) return;
     // /compact 是 Codex 的指令;OpenCode 会话发过去只会变成一条普通消息。
     final row = sessions.where((s) => '${s['id']}' == sid).firstOrNull;
-    if (row != null && engineOf(row) == kEngineOpencode) {
-      error = 'OpenCode 会话不支持压缩上下文';
+    if (row != null && !isCodex(engineOf(row))) {
+      error = '${engineLabel(engineOf(row))} 会话不支持此处的 Codex 压缩命令';
       notifyListeners();
       return;
     }

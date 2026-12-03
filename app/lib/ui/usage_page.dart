@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../session_utils.dart' show engineLabel, isOpencode, kEngineCodex;
+import '../session_utils.dart' show engineLabel, isCodex, kEngineCodex;
 import '../state/zapp.dart';
 import '../theme.dart';
 import '../usage_stats.dart';
@@ -87,7 +87,7 @@ class _UsagePageState extends State<UsagePage> {
 
   void _load() {
     app.loadUsageStats(range: _choice.serverRange);
-    if (!isOpencode(widget.engine)) app.loadRateLimits();
+    if (isCodex(widget.engine)) app.loadRateLimits();
   }
 
   @override
@@ -110,7 +110,7 @@ class _UsagePageState extends State<UsagePage> {
       ),
       body: view == null
           ? ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
-              if (!isOpencode(widget.engine)) ...[
+              if (isCodex(widget.engine)) ...[
                 _quotaCard(),
                 const SizedBox(height: 12),
               ],
@@ -133,7 +133,7 @@ class _UsagePageState extends State<UsagePage> {
               backgroundColor: ZT.surface,
               onRefresh: () async => _load(),
               child: ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
-                if (!isOpencode(widget.engine)) ...[
+                if (isCodex(widget.engine)) ...[
                   _quotaCard(),
                   const SizedBox(height: 12),
                 ],

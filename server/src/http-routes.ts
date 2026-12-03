@@ -10,7 +10,8 @@ import { importLocalSessions, reloadSessionTranscript, listSubagents, readSubage
 import { readOutputTail } from './backgrounds.js';
 import { listProjects, createProject, renameProject, renameProjectSessions, deleteProjectDir, projectSessionIds } from './projects.js';
 import { listModels, listModelGroups, OpenCodeModelCatalog } from './models.js';
-import { isEngine, parseEngineQuery } from './engine.js';
+import { engineLabel, isEngine, parseEngineQuery } from './engine.js';
+import { claudeModelCatalog } from './claude/catalog.js';
 import { deleteOpenCodeProviderSession, type OpenCodeCaptureRunner } from './opencode/cli.js';
 import { normalizePermissionMode, ASK_TIMEOUT_MS } from './protocol/codex-options.js';
 import { latestRateLimits } from './protocol/rollout.js';
@@ -467,7 +468,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
   timer.unref?.();
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionsChanged?: () => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string; opencodeRunner?: OpenCodeCaptureRunner; deleteOpenCodeSession?: (providerSessionId: string) => Promise<unknown> | unknown }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; claudeRoutesPath?: string; onSessionDeleted?: (sessionId: string) => void; onSessionsChanged?: () => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string; opencodeRunner?: OpenCodeCaptureRunner; deleteOpenCodeSession?: (providerSessionId: string) => Promise<unknown> | unknown }): void {
   const dataDir = deps.dataDir ?? path.join(os.tmpdir(), 'codex-flutter-upload-tmp');
   registerUploadRoutes(app, { db: deps.db, projectsRoot: deps.projectsRoot, dataDir });
   // OpenCode 模型探针:每进程一份短缓存目录;runner 可注入(测试不碰真 CLI)
@@ -547,13 +548,14 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // OpenCode 返回 string[](默认在首位);分组带 available/error/version 元数据。
   app.get('/api/models', async (req, reply) => {
     const engine = parseEngineQuery((req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     if (engine === 'opencode') {
       const r = await openCodeCatalog.get();
       const ids: string[] = [];
       for (const g of r.groups) for (const m of g.models) if (!ids.includes(m.id)) ids.push(m.id);
       return ids;
     }
+    if (engine === 'claude') return claudeModelCatalog(deps.claudeRoutesPath).groups.flatMap((group) => group.models.map((model) => model.id));
     return listModels(deps.routesPath);
   });
 
@@ -561,8 +563,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // OpenCode 按 provider 分组(条目无 efforts)。两者都带 engine/available。
   app.get('/api/models/grouped', async (req, reply) => {
     const engine = parseEngineQuery((req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     if (engine === 'opencode') return openCodeCatalog.get();
+    if (engine === 'claude') return claudeModelCatalog(deps.claudeRoutesPath);
     return { groups: listModelGroups(deps.routesPath), engine: 'codex' as const, available: true };
   });
 
@@ -589,8 +592,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as { sessionsDir?: string; projectsDir?: string; engine?: string };
     // 本地导入是 Codex rollout 专属:OpenCode 暂不导入本地旧会话,如实回 0
     const engine = parseEngineQuery(body.engine ?? (req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
-    if (engine === 'opencode') return { imported: 0, skipped: 0 };
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
+    if (engine !== 'codex') return { imported: 0, skipped: 0 };
     const imported = importLocalSessions(deps.db, { sessionsDir: body.sessionsDir ?? body.projectsDir });
     if (imported.imported > 0) deps.onSessionsChanged?.();
     return imported;
@@ -600,7 +603,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as Record<string, unknown>;
     // engine 缺省 codex(旧客户端);给了非法值 400,绝不静默建错引擎的会话
     if (body.engine !== undefined && !isEngine(body.engine)) {
-      return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+      return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     }
     const created = createSession(deps.db, {
       title: typeof body.title === 'string' ? body.title : undefined,
@@ -831,8 +834,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as { questions?: unknown };
     if (!Array.isArray(body.questions) || body.questions.length === 0) return reply.code(400).send({ error: 'questions 必填' });
     // 手机桥 MCP 是 Codex 专属:OpenCode 会话不弹问询卡
-    if (getSession(deps.db, id)?.engine === 'opencode') {
-      return reply.code(409).send({ error: 'OpenCode 不支持手机桥问询卡' });
+    const session = getSession(deps.db, id);
+    if (session && session.engine !== 'codex') {
+      return reply.code(409).send({ error: `${engineLabel(session.engine)} 不使用 Codex 手机桥问询卡` });
     }
     if (!deps.askUser || !deps.isRunning?.(id)) return reply.code(409).send({ error: '会话不在运行,无法提问' });
     // 长轮询期间对端断开(codex 被中止/MCP 工具超时杀了桥进程)→ 撤掉手机上的问询卡,
@@ -910,10 +914,10 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // 无数据(还没跑过/读不到)返回空 windows,App 显示如实空态,不报错。
   app.get('/api/rate-limits', async (req, reply) => {
     const engine = parseEngineQuery((req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     // 剩余额度是 Codex rollout 快照:OpenCode 如实回空窗口,不冒充有额度数据
-    if (engine === 'opencode') {
-      return { planType: null, updatedAt: null, windows: [], engine: 'opencode' as const, available: false };
+    if (engine !== 'codex') {
+      return { planType: null, updatedAt: null, windows: [], engine, available: false };
     }
     return { ...(latestRateLimits() ?? { planType: null, updatedAt: null, windows: [] }), engine: 'codex' as const, available: true };
   });

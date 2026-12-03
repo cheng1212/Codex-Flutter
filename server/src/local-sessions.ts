@@ -353,7 +353,7 @@ export function reloadSessionTranscript(
   const session = getSession(db, sessionId);
   // OpenCode 没有 Codex rollout:DB 历史即权威,重载是 no-op(merged=0),绝不拿
   // provider id 去扫 ~/.codex 把别人的转录盖进来。
-  if (session?.engine === 'opencode') return { merged: 0, ok: true };
+  if (session && session.engine !== 'codex') return { merged: 0, ok: true };
   if (!session?.provider_session_id) return { merged: 0 };
   if (opts.isRunning) return { merged: 0 };
   const existing = db.prepare('SELECT * FROM messages WHERE session_id=? ORDER BY seq')
@@ -456,7 +456,7 @@ function firstUserMessage(file: string): string {
  */
 export function listSubagents(db: Db, sessionId: string, opts: { sessionsDir?: string } = {}): SubagentSummary[] {
   const session = getSession(db, sessionId);
-  if (session?.engine === 'opencode') return []; // 子代理面板是 Codex rollout 概念
+  if (session && session.engine !== 'codex') return []; // 子代理面板是 Codex rollout 概念
   const parent = session?.provider_session_id;
   if (!parent) return [];
   const rows: SubagentSummary[] = [];
@@ -492,7 +492,7 @@ export function readSubagentTranscript(
 ): Array<{ seq: number } & ProtocolEvent> {
   if (!/^[A-Za-z0-9_-]+$/.test(agentId)) return [];
   const session = getSession(db, sessionId);
-  if (session?.engine === 'opencode') return [];
+  if (session && session.engine !== 'codex') return [];
   if (!session?.provider_session_id) return [];
   const file = findRolloutPath(agentId, opts.sessionsDir ?? sessionsDir());
   if (!file) return [];

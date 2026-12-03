@@ -1,5 +1,6 @@
 import type { Server, IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { normalizeEngine } from '../engine.js';
 import type { Db } from '../db.js';
 import { appendMessage, updateSession, maxSeq, createRun, finishRun, recordCronToolUse } from '../db.js';
 import { cronExpectCreate, cronResolveCreate, cronResolveDelete } from '../cron-links.js';
@@ -215,7 +216,7 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
   const sessionEngine = (sessionId: string): string => {
     try {
       const row = deps.db.prepare('SELECT engine FROM sessions WHERE id=?').get(sessionId) as { engine?: string } | undefined;
-      return row?.engine === 'opencode' ? 'opencode' : 'codex';
+      return normalizeEngine(row?.engine);
     } catch {
       return 'codex';
     }
