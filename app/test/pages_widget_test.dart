@@ -112,13 +112,13 @@ void main() {
           find.widgetWithText(TextField, '搜索会话、项目或任务…'), 'bug');
       await tester.pump();
       await tester.tap(find.text('ZCode'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('zcode-remote-panel')), findsOneWidget);
       expect(find.text('新建会话'), findsNothing);
       expect(find.text('修bug'), findsNothing);
       expect(engineChanges, isEmpty);
       await tester.tap(find.text('Codex'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('修bug'), findsOneWidget);
       expect(find.text('写文档'), findsNothing);
       expect(engineChanges, isEmpty);

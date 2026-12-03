@@ -85,6 +85,7 @@ export class WorkBuddyAcp {
   private buf = '';
   private diagnostic = '';
   private unavailable: Error | undefined;
+  private receivedFrame = false;
   private readonly pending = new Map<number, Pending>();
   readonly closed: Promise<void>;
   isClosed = false;
@@ -99,7 +100,9 @@ export class WorkBuddyAcp {
         if (this.isClosed) return;
         this.isClosed = true;
         this.fail(isAuthError(this.diagnostic) ? new Error(WB_AUTH_ERROR) :
-          error ?? new Error('WorkBuddy CLI 已结束，没有完成 ACP 回合。'));
+          error ?? new Error(this.receivedFrame
+            ? 'WorkBuddy CLI 已结束，没有完成 ACP 回合。'
+            : 'WorkBuddy CLI 未返回 ACP 协议响应。请确认该入口实际支持 ACP；当前桌面内置 CLI 可能不能独立使用此模式。'));
         resolve();
       };
       child.once('error', () => close(new Error('WorkBuddy CLI 启动失败，请检查 CLI、Node 路径和运行用户。')));
@@ -139,6 +142,7 @@ export class WorkBuddyAcp {
       return !this.unavailable;
     }
     if (frame.jsonrpc !== '2.0') return true;
+    this.receivedFrame = true;
     const method = string(frame.method);
     const id = frame.id;
     if (method) {
