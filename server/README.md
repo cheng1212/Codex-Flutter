@@ -160,13 +160,15 @@ node scripts/smoke-abort.mjs <sessionId>   # 中止冒烟
 WorkBuddy 入口使用 **独立 CLI 会话**，不接管已打开的桌面会话，不复用桌面登录。
 在运行 CodeX Remote server 的同一 Windows 用户下设置：
 
-- `CODEXF_WORKBUDDY_CLI`：官方 CLI 的绝对路径。可用已在本机交接中确认的
-  内置 `codebuddy-lite-wb.mjs`，或官方 CLI 的可执行文件；不要填写 .cmd/.bat。
+- `CODEXF_WORKBUDDY_CLI`：实际支持 ACP 的官方 CLI 绝对路径；不要填写 .cmd/.bat。
+  本机桌面 5.11.3.0 内置 `codebuddy-lite-wb.mjs` 虽列出 ACP 帮助，实测
+  初始化请求后却正常退出且没有协议响应，暂不能据此作为可用入口。
 - `CODEXF_WORKBUDDY_NODE`：可选，执行 .mjs/.js/.cjs 的 Node 绝对路径。
   未设置时使用当前运行 server 的 Node。
 - 先在同一 Windows 用户下手动打开该 CLI 完成 `/login`，再重启本服务。
   模型目录「可用」仅指 CLI 路径通过检查，不能证明账号登录或真模可用。
-  现有交接的真机试跑返回 Authentication required；ACP 真机往返仍待验收。
+  print 模式真机试跑返回 Authentication required；本轮 ACP 没有收到响应，
+  尚未通过真实聊天验收。正式部署暂不设置这两个环境变量，UI 如实显示未配置。
 
 运行时通过参数数组启动 `--acp --permission-mode default`，Ubuntu/Windows
 均不拼接 shell 命令。每轮新进程，按现有 CLI 会话 ID 恢复；收到复读历史不会
