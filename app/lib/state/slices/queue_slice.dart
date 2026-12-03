@@ -52,17 +52,22 @@ class QueueSlice {
     onChanged();
   }
 
-  /// 入队。返回 'queued' 成功 / 'duplicate' 队内已有同文消息(去重不入) /
+  /// 入队。返回 'queued' 成功 / 'duplicate' 文本与附件都相同 /
   /// 'session-changed'([expectedSessionId] 与当前会话不一致,A-H2 拒绝
   /// 进错会话的队列)。
   String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) {
     final sid = currentSessionId();
     if (expectedSessionId != null && expectedSessionId != sid) return 'session-changed';
-    if (sid == null) return 'queued';
+    if (sid == null) return 'session-changed';
     final norm = text.trim();
     final q = _queues.putIfAbsent(sid, () => <QueuedMessage>[]);
     for (final m in q) {
-      if (m.text.trim() == norm && m.images.length == images.length) return 'duplicate';
+      if (m.text.trim() == norm &&
+          _sameItems(m.images, images) &&
+          _sameItems(m.filePaths, filePaths) &&
+          _sameItems(m.imagePaths, imagePaths)) {
+        return 'duplicate';
+      }
     }
     q.add(QueuedMessage(
       id: 'q${DateTime.now().microsecondsSinceEpoch}_${_queuedSeq++}',
@@ -74,6 +79,14 @@ class QueueSlice {
     ));
     onChanged();
     return 'queued';
+  }
+
+  bool _sameItems(List<String> first, List<String> second) {
+    if (first.length != second.length) return false;
+    for (var i = 0; i < first.length; i++) {
+      if (first[i] != second[i]) return false;
+    }
+    return true;
   }
 
   /// 置顶:把第 [index] 条提到队首(下一次优先推它)。

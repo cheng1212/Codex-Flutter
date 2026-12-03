@@ -69,6 +69,7 @@ ZApp makeApp(FakeHttp http, FakeChannel channel, {Object? sessions}) {
           },
         '/api/sessions' => sessions ?? <Map>[],
         '/api/crons' => <Map>[],
+        '/api/sessions/batch-delete' => {'deleted': ((c.body as Map)['ids'] as List).length, 'missing': <String>[]},
         _ => null,
       };
   final socket = ZSocket(

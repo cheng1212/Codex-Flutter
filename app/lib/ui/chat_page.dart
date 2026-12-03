@@ -207,62 +207,42 @@ class _ChatPageState extends State<ChatPage> {
     if (mounted) setState(() {});
   }
 
-  /// 底部快捷条:模型 + 安全/用量/计划/任务/刷新 共 6 个等宽磁贴,放在输入条下方
-  /// (用户要求恢复 UI 2.0 之前的位置;顶栏入口同时保留,两处都有)。
-  /// 注意第 2 块曾贴错标签:图标 query_stats、文案曾是“思考”,实际打开用量弹层,
-  /// 已改成“用量”;思考等级入口仍在模型弹层底部。
-  Widget _quickBar(bool planOn, bool taskOn) {
-    final tiles = <(IconData, String, String, Color?, bool, VoidCallback)>[
-      (Icons.shield_rounded, '安全', '权限模式:${_modeLabel(_mode)}',
-          _mode == 'default' ? null : ZT.lemon, false, _pickMode),
-      (Icons.query_stats_rounded, '用量', '用量统计',
-          chat.usage == null ? null : ZT.aqua, false, _openUsageSheet),
-      (Icons.account_tree_rounded, '计划', '执行计划', planOn ? ZT.primary : null,
-          false, _openPlanSheet),
-      // 任务中心:子代理/后台/定时 三 Tab;任一有活动点亮紫色
-      (
-        Icons.checklist_rounded,
-        '任务',
-        _engine == kEngineOpencode ? '后台任务 · 定时任务' : '子代理 · 后台任务 · 定时任务',
-        (taskOn || _cronsOn) ? ZT.grape : null,
-        false,
-        _openTasks,
-      ),
-      (Icons.refresh_rounded, '刷新', reloadTooltip(_engine), null,
-          app.historyLoading, () async {
-        final merged = await app.fullReload(widget.sessionId);
-        if (mounted) showToast(context, reloadResultLabel(_engine, merged));
-      }),
-    ];
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 7, 10, 2),
-      child: Row(
-        children: [
-          Expanded(
-            child: _QuickTile(
-              icon: Icons.bolt_rounded,
-              label: _modelLabel(),
-              tooltip: '模型:$_model',
-              accent: _model == 'default' ? null : ZT.aqua,
-              onTap: _pickModel,
-            ),
+  // 两个高频开关固定在输入框下方，状态可读、一步可达。
+  Widget _quickBar(bool taskOn) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Row(children: [
+        Expanded(
+          child: _QuickTile(
+            icon: Icons.bolt_rounded, label: '模型', value: _modelLabel(),
+            onTap: _pickModel,
           ),
-          for (final (icon, label, tooltip, accent, busy, onTap) in tiles) ...[
-            const SizedBox(width: 8),
-            Expanded(
-              child: _QuickTile(
-                icon: icon,
-                label: label,
-                tooltip: tooltip,
-                accent: accent,
-                busy: busy,
-                onTap: onTap,
-              ),
-            ),
-          ],
-        ],
-      ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _QuickTile(
+            icon: Icons.tune_rounded, label: '权限', value: _modeLabel(_mode),
+            accent: _mode == 'default' ? null : ZT.lemonText,
+            onTap: _pickMode,
+          ),
+        ),
+        const SizedBox(width: 6),
+        _tasksButton(taskOn),
+      ]),
     );
+  }
+
+  void _stopCurrentRun() {
+    HapticFeedback.mediumImpact();
+    if (!app.abort()) {
+      showToast(context, app.error ?? '停止失败，请稍后再按');
+      return;
+    }
+    setState(() => _stopping = true);
+    _stopTimer?.cancel();
+    _stopTimer = Timer(const Duration(seconds: 10), () {
+      if (mounted && _stopping) setState(() => _stopping = false);
+    });
   }
 
   /// 执行计划弹层:从消息流里的 PlanPanel 取最新步骤,粘性缓存防翻篇闪没。
@@ -627,7 +607,11 @@ class _ChatPageState extends State<ChatPage> {
   String _modeLabel(String mode) => permissionModeLabel(mode, engine: _engine);
 
   /// 思考等级是 Codex 推理强度;OpenCode 不广告 efforts,发送时不带。
-  String? get _effectiveThinking => _engine == kEngineOpencode ? null : _thinking;
+  String? get _effectiveThinking {
+    if (_engine == kEngineOpencode || _thinking == null) return null;
+    final options = thinkingOptionsFor(_model, efforts: effortsOf(app.modelGroupsFor(_engine), _model));
+    return options.any((option) => option.$2 == _thinking) ? _thinking : null;
+  }
 
   // ---------------------------------------------------------------- 动作
 
@@ -639,8 +623,8 @@ class _ChatPageState extends State<ChatPage> {
       showToast(context, '附件发送处理中,请稍候');
       return;
     }
-    // A-H2:发送开始就捕获目标会话;后面每段等待(大文件确认/附件上传/
-    // 排队打断弹窗)之后都复核,切了会话就中止发送、保留输入区内容,
+    // A-H2:发送开始就捕获目标会话;大文件确认及附件上传后都复核。
+    // 切了会话就中止发送、保留输入区内容,
     // 绝不把消息发进新会话。
     final sendSid = widget.sessionId;
     if (app.currentSessionId != sendSid) {
@@ -745,8 +729,8 @@ class _ChatPageState extends State<ChatPage> {
       final echoImages = [for (final pair in imagePairs) pair.local];
       final readyCount = filePaths.length + imagePaths.length;
       if (chat.running) {
-        // 正在回复:与纯文本一致,弹排队/打断二选一(附件已传完,路径随消息走)
-        final consumed = await _showRunConflictDialog(effectiveText, filePaths, imagePaths,
+        // 正在回复：排队按钮直接入队，附件路径随消息走。
+        final consumed = _queueCurrentDraft(effectiveText, filePaths, imagePaths,
             echoImages: echoImages, capturedText: text, sentImages: stagedImages, sentFiles: stagedFiles, sendSid: sendSid);
         if (consumed) {
           _noteUploadMessageConsumed();
@@ -755,7 +739,7 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       final ok = app.sendChat(effectiveText,
-          model: _model, permissionMode: _mode, thinking: _effectiveThinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
+          thinking: _effectiveThinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
       if (ok) {
         _clearSentComposer(sentText: text, sentImages: stagedImages, sentFiles: stagedFiles);
         _noteUploadMessageConsumed();
@@ -769,7 +753,7 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  /// 纯文本发送(无附件时 _send 的快路):正在回复则弹排队/打断二选一。
+  /// 纯文本发送；正在回复则直接入队。
   void _sendTextOnly(String text,
       {required String capturedText,
       List<_StagedImage> sentImages = const [],
@@ -780,13 +764,13 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     if (chat.running) {
-      _showRunConflictDialog(text, const [], const [],
+      _queueCurrentDraft(text, const [], const [],
           capturedText: capturedText, sentImages: sentImages, sentFiles: sentFiles, sendSid: sendSid);
       return;
     }
     _stopping = false;
     final ok = app.sendChat(text,
-        model: _model, permissionMode: _mode, thinking: _effectiveThinking, expectedSessionId: sendSid);
+        thinking: _effectiveThinking, expectedSessionId: sendSid);
     if (ok) {
       _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
     } else {
@@ -838,68 +822,25 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  /// 正在回复时点发送:中央弹窗二选一——排队(等回复结束自动推)或立即发送(打断当前)。
-  /// 附件已在 _send 里传完(路径字段随消息进队),这里只处理文本与路径字段。
-  /// 返回消息是否已被消费(排队/发出);取消或重复入队返回 false,输入区原样保留。
-  Future<bool> _showRunConflictDialog(String text, List<String> filePaths, List<String> imagePaths,
+  // 排队不额外弹窗；需要打断时，在队列内用「立即发送」。
+  bool _queueCurrentDraft(String text, List<String> filePaths, List<String> imagePaths,
       {List<String> echoImages = const [],
       required String capturedText,
       List<_StagedImage> sentImages = const [],
       List<({String name, String path, int size})> sentFiles = const [],
-      required String sendSid}) async {
-    final choice = await showDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      builder: (dialogContext) => zDialog(
-        title: '会话正在回复',
-        icon: Icons.hourglass_top_rounded,
-        content: Text(
-          '这条消息要排队等回复结束,还是打断当前回复立即发送?',
-          style: TextStyle(fontSize: 13.5, height: 1.5, color: ZT.inkSoft),
-        ),
-        actions: [
-          dialogAction('排队', onPressed: () => Navigator.pop(dialogContext, 'queue')),
-          dialogAction('立即发送', primary: true, onPressed: () => Navigator.pop(dialogContext, 'now')),
-        ],
-      ),
-    );
-    if (!mounted || choice == null) return false;
-    // A-H2:弹窗等待期间切了会话就中止,排队/打断都不落到新会话
-    if (app.currentSessionId != sendSid) {
-      showToast(context, '会话已切换,消息未发送,内容已保留');
+      required String sendSid}) {
+    final result = app.enqueue(text,
+        filePaths: filePaths, imagePaths: imagePaths,
+        echoImages: echoImages, expectedSessionId: sendSid);
+    if (result != 'queued') {
+      showToast(context, result == 'duplicate'
+          ? '队列里已有相同消息，内容已保留'
+          : '会话已切换，消息未排队，内容已保留');
       return false;
     }
-    if (choice == 'queue') {
-      final r = app.enqueue(text,
-          filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
-      if (r == 'duplicate') {
-        showToast(context, '队列里已有相同消息,没有重复加入');
-        return false;
-      }
-      if (r == 'session-changed') {
-        showToast(context, '会话已切换,消息未发送,内容已保留');
-        return false;
-      }
-      _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
-      showToast(context, '已排队,回复结束后自动发送');
-      return true;
-    } else if (choice == 'now') {
-      // 打断是异步的(等回合落定再发):只在真的发出后才清空,失败留文。
-      // A-H2:interruptAndSend 内部再复核会话,等待期间切走返回 false。
-      final ok = await app.interruptAndSend(text,
-          model: _model, permissionMode: _mode, thinking: _effectiveThinking, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: sendSid);
-      if (!mounted) return false;
-      if (ok) {
-        _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
-        showToast(context, '正在打断当前回复…');
-        return true;
-      } else {
-        showToast(context,
-            app.currentSessionId != sendSid ? '会话已切换,消息未发送,内容已保留' : '发送失败:原文已留在输入框');
-        return false;
-      }
-    }
-    return false;
+    _clearSentComposer(sentText: capturedText, sentImages: sentImages, sentFiles: sentFiles);
+    showToast(context, app.autoConsumeOf(sendSid) ? '已排队，回复结束后自动发送' : '已排队，可在队列中发送');
+    return true;
   }
 
   /// 附件入口弹层:拍照 / 相册 / 文件 三选一(点选即执行)。
@@ -1171,32 +1112,13 @@ class _ChatPageState extends State<ChatPage> {
     return ZT.aqua;
   }
 
-  /// 溢出菜单(原底部快捷条的其余磁贴都收进这里):权限模式首项,带当前模式小字。
+  /// 低频动作集中在更多菜单；高频模型与权限不重复摆放。
   Widget _overflowMenu() {
     return PopupMenuButton<String>(
       tooltip: '更多',
       icon: const Icon(Icons.more_vert_rounded, size: 22),
       onSelected: (v) => unawaited(_onOverflowAction(v)),
       itemBuilder: (ctx) => [
-        PopupMenuItem<String>(
-          value: 'mode',
-          height: 56,
-          child: Row(children: [
-            Icon(Icons.shield_rounded, size: 20,
-                color: _mode == 'default' ? ZT.inkSoft : ZT.lemon),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('权限模式',
-                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: ZT.ink)),
-                    Text(_modeLabel(_mode), style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
-                  ]),
-            ),
-          ]),
-        ),
         _overflowItem('refresh', Icons.refresh_rounded,
             _engine == kEngineOpencode ? '刷新会话记录' : '刷新(全量重载)'),
         _overflowItem('export', Icons.ios_share_rounded, '导出会话'),
@@ -1221,8 +1143,6 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _onOverflowAction(String value) async {
     switch (value) {
-      case 'mode':
-        await _pickMode();
       case 'refresh':
         await _fullReload();
       case 'export':
@@ -1243,7 +1163,7 @@ class _ChatPageState extends State<ChatPage> {
     showToast(context, reloadResultLabel(_engine, merged));
   }
 
-  /// 任务图标:有子代理/后台/定时活动时右上角亮紫点(原底部快捷条「任务」磁贴)。
+  /// 底部任务入口：有子代理、后台任务或定时任务时显示状态点。
   Widget _tasksButton(bool active) {
     return Stack(children: [
       IconButton(
@@ -1923,24 +1843,7 @@ class _ChatPageState extends State<ChatPage> {
                     }
                   },
                 ),
-                // 模型名文字按钮:点开模型弹层(原底部快捷条「模型」磁贴上移)。
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 112),
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: _pickModel,
-                    child: Text(_modelLabel(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700, color: ZT.primaryText)),
-                  ),
-                ),
                 _overflowMenu(),
-                _tasksButton(taskOn),
               ],
             ),
       body: SafeArea(
@@ -2048,10 +1951,30 @@ class _ChatPageState extends State<ChatPage> {
                 );
               },
             ),
+          if (!_searching && !_picking && (planOn || (chat.running && app.linked)))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(children: [
+                if (planOn)
+                  TextButton.icon(
+                    onPressed: _openPlanSheet,
+                    icon: const Icon(Icons.account_tree_rounded, size: 16),
+                    label: const Text('执行计划'),
+                  ),
+                const Spacer(),
+                if (chat.running && app.linked)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: ZT.roseText),
+                    onPressed: _stopping ? null : _stopCurrentRun,
+                    icon: const Icon(Icons.stop_rounded, size: 17),
+                    label: Text(_stopping ? '停止中…' : '停止运行'),
+                  ),
+              ]),
+            ),
           if (!_searching && !_picking) _uploadBar(),
           if (!_searching && !_picking) _composer(),
           // 底部快捷条在输入条下方(用户要求恢复 UI 2.0 之前的位置)。
-          if (!_searching && !_picking) _quickBar(planOn, taskOn),
+          if (!_searching && !_picking) _quickBar(taskOn),
           if (!_searching && _picking) _batchBar(),
         ]),
       ),
@@ -2855,7 +2778,7 @@ class _ChatPageState extends State<ChatPage> {
       app.promoteQueued(sid, index);
     } else if (action == 'now') {
       unawaited(app.sendQueuedNow(sid, index,
-          model: _model, permissionMode: _mode, thinking: _thinking));
+          thinking: _effectiveThinking));
       showToast(context, '正在打断当前回复…');
     }
   }
@@ -3117,7 +3040,7 @@ class _ChatPageState extends State<ChatPage> {
                 onPressed: _showAttachSheet,
                 padding: EdgeInsets.zero,
                 constraints:
-                    const BoxConstraints(minWidth: 40, minHeight: 40),
+                    const BoxConstraints(minWidth: 44, minHeight: 44),
                 icon: Icon(Icons.add_rounded, size: 26, color: ZT.inkSoft),
               ),
               Expanded(
@@ -3155,34 +3078,33 @@ class _ChatPageState extends State<ChatPage> {
                   builder: (context, images, _) => ValueListenableBuilder<
                       List<({String name, String path, int size})>>(
                     valueListenable: _pendingFiles,
-                    builder: (context, files, _) => _SendOrStop(
-                      // 断线时 running 可能是冻结的假象(complete 到不了):
-                      // 只认"在线且在跑"
-                      canStop: chat.running &&
-                          app.socket.state == ZSocketState.open,
-                      stopping: _stopping && chat.running,
-                      hasText: value.text.trim().isNotEmpty ||
-                          images.isNotEmpty ||
-                          files.isNotEmpty,
-                      onSend: _send,
-                      onStop: () {
-                        HapticFeedback.mediumImpact();
-                        if (!app.abort()) {
-                          // 停止指令没发出去:不进「停止中」假状态,给原因
-                          showToast(context, app.error ?? '停止失败,请稍后再按');
-                          return;
-                        }
-                        setState(
-                            () => _stopping = true); // 乐观反馈,不等 CLI 掐断流
-                        // 兜底:超时仍在跑就恢复停止键,允许再按
-                        _stopTimer?.cancel();
-                        _stopTimer = Timer(const Duration(seconds: 10), () {
-                          if (mounted && _stopping) {
-                            setState(() => _stopping = false);
-                          }
-                        });
-                      },
-                    ),
+                    builder: (context, files, _) {
+                      final enabled = app.linked && (value.text.trim().isNotEmpty ||
+                          images.isNotEmpty || files.isNotEmpty);
+                      if (composerButtonsOf(running: chat.running, linked: app.linked) ==
+                          ComposerButtons.queue) {
+                        return FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: ZT.primary,
+                            foregroundColor: ZT.onInk,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            minimumSize: const Size(58, 44),
+                          ),
+                          onPressed: enabled ? _send : null,
+                          child: const Text('排队'),
+                        );
+                      }
+                      return IconButton.filled(
+                        tooltip: '发送',
+                        style: IconButton.styleFrom(
+                          backgroundColor: ZT.primary,
+                          foregroundColor: ZT.onInk,
+                          minimumSize: const Size(44, 44),
+                        ),
+                        onPressed: enabled ? _send : null,
+                        icon: const Icon(Icons.arrow_upward_rounded, size: 21),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -4302,44 +4224,12 @@ class _SilenceHintState extends State<_SilenceHint> {
   }
 }
 
-/// 发送 / 停止按钮:按下沉进辉光里,松手弹回。
-class _SendOrStop extends StatefulWidget {
-  final bool canStop;
-  final bool hasText;
-  final VoidCallback onSend;
-  final VoidCallback onStop;
+/// 输入键位置固定；只有在线运行时才展示排队入口。
+enum ComposerButtons { send, queue }
 
-  /// 已点停止、正在等 CLI 落定的窗口期:按钮转圈防重复点,给即时反馈
-  final bool stopping;
+ComposerButtons composerButtonsOf({required bool running, required bool linked}) =>
+    running && linked ? ComposerButtons.queue : ComposerButtons.send;
 
-  const _SendOrStop({
-    required this.canStop,
-    required this.hasText,
-    required this.onSend,
-    required this.onStop,
-    this.stopping = false,
-  });
-
-  @override
-  State<_SendOrStop> createState() => _SendOrStopState();
-}
-
-/// 输入区右侧按钮形态(纯函数,便于测试)。
-enum ComposerButtons {
-  /// 空闲:只有发送键
-  send,
-
-  /// 回合进行中且输入框为空:只有停止键(保持干净)
-  stop,
-
-  /// 回合进行中且输入框有内容(文字/图片/附件):发送 + 停止双键
-  sendAndStop,
-}
-
-/// 判定规则:
-/// - [canStop] = 在线且在跑(断线时 running 可能是冻结假象,不认);
-/// - 运行中只要有输入就给发送键——否则用户打了字/选了图却没有入口发出去
-///   (原来运行中整个按钮被停止键取代,排队/插话功能等于摸不到)。
 /// 从当前暂存列表里移除已发出的项(每个已发项只移除一个匹配),其余保留。
 /// 发送等待期间新加的附件不在 [sent] 里,不会被误删。
 List<T> remainingAfterSent<T>(List<T> current, List<T> sent, bool Function(T, T) same) {
@@ -4359,153 +4249,57 @@ String? attachmentStartFailureToast(List<String> failedNames) {
   return '附件「${failedNames.join('、')}」没能开始上传,消息未发送,附件已保留,可重试';
 }
 
-ComposerButtons composerButtonsOf({required bool canStop, required bool hasText}) {
-  if (!canStop) return ComposerButtons.send;
-  return hasText ? ComposerButtons.sendAndStop : ComposerButtons.stop;
-}
-
-class _SendOrStopState extends State<_SendOrStop> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    switch (composerButtonsOf(canStop: widget.canStop, hasText: widget.hasText)) {
-      case ComposerButtons.stop:
-        return _stopButton();
-      case ComposerButtons.sendAndStop:
-        return Row(mainAxisSize: MainAxisSize.min, children: [
-          _sendButton(enabled: true),
-          const SizedBox(width: 7),
-          _stopButton(),
-        ]);
-      case ComposerButtons.send:
-        return _sendButton(enabled: widget.hasText);
-    }
-  }
-
-  /// 停止键(带乐观反馈:点下瞬间转「停止中」,不等 CLI 掐断流再转回)
-  Widget _stopButton() {
-    final stopping = widget.stopping;
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTap: stopping ? null : widget.onStop,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 90),
-        width: 40,
-        height: 40,
-        transform: Matrix4.diagonal3Values(
-            _pressed ? 0.92 : 1, _pressed ? 0.92 : 1, 1),
-        transformAlignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: ZT.rose,
-          shape: BoxShape.circle,
-        ),
-        child: stopping
-            ? SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2.2, color: ZT.onInk),
-              )
-            : Icon(Icons.stop_rounded, color: ZT.onInk, size: 20),
-      ),
-    );
-  }
-
-  Widget _sendButton({required bool enabled}) {
-    return GestureDetector(
-      onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTap: enabled ? widget.onSend : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 90),
-        width: 40,
-        height: 40,
-        transform: Matrix4.diagonal3Values(
-            enabled && _pressed ? 0.92 : 1, enabled && _pressed ? 0.92 : 1, 1),
-        transformAlignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: enabled ? ZT.primary : ZT.line,
-          shape: BoxShape.circle,
-        ),
-        // 圆形上箭头发送键:有内容实心高亮,无内容灰色不可点。品牌底 +
-        // 对比安全的图标色(鲜橘底配墨字,深底配白字)。
-        child: Icon(Icons.arrow_upward_rounded,
-            color: enabled
-                ? (ZT.palette.neoShadow ? ZT.ink : ZT.onInk)
-                : ZT.inkFaint,
-            size: 22),
-      ),
-    );
-  }
-}
-
-/// 底部快捷条磁贴:图标 + 一行文案,等宽排列(恢复 UI 2.0 之前的位置)。
 class _QuickTile extends StatelessWidget {
   final IconData icon;
   final String label;
-  final String tooltip;
+  final String value;
   final Color? accent;
-
-  /// true = 用小转圈代替图标(如刷新历史拉取中)。
-  final bool busy;
   final VoidCallback onTap;
 
   const _QuickTile({
     required this.icon,
     required this.label,
-    required this.tooltip,
+    required this.value,
     required this.onTap,
     this.accent,
-    this.busy = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final c = accent ?? ZT.inkSoft;
+    final color = accent ?? ZT.ink;
     return Tooltip(
-      message: tooltip,
+      message: '$label：$value',
       child: Material(
-        color: Colors.transparent,
-        child: Ink(
-          height: 54,
-          decoration: ShapeDecoration(
-            color: ZT.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ZT.radius),
-              side: ZT.inkSide(w: 1),
-            ),
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(ZT.radius),
-            onTap: onTap,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                busy
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: c),
-                      )
-                    : Icon(icon, size: 20, color: c),
-                const SizedBox(height: 3),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: ZT.inkSoft),
+        color: ZT.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(13),
+          side: BorderSide(color: ZT.edge),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 46),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+              child: Row(children: [
+                Icon(icon, size: 16, color: color),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(label, style: TextStyle(fontSize: 10, color: ZT.inkSoft)),
+                      Text(value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+                    ],
                   ),
                 ),
-              ],
+                Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: ZT.inkSoft),
+              ]),
             ),
           ),
         ),
@@ -4513,5 +4307,3 @@ class _QuickTile extends StatelessWidget {
     );
   }
 }
-
-
