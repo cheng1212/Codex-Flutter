@@ -4,6 +4,21 @@
 
 ## 本轮集成后的追加实测
 
+### 后续修复：正式 CLI 的 ACP 已通
+
+已通过官方 npm 安装方式隔离安装 `@tencent-ai/codebuddy-code@2.188.1` 至
+`D:\Tools\WorkBuddyCLI`。有效入口为
+`D:\Tools\WorkBuddyCLI\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy`，
+由 `D:\Tools\Node\node-v24.22.3-win-x64\node.exe` 执行。
+
+真实 initialize 返回 `protocolVersion=1`、`loadSession=true`，并提供中国站、
+国际站等登录方式；通过本项目 WorkBuddyRuntime 发最小消息已返回准确的
+未授权错误并正常收尾。已修复路径规划器不接受官方无扩展名 Node 启动器的问题，
+补充回归测试。当前剩余卡点是用户在官方页面完成正常 CLI 登录；不能把握手成功
+写成模型回复成功，也不能声称独立 CLI 会共享 WorkBuddy 桌面会话和会员额度。
+
+以下为较早的桌面精简包失败记录，仍保留用于对照。
+
 已审核云端 `02dcb42` 的 ACP 适配器，并在本机直接测试：内置 CLI 使用
 `--acp --permission-mode default` 收到 ACP 1 initialize 请求后退出码为 0，
 没有返回 JSON-RPC 响应。相同入口的帮助虽列出 ACP，并不代表这个桌面裁剪包

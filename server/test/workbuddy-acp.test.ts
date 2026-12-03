@@ -166,6 +166,11 @@ describe('WorkBuddy ACP isolation', () => {
       expect(workBuddyCliPlan({ CODEXF_WORKBUDDY_CLI: file })).toEqual({
         command: process.execPath, args: [file, '--acp', '--permission-mode', 'default'],
       });
+      const launcher = path.join(directory, 'codebuddy');
+      fs.writeFileSync(launcher, '#!/usr/bin/env node\nrequire("../dist/codebuddy-headless");');
+      expect(workBuddyCliPlan({ CODEXF_WORKBUDDY_CLI: launcher })).toEqual({
+        command: process.execPath, args: [launcher, '--acp', '--permission-mode', 'default'],
+      });
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
   });
 });
