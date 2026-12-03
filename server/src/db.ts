@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { nextFire } from './cron.js';
-import { isEngine, normalizeEngine, type Engine } from './engine.js';
+import { engineLabel, isEngine, normalizeEngine, type Engine } from './engine.js';
 
 export type { Engine };
 
@@ -99,7 +99,7 @@ export function openDb(file: string): Db {
   if (!sessionCols.some((c) => c.name === 'engine')) {
     db.exec("ALTER TABLE sessions ADD COLUMN engine TEXT NOT NULL DEFAULT 'codex'");
   }
-  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine NOT IN ('codex','opencode')");
+  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine NOT IN ('codex','opencode','claude')");
   // 迁移:Claude-Flutter 时代的 acceptEdits/auto 在 Codex 没有对应物,落库值归一成 default
   db.exec("UPDATE sessions SET permission_mode='default' WHERE permission_mode IN ('acceptEdits','auto')");
   return db;
@@ -265,7 +265,7 @@ export function buildSessionExport(db: Db, sessionId: string): { filename: strin
   const parts: string[] = [
     `# ${s.title}`,
     '',
-    `- 引擎:${normalizeEngine(s.engine) === 'opencode' ? 'OpenCode' : 'Codex'}`,
+    `- 引擎:${engineLabel(s.engine)}`,
     `- 模型:${s.model ?? 'default'}`,
     `- 项目:${s.cwd ?? '未知'}`,
     `- 消息数:${msgs.length}`,
@@ -412,7 +412,7 @@ export function deleteCronsOfSession(db: Db, sessionId: string): void {
 export function recordCronToolUse(db: Db, sessionId: string, event: { toolName?: unknown; toolInput?: unknown }): void {
   // 手机桥 MCP(CronCreate 等)是 Codex 专属:OpenCode 会话里同名工具不登记,
   // 服务端调度触发 OpenCode 会话走的是 crons 表本身,不靠工具拦截。
-  if (getSession(db, sessionId)?.engine === 'opencode') return;
+  if (getSession(db, sessionId)?.engine !== 'codex') return;
   const name = String(event.toolName ?? '');
   if (name !== 'CronCreate' && name !== 'CronDelete') return;
   const input = (event.toolInput ?? {}) as { cron?: unknown; prompt?: unknown; recurring?: unknown; durable?: unknown };

@@ -113,7 +113,7 @@ class _SessionsPageState extends State<SessionsPage> {
       _project = widget.initialProject;
       _filter = SessionFilter.project;
     }
-    if (_engine == kEngineOpencode) unawaited(app.ensureModels(_engine));
+    if (!isCodex(_engine)) unawaited(app.ensureModels(_engine));
     app.refreshSessions();
     _loadCrons();
     // 「下次 HH:MM」显示粒度是分钟,30s 刷一次足够;1s 全页 setState 会让
@@ -130,7 +130,7 @@ class _SessionsPageState extends State<SessionsPage> {
     if (e != _engine) {
       _engine = e;
       _picked.clear(); // 批量选择不跨引擎,免得删到看不见的会话
-      if (_engine == kEngineOpencode) unawaited(app.ensureModels(_engine));
+      if (!isCodex(_engine)) unawaited(app.ensureModels(_engine));
     }
   }
 
@@ -144,7 +144,7 @@ class _SessionsPageState extends State<SessionsPage> {
       _picked.clear();
     });
     widget.onEngineChanged?.call(e);
-    if (e == kEngineOpencode) unawaited(app.ensureModels(e));
+    if (!isCodex(e)) unawaited(app.ensureModels(e));
   }
 
   @override
@@ -703,7 +703,7 @@ class _SessionsPageState extends State<SessionsPage> {
                     Text('Remote',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
                     const SizedBox(height: 2),
-                    Text('远程指挥 · Codex + OpenCode',
+                    Text('远程指挥 · 三引擎',
                         style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
                   ]),
                 ),
@@ -790,7 +790,7 @@ class _SessionsPageState extends State<SessionsPage> {
         // 批量管理模式:搜索/筛选让位给批量操作条(不再额外包 ZDotBg,AppShell 已有)
         if (_picking) _batchBar() else ...[
         _engineTabs(),
-        if (_engine == kEngineOpencode &&
+        if (!isCodex(_engine) &&
             app.modelsLoadedFor(_engine) &&
             !app.modelsAvailableFor(_engine))
           _engineUnavailableStrip(),
@@ -933,7 +933,7 @@ class _SessionsPageState extends State<SessionsPage> {
           borderRadius: BorderRadius.circular(999),
           onTap: () => _setEngine(engine),
           child: Container(
-            height: 38,
+            height: 44,
             alignment: Alignment.center,
             decoration: ShapeDecoration(
               color: selected ? ZT.primaryTint : Colors.transparent,
@@ -944,8 +944,9 @@ class _SessionsPageState extends State<SessionsPage> {
               ),
             ),
             child: Text(engineLabel(engine),
+                maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: 14,
+                    fontSize: 13,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     color: selected ? ZT.primaryText : ZT.inkSoft)),
           ),
@@ -961,7 +962,7 @@ class _SessionsPageState extends State<SessionsPage> {
           color: ZT.surface,
           shape: StadiumBorder(side: BorderSide(width: 1, color: ZT.edge)),
         ),
-        child: Row(children: [seg(kEngineCodex), seg(kEngineOpencode)]),
+        child: Row(children: [for (final engine in kEngines) seg(engine)]),
       ),
     );
   }
@@ -985,7 +986,7 @@ class _SessionsPageState extends State<SessionsPage> {
           const SizedBox(width: 7),
           Expanded(
             child: Text(
-                error ?? 'OpenCode 不可用:请确认服务器电脑已安装并登录 OpenCode CLI',
+                error ?? '${engineLabel(_engine)} 暂不可用，请检查电脑端安装与登录。',
                 style: TextStyle(fontSize: 12, height: 1.45, color: ZT.roseText)),
           ),
         ]),
@@ -1719,6 +1720,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
   Widget build(BuildContext context) {
     final unavailable = widget.app.modelsLoadedFor(_engine) &&
         !widget.app.modelsAvailableFor(_engine);
+    final checkingClaude = _engine == kEngineClaude && !widget.app.modelsLoadedFor(_engine);
     final models = ['default', ...widget.app.modelsFor(_engine).where((m) => m != 'default')];
     if (!models.contains(_model)) _model = 'default';
     // 显示友好名(与聊天页的模型弹层同源、同引擎)。
@@ -1743,7 +1745,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
             ),
             child: Text(
                 widget.app.modelsErrorFor(_engine) ??
-                    '${engineLabel(_engine)} 不可用:请确认服务器电脑已安装并登录 OpenCode CLI',
+                    '${engineLabel(_engine)} 暂不可用，请检查电脑端安装与登录。',
                 style: TextStyle(fontSize: 12, height: 1.45, color: ZT.roseText)),
           ),
           const SizedBox(height: 12),
@@ -1776,7 +1778,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
       ]),
       actions: [
         dialogAction('取消', onPressed: () => Navigator.pop(context)),
-        dialogAction('开始', primary: true, onPressed: unavailable ? null : _create),
+        dialogAction('开始', primary: true, onPressed: unavailable || checkingClaude ? null : _create),
       ],
     );
   }

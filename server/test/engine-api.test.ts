@@ -165,14 +165,20 @@ describe('API engine', () => {
     expect(oc.json()).toMatchObject({ engine: 'opencode', model: 'openai/gpt-5.2' });
     const cx = await app.inject({ method: 'POST', url: '/api/sessions', headers: H, payload: { title: 'cx' } });
     expect(cx.json()).toMatchObject({ engine: 'codex' });
+    const claude = await app.inject({
+      method: 'POST', url: '/api/sessions', headers: H,
+      payload: { title: 'claude', engine: 'claude', model: 'sonnet' },
+    });
+    expect(claude.statusCode).toBe(200);
+    expect(claude.json()).toMatchObject({ engine: 'claude', model: 'sonnet' });
     const bad = await app.inject({
-      method: 'POST', url: '/api/sessions', headers: H, payload: { title: 'x', engine: 'claude' },
+      method: 'POST', url: '/api/sessions', headers: H, payload: { title: 'x', engine: 'unknown-engine' },
     });
     expect(bad.statusCode).toBe(400);
 
     const list = await app.inject({ method: 'GET', url: '/api/sessions', headers: H });
     const rows = list.json() as Array<{ engine: string; subagentCount: number }>;
-    expect(rows.map((r) => r.engine).sort()).toEqual(['codex', 'opencode']);
+    expect(rows.map((r) => r.engine).sort()).toEqual(['claude', 'codex', 'opencode']);
     expect(rows.find((r) => r.engine === 'opencode')?.subagentCount).toBe(0);
     const detail = await app.inject({
       method: 'GET', url: `/api/sessions/${(oc.json() as { id: string }).id}`, headers: H,
@@ -196,6 +202,19 @@ describe('API engine', () => {
     expect(same.statusCode).toBe(200);
     expect(same.json()).toMatchObject({ engine: 'opencode', title: '改名' });
     await app.close();
+  });
+
+  it('Claude 模型目录独立，额度端点不回退到 Codex', async () => {
+    const db = openDb(':memory:');
+    const app = await buildApp({ token: 't', db, routesPath: 'Z:/none.json', opencodeRunner: fakeRunner });
+    const info = await app.inject({ method: 'GET', url: '/api/models/grouped?engine=claude', headers: H });
+    expect(info.json()).toMatchObject({ engine: 'claude', available: true, groups: [
+      { id: 'claude', models: expect.arrayContaining([expect.objectContaining({ id: 'sonnet' })]) },
+    ] });
+    const limits = await app.inject({ method: 'GET', url: '/api/rate-limits?engine=claude', headers: H });
+    expect(limits.json()).toMatchObject({ engine: 'claude', available: false, windows: [] });
+    await app.close();
+    db.close();
   });
 
   it('GET /api/models?engine=opencode 返回 string[];grouped 带元数据且无 efforts', async () => {

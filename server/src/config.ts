@@ -9,6 +9,7 @@ export type ServerConfig = {
   dataDir: string;
   /** Codex 自定义模型路由表(第三方端点);不存在则只有官方目录 */
   routesPath: string;
+  claudeRoutesPath: string;
   publicDir: string;
   /** web 端构建产物目录:非空则挂 SPA 静态托管(根路径直接出 web 登录页) */
   webDir: string;
@@ -63,6 +64,8 @@ export function loadOrCreateConfig(dataDir = defaultDataDir()): ServerConfig {
     webDir: process.env.CODEXF_WEB_DIR ?? path.join(dataDir, 'web'),
     routesPath: process.env.CODEXF_CODEX_ROUTES_PATH
       ?? path.join(os.homedir(), 'litellm', 'codex-routes.json'),
+    claudeRoutesPath: process.env.CODEXF_CLAUDE_ROUTES_PATH
+      ?? path.join(os.homedir(), 'litellm', 'claude-routes.json'),
     publicDir,
     projectsRoot,
     approvalTimeoutMs: Number(process.env.CODEXF_APPROVAL_TIMEOUT_MS) || 10 * 60 * 1000,

@@ -11,7 +11,7 @@
 
 import '../../api.dart' show ModelGroupsResult;
 import '../../session_utils.dart'
-    show kEngineCodex, kEngineOpencode, normalizeEngine;
+    show kEngineCodex, kEngines, normalizeEngine;
 
 /// 单个引擎的模型缓存。
 class EngineModels {
@@ -42,8 +42,7 @@ class ModelsSlice {
   final Future<ModelGroupsResult> Function(String engine) fetchModelGroups;
 
   final Map<String, EngineModels> _byEngine = {
-    kEngineCodex: EngineModels(),
-    kEngineOpencode: EngineModels(),
+    for (final engine in kEngines) engine: EngineModels(),
   };
 
   EngineModels of(String engine) => _byEngine[normalizeEngine(engine)]!;
@@ -54,8 +53,9 @@ class ModelsSlice {
 
   /// 换服务器(relink)时清掉两份缓存:旧服务器的模型不能串到新连接上。
   void reset() {
-    _byEngine[kEngineCodex] = EngineModels();
-    _byEngine[kEngineOpencode] = EngineModels();
+    for (final engine in kEngines) {
+      _byEngine[engine] = EngineModels();
+    }
   }
 
   /// 启动/刷新:只拉 Codex(保持原语义);OpenCode 不在启动时打扰服务端。
@@ -82,7 +82,8 @@ class ModelsSlice {
       cache.available = info.available;
       cache.error = info.error;
       cache.version = info.version;
-      if (cache.models.isEmpty) {
+      if (!info.available) cache.models = const [];
+      if (cache.models.isEmpty && info.available) {
         // 平铺接口没给到时从分组派生,新建对话框的下拉不至于只剩「默认」。
         cache.models = [
           for (final g in cache.groups)
