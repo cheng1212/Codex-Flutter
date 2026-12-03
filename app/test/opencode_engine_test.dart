@@ -452,7 +452,7 @@ void main() {
       await pumpTwice(tester);
       await tester.tap(find.text('OpenCode'));
       await pumpTwice(tester);
-      await tester.tap(find.text('新建'));
+      await tester.tap(find.text('新建会话'));
       await pumpTwice(tester);
       expect(find.text('新 OpenCode 会话'), findsOneWidget);
 
@@ -483,7 +483,7 @@ void main() {
       await pumpTwice(tester);
       expect(find.textContaining('未找到 OpenCode CLI'), findsOneWidget);
 
-      await tester.tap(find.text('新建'));
+      await tester.tap(find.text('新建会话'));
       await pumpTwice(tester);
       expect(find.text('新 OpenCode 会话'), findsOneWidget);
       expect(find.textContaining('未找到 OpenCode CLI'), findsWidgets);
@@ -563,7 +563,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.close_rounded).first);
       await pumpTwice(tester);
 
-      await tester.tap(find.text('安全'));
+      await tester.tap(find.text('权限'));
       await pumpTwice(tester);
       expect(find.text('权限模式 · OpenCode'), findsOneWidget);
       expect(find.textContaining('自动批准'), findsWidgets);
