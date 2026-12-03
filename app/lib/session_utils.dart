@@ -3,21 +3,29 @@
 /// 筛选维度(对应参考稿 chips:全部/置顶/归档/项目)。
 enum SessionFilter { all, pinned, archived, project }
 
-/// 双引擎(暂时只有这两个,不做多引擎注册表):会话行 engine 字段取值。
-/// 缺失/未知一律归 Codex —— 旧会话与旧服务端都按 Codex 迁移口径显示。
+/// 缺失或未知引擎归 Codex，兼容存量会话。
 const String kEngineCodex = 'codex';
 const String kEngineOpencode = 'opencode';
+const String kEngineClaude = 'claude';
+const List<String> kEngines = [kEngineCodex, kEngineOpencode, kEngineClaude];
 
-String normalizeEngine(Object? engine) =>
-    '$engine' == kEngineOpencode ? kEngineOpencode : kEngineCodex;
+String normalizeEngine(Object? engine) => switch (engine) {
+      kEngineOpencode => kEngineOpencode,
+      kEngineClaude => kEngineClaude,
+      _ => kEngineCodex,
+    };
 
-String engineOf(Map<String, dynamic> session) =>
-    normalizeEngine(session['engine']);
+String engineOf(Map<String, dynamic> session) => normalizeEngine(session['engine']);
 
-String engineLabel(Object? engine) =>
-    normalizeEngine(engine) == kEngineOpencode ? 'OpenCode' : 'Codex';
+String engineLabel(Object? engine) => switch (normalizeEngine(engine)) {
+      kEngineOpencode => 'OpenCode',
+      kEngineClaude => 'Claude Code',
+      _ => 'Codex',
+    };
 
 bool isOpencode(Object? engine) => normalizeEngine(engine) == kEngineOpencode;
+bool isCodex(Object? engine) => normalizeEngine(engine) == kEngineCodex;
+bool supportsThinking(Object? engine) => !isOpencode(engine);
 
 /// 「未分类」哨兵:项目 tab 点未分类卡片时作为 project 传入,
 /// filterSessions 据此只保留没有项目归属的会话(AppBar 显示为「未分类」)。
@@ -267,9 +275,19 @@ const List<(String, String, String)> kOpenCodePermissionModes = [
   ('bypassPermissions', '自动批准', '自动批准非拒绝权限;显式 deny 规则仍然生效,慎用'),
 ];
 
-/// 按引擎取权限模式选项(取值四档不变,只有标签/说明随引擎)。
+const List<(String, String, String)> kClaudePermissionModes = [
+  ('default', '默认审批', '由 Claude Code 处理默认权限；需要确认时显示原生审批卡'),
+  ('plan', '计划模式', '先调研和制定计划，经批准后再执行'),
+  ('dontAsk', '不询问', '需要询问的工具请求不弹批准卡，由 Claude Code 拒绝'),
+  ('bypassPermissions', '跳过审批', '使用 Claude Code 的跳过权限提示模式'),
+];
+
 List<(String, String, String)> permissionModesFor(Object? engine) =>
-    isOpencode(engine) ? kOpenCodePermissionModes : kPermissionModes;
+    switch (normalizeEngine(engine)) {
+      kEngineOpencode => kOpenCodePermissionModes,
+      kEngineClaude => kClaudePermissionModes,
+      _ => kPermissionModes,
+    };
 
 /// 归一权限模式:四个有效值原样;旧版存下的 acceptEdits/auto、空值与未知值 → default。
 String normalizePermissionMode(Object? mode) {
@@ -288,13 +306,13 @@ String permissionModeLabel(Object? mode, {Object? engine}) {
 
 /// 刷新按钮说明:Codex 是从转录补回,OpenCode 只是重载服务器保存的记录
 /// (服务端 reload 对 OpenCode 是 DB 权威的 no-op),文案不能混。
-String reloadTooltip(Object? engine) => isOpencode(engine)
+String reloadTooltip(Object? engine) => !isCodex(engine)
     ? '刷新:重新加载服务器保存的会话记录'
     : '全量重载:从 Codex 转录补回丢失消息';
 
 /// 刷新完成回执([merged] 为服务端补回条数;负数 = 重载接口失败后本地重建)。
 String reloadResultLabel(Object? engine, int merged) {
-  if (isOpencode(engine)) {
+  if (!isCodex(engine)) {
     return switch (merged) {
       > 0 => '完整重载:补回 $merged 条消息',
       == 0 => '已刷新会话记录',

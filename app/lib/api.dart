@@ -53,7 +53,7 @@ class ZApi {
 
   /// 平铺模型。Codex 走裸路径(兼容旧服务端);OpenCode 带 engine 查询。
   Future<List<String>> models({String engine = 'codex'}) async {
-    final path = engine == 'opencode' ? '/api/models?engine=opencode' : '/api/models';
+    final path = engine == 'codex' ? '/api/models' : '/api/models?engine=${Uri.encodeQueryComponent(engine)}';
     final res = await _call('GET', path, null);
     return [if (res is List) for (final m in res) '$m'];
   }
@@ -62,10 +62,14 @@ class ZApi {
   /// → {groups:[{id,label,models:[{id,label,description?}]}], engine,
   ///    available, error?, version?}(Codex 旧形状只有 groups)。
   Future<ModelGroupsResult> modelGroupsInfo({String engine = 'codex'}) async {
-    final path = engine == 'opencode'
-        ? '/api/models/grouped?engine=opencode'
-        : '/api/models/grouped';
+    final path = engine == 'codex'
+        ? '/api/models/grouped'
+        : '/api/models/grouped?engine=${Uri.encodeQueryComponent(engine)}';
     final res = await _call('GET', path, null);
+    if (engine == 'claude' && (res is! Map || res['engine'] != 'claude')) {
+      return const ModelGroupsResult(groups: [], engine: 'claude', available: false,
+          error: '服务器尚未启用 Claude Code，请先更新 Codex Flutter 服务端。');
+    }
     if (res is! Map) return ModelGroupsResult(groups: const [], engine: engine);
     final groups = res['groups'];
     final error = '${res['error'] ?? ''}'.trim();

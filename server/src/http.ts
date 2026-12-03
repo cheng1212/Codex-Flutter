@@ -15,6 +15,7 @@ export type AppOptions = {
   token: string;
   db?: Db;
   routesPath?: string;
+  claudeRoutesPath?: string;
   /** 静态分发目录:/download/:name 按精确文件名发送,免鉴权(给手机下载 APK 用) */
   publicDir?: string;
   onSessionDeleted?: (sessionId: string) => void;
@@ -173,7 +174,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
   if (opts.db && opts.routesPath) {
-    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionsChanged: opts.onSessionsChanged, onSessionPatched: opts.onSessionPatched, onProjectRenamed: opts.onProjectRenamed, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs, opencodeRunner: opts.opencodeRunner, deleteOpenCodeSession: opts.deleteOpenCodeSession });
+    registerHttpRoutes(app, { db: opts.db, routesPath: opts.routesPath, claudeRoutesPath: opts.claudeRoutesPath, dataDir: opts.dataDir, onSessionDeleted: opts.onSessionDeleted, onSessionsChanged: opts.onSessionsChanged, onSessionPatched: opts.onSessionPatched, onProjectRenamed: opts.onProjectRenamed, isRunning: opts.isRunning, isAwaiting: opts.isAwaiting, backgrounds: opts.backgrounds, projectsRoot: opts.projectsRoot, onRestart: opts.onRestart, triggerSession: opts.triggerSession, askUser: opts.askUser, askTimeoutMs: opts.askTimeoutMs, opencodeRunner: opts.opencodeRunner, deleteOpenCodeSession: opts.deleteOpenCodeSession });
   }
   if (opts.webDir) {
     // SPA 静态托管:非 /api 的 GET → webDir 下文件,未命中回 index.html(前端路由刷新不 404)。

@@ -1,12 +1,12 @@
 # Codex Flutter
 
-把电脑上的 **Codex CLI** 与 **OpenCode CLI** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。会话页以 Codex | OpenCode 双页签切换，两个引擎的会话、模型与权限语义互不串扰。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
+把电脑上的 **Codex CLI** 、**OpenCode CLI** 和 **Claude Code** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。会话页在 Codex | OpenCode | Claude Code 三个页签间切换，各引擎的会话、模型与权限语义隔离。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
 
 功能与交互和 [Claude-Flutter](https://github.com/cheng1212/Claude-Flutter)（v1.5.41）保持一致，只是底层从 Claude Agent SDK 换成了 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)。
 
 ## 功能一览
 
-- **多会话管理**：会话列表（Codex | OpenCode 双页签过滤）/ 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步；存量会话默认归 Codex
+- **多会话管理**：会话列表（Codex | OpenCode | Claude Code 三页签过滤）/ 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步；存量会话默认归 Codex
 - **电脑端旧会话导入**：自动读 `~/.codex/sessions` 下的 rollout，手机上能看到也能接着聊电脑上的 Codex 对话
 - **流式对话**：text / reasoning 增量渲染、命令与补丁工具卡、计划面板（`update_plan`）、子代理面板（`spawn_agent`）
 - **权限模式**：工作区沙箱 / 计划模式 / 沙箱不提权 / 完全访问（见下文）；被沙箱拦下的操作回合末弹「放开沙箱」卡
@@ -62,6 +62,14 @@ codex exec "hi"    # 能正常回复即可
 ### 1b.（可选）准备 OpenCode CLI
 
 要用 OpenCode 页签，服务端电脑上需安装 OpenCode 并登录（`opencode --version`、`opencode models` 能正常输出）。服务端每轮以 `opencode run --format json` 非交互运行，prompt 走 stdin；Windows 上会自动定位真 `opencode.exe`（npm 的 `.cmd` shim 也能处理），找不到时可用环境变量 `OPENCODE_BIN` 指向可执行文件。CLI 缺失/未登录/模型不可用会在手机上显示可读错误，不会挂起或静默空回复。
+
+### 1c.（可选）准备 Claude Code
+
+Claude Code 接在现有会话页第三个页签，使用服务端依赖中的 Claude Agent SDK `0.3.335`（对应 Claude Code `2.1.335`）。默认使用 SDK 配套的 CLI；请用运行服务端的同一系统用户完成 Claude Code 登录，或为该用户配置 Anthropic 凭据。需要使用另一个本机 CLI 时可显式设置 `CLAUDE_CLI_PATH`。模型选项沿用 Claude Code 的默认、Sonnet、Opus、Haiku 别名，各账号能用哪些模型以运行结果为准。已有兼容 `claude-routes.json` 可通过 `CODEXF_CLAUDE_ROUTES_PATH` 配置。
+
+Claude Code 会话复用当前 App 的流式聊天、工具卡、原生审批/问询、模型/权限选择和停止入口；默认仅使用其自身的记录续聊。不会自动导入旧 Claude-Flutter 的数据库，不移植旧项目的代理服务。App 刷新以当前服务端存储为准，不读取 Codex 转录；不把 Codex 的账户额度或压缩按钮显示在 Claude 会话上。
+
+> 部署试用前保留数据库备份。旧版服务端不认识新的 Claude 引擎值，不要在已创建 Claude 会话的数据库上直接来回切换旧版服务端。
 
 ### 2. 启动服务端
 
