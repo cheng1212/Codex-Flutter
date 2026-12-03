@@ -134,7 +134,7 @@ class _ZCodeRemotePanelState extends State<ZCodeRemotePanel> {
                   label: Text(_opening ? '正在打开…' : '打开官方远控'),
                 ),
                 const SizedBox(height: 10),
-                Text('会话、模型和权限由 ZCode 管理，不混入其他三个引擎。桌面端须保持在线。',
+                Text('会话、模型和权限由 ZCode 管理。桌面端须保持在线。',
                     style: TextStyle(color: ZT.inkSoft, fontSize: 12, height: 1.5)),
               ],
             ),

@@ -153,7 +153,7 @@ export class WorkBuddyAcp {
       if (frame.error) {
         const err = record(frame.error);
         const data = record(err.data);
-        const auth = isAuthError(`${string(err.message)} ${string(data.details)} ${this.diagnostic}`) || err.code === -32000;
+        const auth = isAuthError(`${string(err.message)} ${string(data.details)} ${this.diagnostic}`);
         request.reject(new Error(auth ? WB_AUTH_ERROR : 'WorkBuddy CLI 拒绝 ACP 请求，请检查本机 CLI 版本和会话是否可恢复。'));
       } else {
         request.resolve(record(frame.result));

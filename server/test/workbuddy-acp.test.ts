@@ -88,6 +88,19 @@ describe('WorkBuddy ACP isolation', () => {
     expect(finish(events)).toEqual([{ kind: 'complete', exitCode: 1, aborted: false }]);
   });
 
+  it('does not misreport a generic ACP server error as missing login', async () => {
+    const fake = fakeAcp((f, push) => {
+      if (f.method !== 'session/prompt') return;
+      push({ id: f.id, error: { code: -32000, message: 'Model capacity exceeded' } });
+      return true;
+    });
+    const events: ProtocolEvent[] = [];
+    await runtime((ev) => events.push(ev), () => fake.child).send('hello');
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'error', content: expect.stringContaining('拒绝 ACP 请求') }));
+    expect(events).not.toContainEqual(expect.objectContaining({ kind: 'error', content: WB_AUTH_ERROR }));
+    expect(finish(events)).toEqual([{ kind: 'complete', exitCode: 1, aborted: false }]);
+  });
+
   it('uses the upstream allow-once option only and finishes a cancelled turn', async () => {
     let choiceRpc: Frame | undefined;
     let prompt: Frame | undefined;

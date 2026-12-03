@@ -1755,7 +1755,9 @@ class ZApp extends ChangeNotifier {
       _autoDrainScheduled.remove(sid);
       if (_disposed || currentSessionId != sid || chat.running ||
           chat.pendingPermission != null || _interruptingSessions.contains(sid) ||
-          !queue.autoConsumeOf(sid)) return;
+          !queue.autoConsumeOf(sid)) {
+        return;
+      }
       final m = queue.takeQueued(sid, 0);
       if (m == null) return;
       final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths,
