@@ -18,7 +18,18 @@ export function workBuddyCliPlan(env = process.env): WorkBuddyCliPlan {
   if (!file) throw new Error(WB_CONFIG_ERROR);
   if (!isFile(file)) throw new Error('CODEXF_WORKBUDDY_CLI 必须指向本机存在的绝对文件路径。');
   const args = ['--acp', '--permission-mode', 'default'];
-  if (/\.(mjs|cjs|js)$/i.test(file)) {
+  // Official npm bin/codebuddy is an extensionless Node launcher. Use its
+  // bootstrap instead of bypassing it with a bundled dist implementation.
+  let nodeLauncher = false;
+  if (!path.extname(file)) {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const header = Buffer.alloc(128);
+      const size = fs.readSync(fd, header, 0, header.length, 0);
+      nodeLauncher = /^#![^\r\n]*\bnode(?:\s|$)/.test(header.toString('utf8', 0, size));
+    } finally { fs.closeSync(fd); }
+  }
+  if (/\.(mjs|cjs|js)$/i.test(file) || nodeLauncher) {
     if (!isFile(node)) throw new Error('CODEXF_WORKBUDDY_NODE 未指向有效的绝对文件路径。');
     return { command: node, args: [file, ...args] };
   }
