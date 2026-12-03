@@ -659,7 +659,8 @@ export class OpenCodeRuntime {
       }
     }
 
-    const args = ['run', '--format', 'json', '--dir', cwd];
+    // Use the child process cwd; OpenCode 2.x no longer accepts run --dir.
+    const args = ['run', '--format', 'json'];
     if (target.resumeId) args.push('--session', target.resumeId);
     if (target.fork && target.resumeId) args.push('--fork');
     if (model) args.push('--model', model);
