@@ -467,7 +467,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
   timer.unref?.();
 }
 
-export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string; opencodeRunner?: OpenCodeCaptureRunner; deleteOpenCodeSession?: (providerSessionId: string) => Promise<unknown> | unknown }): void {
+export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesPath: string; onSessionDeleted?: (sessionId: string) => void; onSessionsChanged?: () => void; onSessionPatched?: (sessionId: string, patch: { model?: string; permissionMode?: string; cwd?: string; title?: string; isPinned?: boolean; archived?: boolean }) => void; onProjectRenamed?: (sessionIds: string[]) => void; isRunning?: (sessionId: string) => boolean; isAwaiting?: (sessionId: string) => boolean; backgrounds?: (sessionId: string) => unknown[]; projectsRoot?: string; onRestart?: () => void; triggerSession?: (sessionId: string, prompt: string) => boolean; askUser?: (sessionId: string, questions: unknown, signal?: AbortSignal) => Promise<{ answered: boolean; answers: Record<string, unknown>; message?: string; reason?: string }>; askTimeoutMs?: number; dataDir?: string; opencodeRunner?: OpenCodeCaptureRunner; deleteOpenCodeSession?: (providerSessionId: string) => Promise<unknown> | unknown }): void {
   const dataDir = deps.dataDir ?? path.join(os.tmpdir(), 'codex-flutter-upload-tmp');
   registerUploadRoutes(app, { db: deps.db, projectsRoot: deps.projectsRoot, dataDir });
   // OpenCode 模型探针:每进程一份短缓存目录;runner 可注入(测试不碰真 CLI)
@@ -591,7 +591,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const engine = parseEngineQuery(body.engine ?? (req.query as { engine?: string }).engine);
     if (!engine) return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
     if (engine === 'opencode') return { imported: 0, skipped: 0 };
-    return importLocalSessions(deps.db, { sessionsDir: body.sessionsDir ?? body.projectsDir });
+    const imported = importLocalSessions(deps.db, { sessionsDir: body.sessionsDir ?? body.projectsDir });
+    if (imported.imported > 0) deps.onSessionsChanged?.();
+    return imported;
   });
 
   app.post('/api/sessions', async (req, reply) => {
@@ -600,12 +602,14 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     if (body.engine !== undefined && !isEngine(body.engine)) {
       return reply.code(400).send({ error: "engine 需为 'codex' 或 'opencode'" });
     }
-    return createSession(deps.db, {
+    const created = createSession(deps.db, {
       title: typeof body.title === 'string' ? body.title : undefined,
       cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
       model: typeof body.model === 'string' ? body.model : undefined,
       engine: isEngine(body.engine) ? body.engine : 'codex',
     });
+    deps.onSessionsChanged?.();
+    return created;
   });
 
   app.get('/api/sessions/:id', async (req, reply) => {
@@ -747,6 +751,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   app.post('/api/sessions/:id/fork', async (req, reply) => {
     const row = forkSession(deps.db, (req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not found' });
+    deps.onSessionsChanged?.();
     return row;
   });
 
