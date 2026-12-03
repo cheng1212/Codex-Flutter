@@ -15,6 +15,7 @@ import 'chat_page.dart';
 import 'crons_sheet.dart';
 import 'toast.dart';
 import 'usage_page.dart';
+import 'zcode_remote_panel.dart';
 
 /// 诊断日志查看:最近 800 条事件元数据(卡死/白屏/丢消息现场取证),
 /// 一键复制,贴回来即可定位;不记任何消息内容。
@@ -91,6 +92,7 @@ class _SessionsPageState extends State<SessionsPage> {
   final _search = TextEditingController();
   String _query = '';
   late String _engine = normalizeEngine(widget.engine);
+  bool _showZCodeRemote = false;
   SessionFilter _filter = SessionFilter.all;
   String? _project; // 项目 chip 选中时生效
   String _sort = _kSortUpdated;
@@ -138,13 +140,17 @@ class _SessionsPageState extends State<SessionsPage> {
   /// OpenCode 模型此时懒拉(不可用时空态/横条如实显示服务端原因)。
   void _setEngine(String engine) {
     final e = normalizeEngine(engine);
-    if (e == _engine) return;
+    final engineChanged = e != _engine;
+    if (!engineChanged && !_showZCodeRemote) return;
     setState(() {
+      _showZCodeRemote = false;
       _engine = e;
       _picked.clear();
     });
-    widget.onEngineChanged?.call(e);
-    if (!isCodex(e)) unawaited(app.ensureModels(e));
+    if (engineChanged) {
+      widget.onEngineChanged?.call(e);
+      if (!isCodex(e)) unawaited(app.ensureModels(e));
+    }
   }
 
   @override
@@ -673,6 +679,19 @@ class _SessionsPageState extends State<SessionsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_showZCodeRemote) {
+      return Scaffold(
+        backgroundColor: ZT.bg,
+        appBar: AppBar(
+          title: const Text('会话'),
+          automaticallyImplyLeading: false,
+        ),
+        body: Column(children: [
+          _engineTabs(),
+          const Expanded(child: ZCodeRemotePanel()),
+        ]),
+      );
+    }
     final sessions = _visibleSessions();
     return Scaffold(
       backgroundColor: ZT.bg,
@@ -924,14 +943,13 @@ class _SessionsPageState extends State<SessionsPage> {
     );
   }
 
-  /// 引擎分段 Tab:Codex | OpenCode(柑橘工坊同款描边胶囊,选中淡橘底)。
+  /// 三个服务端引擎，以及不进入服务端引擎路由的 ZCode 官方远控。
   Widget _engineTabs() {
-    Widget seg(String engine) {
-      final selected = _engine == engine;
+    Widget seg(String label, {required bool selected, required VoidCallback onTap}) {
       return Expanded(
         child: InkWell(
           borderRadius: BorderRadius.circular(999),
-          onTap: () => _setEngine(engine),
+          onTap: onTap,
           child: Container(
             height: 44,
             alignment: Alignment.center,
@@ -943,7 +961,7 @@ class _SessionsPageState extends State<SessionsPage> {
                     color: selected ? ZT.primary : Colors.transparent),
               ),
             ),
-            child: Text(engineLabel(engine),
+            child: Text(label,
                 maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     fontSize: 13,
@@ -962,7 +980,18 @@ class _SessionsPageState extends State<SessionsPage> {
           color: ZT.surface,
           shape: StadiumBorder(side: BorderSide(width: 1, color: ZT.edge)),
         ),
-        child: Row(children: [for (final engine in kEngines) seg(engine)]),
+        child: Row(children: [
+          for (final engine in kEngines)
+            seg(engineLabel(engine),
+                selected: !_showZCodeRemote && _engine == engine,
+                onTap: () => _setEngine(engine)),
+          seg('ZCode',
+              selected: _showZCodeRemote,
+              onTap: () {
+                if (_showZCodeRemote) return;
+                setState(() => _showZCodeRemote = true);
+              }),
+        ]),
       ),
     );
   }

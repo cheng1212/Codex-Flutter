@@ -141,3 +141,11 @@ cd app && flutter analyze && flutter test
 ## License
 
 [MIT](LICENSE)
+
+## ZCode 远控（Android 官方网页入口）
+
+在「会话 → ZCode」粘贴由桌面 ZCode 新生成的 `/remote/v4` 链接。应用用 Android Custom Tabs 打开 ZCode 官方远控网页（[官方使用说明](https://zcode.z.ai/cn/docs/remote-control)），没有支持 Custom Tabs 的浏览器时按 Android 标准行为交给默认浏览器。请在官方页面使用与桌面相同账号、相同地区登录，桌面端保持在线并开启远控。
+
+旧 zRemote 依赖 `hash` 和 `t` 配对；新版按账号授权。这里不搬用旧握手、不读取浏览器凭据，也不把连接链接写入应用设置、发给 CodeX 服务或输出到诊断日志。项目、会话、聊天及模型／权限等可用操作以 ZCode 网页为准；它们不进入其他三引擎的会话同步、模型目录、上传与统计。不是原生协议适配。
+
+审核时，请用独立测试会话验证：有效链接能打开；未登录时同账号授权后能继续连接；打开测试会话并续聊、按页面可用项验证模型／权限；返回 CodeX 后原三引擎的会话、筛选和新建入口保持不变。不要将真实连接链接放进测试或截图。
