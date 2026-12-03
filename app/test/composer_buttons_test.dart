@@ -1,17 +1,47 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:codex_flutter/ui/chat_page.dart';
 
 void main() {
-  test('空闲时固定显示发送键', () {
-    expect(composerButtonsOf(running: false, linked: true), ComposerButtons.send);
-  });
+  testWidgets('运行中发送弹窗直接提供排队和打断', (tester) async {
+    BusySendChoice? selected;
+    final selections = <BusySendChoice?>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              selected = await showBusySendDialog(context);
+              selections.add(selected);
+            },
+            child: const Text('发送'),
+          ),
+        ),
+      ),
+    ));
 
-  test('在线运行时，固定输入主操作为排队，停止键独立于输入', () {
-    expect(composerButtonsOf(running: true, linked: true), ComposerButtons.queue);
-  });
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    expect(find.text('会话正在回复'), findsOneWidget);
+    expect(find.text('打断并发送'), findsOneWidget);
+    expect(find.text('排队'), findsOneWidget);
+    expect(find.text('取消'), findsOneWidget);
+    expect(selections, isEmpty, reason: '不能在用户选择前发送或排队');
+    await tester.tap(find.text('排队'));
+    await tester.pumpAndSettle();
+    expect(selected, BusySendChoice.queue);
 
-  test('断线遗留的运行状态不显示排队模式', () {
-    expect(composerButtonsOf(running: true, linked: false), ComposerButtons.send);
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打断并发送'));
+    await tester.pumpAndSettle();
+    expect(selected, BusySendChoice.interrupt);
+
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(selections, [BusySendChoice.queue, BusySendChoice.interrupt, null]);
   });
 
   group('remainingAfterSent:只清已发附件,等待期间新加的保留', () {
