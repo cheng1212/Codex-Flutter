@@ -454,7 +454,7 @@ describe('OpenCodeRuntime', () => {
     await runtime.send('帮我看看这个项目');
     expect(calls).toHaveLength(1);
     expect(calls[0].args).toEqual([
-      'run', '--format', 'json', '--dir', process.cwd(),
+      'run', '--format', 'json',
       '--model', 'openai/gpt-5.2', '--agent', 'build',
     ]);
     expect(calls[0].args.join(' ')).not.toContain('帮我看看');
