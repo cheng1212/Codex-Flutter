@@ -128,3 +128,6 @@ app (Flutter)  ←─ WebSocket + REST ─→  server (Fastify + ws + SQLite)  �
 
 - 基准仓库：`cheng1212/Claude-Flutter`（develop），其 README / AGENTS.md 有完整功能列表。
 - 推送注意：在工作环境里 `git push` 到 github.com 没有凭证；之前是通过 GitHub API（Git Data API）原样推送提交的。在自己机器上正常 `git push` 即可。
+
+## 2026-12-04 WorkBuddy 接入交接
+新增任务请先读 [WORKBUDDY-HANDOFF.md](WORKBUDDY-HANDOFF.md)。用户指定云端负责实现，本机负责审核、部署和打包；尚未实现 WorkBuddy 适配。
