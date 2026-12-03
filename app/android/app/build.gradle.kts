@@ -48,5 +48,6 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.browser:browser:1.8.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

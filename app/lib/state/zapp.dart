@@ -1668,10 +1668,20 @@ class ZApp extends ChangeNotifier {
 
   void setAutoConsume(String sid, {required bool on}) => queue.setAutoConsume(sid, on: on);
 
-  /// 入队;返回 'queued' / 'duplicate' / 'session-changed'(A-H2:
-  /// [expectedSessionId] 与当前会话不一致时拒绝,消息不进错会话的队列)。
-  String enqueue(String text, {List<String> images = const [], List<String> filePaths = const [], List<String> imagePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) =>
-      queue.enqueue(text, images: images, filePaths: filePaths, imagePaths: imagePaths, echoImages: echoImages, expectedSessionId: expectedSessionId);
+  /// 入队;返回 'queued' / 'duplicate' / 'session-changed'。
+  /// 弹窗或上传期间前一轮可能已结束；此时也应驱动已开启的自动发送。
+  String enqueue(String text,
+      {List<String> images = const [],
+      List<String> filePaths = const [],
+      List<String> imagePaths = const [],
+      List<String> echoImages = const [],
+      String? expectedSessionId}) {
+    final result = queue.enqueue(text,
+        images: images, filePaths: filePaths, imagePaths: imagePaths,
+        echoImages: echoImages, expectedSessionId: expectedSessionId);
+    if (result == 'queued') _maybeAutoConsume();
+    return result;
+  }
 
   void promoteQueued(String sid, int index) => queue.promoteQueued(sid, index);
 
@@ -1697,11 +1707,10 @@ class ZApp extends ChangeNotifier {
     return ok;
   }
 
-  /// 打断当前回合并立即发送:abort → 等回合落定(server 强裁兜底保证最长几秒)
-  /// → sendChat。落定超时(12s)时返回发送结果(可能被 RUN_IN_PROGRESS 拒)。
-  /// A-H2:开始时捕获目标会话([expectedSessionId] 或当前会话),等待落定
-  /// 期间切了会话就放弃发送(返回 false),绝不发进新会话、也不误打断
-  /// 新会话的回合。
+  final Set<String> _interruptingSessions = {};
+  final Set<String> _autoDrainScheduled = {};
+
+  /// 打断当前回合，确认结束后才能发送；未能打断、等待超时或切走时保留稿件。
   Future<bool> interruptAndSend(String content,
       {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) async {
     final sid = expectedSessionId ?? currentSessionId;
@@ -1710,45 +1719,47 @@ class ZApp extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    abort(sessionId: sid);
-    final deadline = DateTime.now().add(const Duration(seconds: 12));
-    while (chat.running && DateTime.now().isBefore(deadline)) {
-      if (currentSessionId != sid) {
-        error = '会话已切换,消息未发送';
+    if (!_interruptingSessions.add(sid)) return false;
+    try {
+      if (chat.running && !abort(sessionId: sid)) return false;
+      final deadline = DateTime.now().add(const Duration(seconds: 12));
+      while (currentSessionId == sid && chat.running &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        if (_disposed) return false;
+      }
+      if (currentSessionId != sid || chat.running) {
+        error = currentSessionId != sid ? '会话已切换,消息未发送' : '停止尚未完成,消息未发送';
         notifyListeners();
         return false;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      return sendChat(content, model: model, permissionMode: permissionMode,
+          thinking: thinking, images: images, imagePaths: imagePaths,
+          filePaths: filePaths, echoImages: echoImages, expectedSessionId: sid);
+    } finally {
+      _interruptingSessions.remove(sid);
+      if (!_disposed && currentSessionId == sid) _maybeAutoConsume();
     }
-    if (currentSessionId != sid) {
-      error = '会话已切换,消息未发送';
-      notifyListeners();
-      return false;
-    }
-    return sendChat(content, model: model, permissionMode: permissionMode, thinking: thinking, images: images, imagePaths: imagePaths, filePaths: filePaths, echoImages: echoImages, expectedSessionId: sid);
   }
 
-  /// 回合落定(complete)后自动消化队首:开关开 + 队列非空 + 无待审批才推。
-  /// 推送前若会话已切走/又在跑,消息塞回队首不丢。
+  /// 完成事件和“刚选排队”都可触发；定时器触发时才取队首，以维持顺序
+  /// 并允许用户在等待期间修改/删除，且不会抢跑「打断并发送」的稿件。
   void _maybeAutoConsume() {
     final sid = currentSessionId;
-    if (sid == null || chat.running || chat.pendingPermission != null) return;
-    if (queue.queueCount(sid) == 0 || !queue.autoConsumeOf(sid)) return;
-    final m = queue.takeQueued(sid, 0);
-    if (m == null) return;
-    notifyListeners();
+    if (sid == null || chat.running || chat.pendingPermission != null ||
+        _interruptingSessions.contains(sid) || queue.queueCount(sid) == 0 ||
+        !queue.autoConsumeOf(sid) || !_autoDrainScheduled.add(sid)) {
+      return;
+    }
     Timer(const Duration(milliseconds: 400), () {
-      if (_disposed) return;
-      if (currentSessionId != sid) {
-        queue.requeueFirst(sid, m); // 切走了:留回原会话队列
-        return;
-      }
-      if (chat.running || chat.pendingPermission != null) {
-        queue.requeueFirst(sid, m); // 又在跑/等审批:塞回队首
-        notifyListeners();
-        return;
-      }
-      final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages);
+      _autoDrainScheduled.remove(sid);
+      if (_disposed || currentSessionId != sid || chat.running ||
+          chat.pendingPermission != null || _interruptingSessions.contains(sid) ||
+          !queue.autoConsumeOf(sid)) return;
+      final m = queue.takeQueued(sid, 0);
+      if (m == null) return;
+      final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths,
+          filePaths: m.filePaths, echoImages: m.echoImages, expectedSessionId: sid);
       if (!ok) {
         queue.requeueFirst(sid, m); // 没发出去(如断线):不丢
         notifyListeners();
