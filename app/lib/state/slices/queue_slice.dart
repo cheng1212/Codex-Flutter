@@ -65,7 +65,9 @@ class QueueSlice {
       if (m.text.trim() == norm &&
           _sameItems(m.images, images) &&
           _sameItems(m.filePaths, filePaths) &&
-          _sameItems(m.imagePaths, imagePaths)) return 'duplicate';
+          _sameItems(m.imagePaths, imagePaths)) {
+        return 'duplicate';
+      }
     }
     q.add(QueuedMessage(
       id: 'q${DateTime.now().microsecondsSinceEpoch}_${_queuedSeq++}',
