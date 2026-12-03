@@ -154,3 +154,30 @@ node scripts/smoke-abort.mjs <sessionId>   # 中止冒烟
 - `collab_tool_call` 不在 SDK 类型里，按 codex-cli 0.146.1 实测格式解析
 - 不产生后台任务事件（`task_*`），后台任务面板通常为空
 - OpenCode 经 CLI `run --format json` 非交互运行：服务端电脑须装好并登录 OpenCode（`OPENCODE_BIN` 覆盖定位）；无交互式权限审批卡（ask 被拒，除非完全访问自动批准，显式 deny 仍生效）；暂不导入 OpenCode 本地旧会话（DB 历史权威）；剩余额度/子代理面板 Codex 专属；桥 MCP 工具 Codex 专属（服务端定时任务可触发 OpenCode 会话）；删除 OpenCode 会话仅 best-effort 删 provider 会话，失败不挡 App 删除；确切 CLI 版本以服务端电脑实装为准，未实机验证前自动批准/`--fork` 按 help 探测、缺失如实报错
+
+### WorkBuddy CLI（ACP）
+
+WorkBuddy 入口使用 **独立 CLI 会话**，不接管已打开的桌面会话，不复用桌面登录。
+在运行 CodeX Remote server 的同一 Windows 用户下设置：
+
+- `CODEXF_WORKBUDDY_CLI`：官方 CLI 的绝对路径。可用已在本机交接中确认的
+  内置 `codebuddy-lite-wb.mjs`，或官方 CLI 的可执行文件；不要填写 .cmd/.bat。
+- `CODEXF_WORKBUDDY_NODE`：可选，执行 .mjs/.js/.cjs 的 Node 绝对路径。
+  未设置时使用当前运行 server 的 Node。
+- 先在同一 Windows 用户下手动打开该 CLI 完成 `/login`，再重启本服务。
+  模型目录「可用」仅指 CLI 路径通过检查，不能证明账号登录或真模可用。
+  现有交接的真机试跑返回 Authentication required；ACP 真机往返仍待验收。
+
+运行时通过参数数组启动 `--acp --permission-mode default`，Ubuntu/Windows
+均不拼接 shell 命令。每轮新进程，按现有 CLI 会话 ID 恢复；收到复读历史不会
+再次写入手机记录。没有恢复能力或原会话报错时不自动创建替代会话。
+审批使用 CLI 提供的本轮授权选项，不自动批准，不写入记住权限。
+当前只支持文字及 CLI 默认模型；图片、文件、分叉、任意桌面历史导入和
+切换权限档均未开放。已进入 CLI 的会话暂不支持移动工作目录；应用删除
+本地会话不会删除上游 CLI 历史。
+
+真机验收：用独立测试会话确认先出现回复、第二轮记得第一轮、重启服务后
+能续聊、拒绝及取消都能收尾。若 CLI 能打开但提示认证失败，先按原样检查
+实际运行用户，不要修改桌面登录或提取桌面凭据。PC 本地助理 OAuth 开放平台
+是另一条授权接入，不在这版 CLI 适配中。
+[CLI ACP 官方文档](https://www.workbuddy.cn/docs/cli/acp)

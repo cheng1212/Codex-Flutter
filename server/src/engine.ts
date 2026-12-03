@@ -1,9 +1,9 @@
 // 引擎是会话不可变归属：provider_session_id 不跨引擎解读。
-export const ENGINES = ['codex', 'opencode', 'claude'] as const;
+export const ENGINES = ['codex', 'opencode', 'claude', 'workbuddy'] as const;
 export type Engine = (typeof ENGINES)[number];
 
 export function isEngine(value: unknown): value is Engine {
-  return value === 'codex' || value === 'opencode' || value === 'claude';
+  return value === 'codex' || value === 'opencode' || value === 'claude' || value === 'workbuddy';
 }
 
 /** 落库/旧数据归一:未知值一律按 Codex(存量会话迁移前的默认归属)。 */
@@ -24,6 +24,7 @@ export function engineLabel(value: unknown): string {
   switch (normalizeEngine(value)) {
     case 'opencode': return 'OpenCode';
     case 'claude': return 'Claude Code';
+    case 'workbuddy': return 'WorkBuddy';
     default: return 'Codex';
   }
 }

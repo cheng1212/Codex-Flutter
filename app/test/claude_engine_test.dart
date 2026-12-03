@@ -3,8 +3,8 @@ import 'package:codex_flutter/session_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('Claude 会话与 Codex/OpenCode 是三个独立归属', () {
-    expect(kEngines, ['codex', 'opencode', 'claude']);
+  test('Claude 会话与 Codex/OpenCode 及 WorkBuddy 分开归属', () {
+    expect(kEngines, ['codex', 'opencode', 'claude', 'workbuddy']);
     expect(engineLabel('claude'), 'Claude Code');
     expect(permissionModeLabel('default', engine: 'claude'), '默认审批');
     expect(permissionModeLabel('default', engine: 'codex'), '工作区沙箱');
@@ -13,6 +13,7 @@ void main() {
       {'id': 'ce', 'title': 'Claude', 'engine': 'claude'},
       {'id': 'oc', 'title': 'OpenCode', 'engine': 'opencode'},
       {'id': 'cx', 'title': 'Codex'},
+      {'id': 'wb', 'title': 'WorkBuddy', 'engine': 'workbuddy'},
     ], filter: SessionFilter.all, engine: kEngineClaude).single['id'], 'ce');
   });
 

@@ -99,7 +99,7 @@ export function openDb(file: string): Db {
   if (!sessionCols.some((c) => c.name === 'engine')) {
     db.exec("ALTER TABLE sessions ADD COLUMN engine TEXT NOT NULL DEFAULT 'codex'");
   }
-  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine NOT IN ('codex','opencode','claude')");
+  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine NOT IN ('codex','opencode','claude','workbuddy')");
   // 迁移:Claude-Flutter 时代的 acceptEdits/auto 在 Codex 没有对应物,落库值归一成 default
   db.exec("UPDATE sessions SET permission_mode='default' WHERE permission_mode IN ('acceptEdits','auto')");
   return db;

@@ -1,12 +1,12 @@
 # Codex Flutter
 
-把电脑上的 **Codex CLI** 、**OpenCode CLI** 和 **Claude Code** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。会话页在 Codex | OpenCode | Claude Code 三个页签间切换，各引擎的会话、模型与权限语义隔离。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
+用手机操作电脑上的 **Codex CLI**、**OpenCode CLI**、**Claude Code** 和 **WorkBuddy CLI**，也可从会话页打开 **ZCode 官方远控**。Agent 栏可横滑，右侧「全部 Agent」能搜索切换；不会随着接入数量增加而挤窄标签。原生引擎各自保存会话、模型和权限，ZCode 网页不混入这些数据。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）。
 
 功能与交互和 [Claude-Flutter](https://github.com/cheng1212/Claude-Flutter)（v1.5.41）保持一致，只是底层从 Claude Agent SDK 换成了 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)。
 
 ## 功能一览
 
-- **多会话管理**：会话列表（Codex | OpenCode | Claude Code 三页签过滤）/ 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步；存量会话默认归 Codex
+- **多会话管理**：会话列表（按当前原生引擎过滤）/ 置顶 / 归档 / 标签 / 批量操作 / 按项目过滤 / 复制会话 / 导出 Markdown，手机与电脑端实时同步；存量会话默认归 Codex
 - **电脑端旧会话导入**：自动读 `~/.codex/sessions` 下的 rollout，手机上能看到也能接着聊电脑上的 Codex 对话
 - **流式对话**：text / reasoning 增量渲染、命令与补丁工具卡、计划面板（`update_plan`）、子代理面板（`spawn_agent`）
 - **权限模式**：工作区沙箱 / 计划模式 / 沙箱不提权 / 完全访问（见下文）；被沙箱拦下的操作回合末弹「放开沙箱」卡
@@ -146,6 +146,18 @@ cd app && flutter analyze && flutter test
 
 在「会话 → ZCode」粘贴由桌面 ZCode 新生成的 `/remote/v4` 链接。应用用 Android Custom Tabs 打开 ZCode 官方远控网页（[官方使用说明](https://zcode.z.ai/cn/docs/remote-control)），没有支持 Custom Tabs 的浏览器时按 Android 标准行为交给默认浏览器。请在官方页面使用与桌面相同账号、相同地区登录，桌面端保持在线并开启远控。
 
-旧 zRemote 依赖 `hash` 和 `t` 配对；新版按账号授权。这里不搬用旧握手、不读取浏览器凭据，也不把连接链接写入应用设置、发给 CodeX 服务或输出到诊断日志。项目、会话、聊天及模型／权限等可用操作以 ZCode 网页为准；它们不进入其他三引擎的会话同步、模型目录、上传与统计。不是原生协议适配。
+旧 zRemote 依赖 `hash` 和 `t` 配对；新版按账号授权。这里不搬用旧握手、不读取浏览器凭据，也不把连接链接写入应用设置、发给 CodeX 服务或输出到诊断日志。项目、会话、聊天及模型／权限等可用操作以 ZCode 网页为准；它们不进入其他原生引擎的会话同步、模型目录、上传与统计。不是原生协议适配。
 
-审核时，请用独立测试会话验证：有效链接能打开；未登录时同账号授权后能继续连接；打开测试会话并续聊、按页面可用项验证模型／权限；返回 CodeX 后原三引擎的会话、筛选和新建入口保持不变。不要将真实连接链接放进测试或截图。
+审核时，请用独立测试会话验证：有效链接能打开；未登录时同账号授权后能继续连接；打开测试会话并续聊、按页面可用项验证模型／权限；返回 CodeX 后原生引擎的会话、筛选和新建入口保持不变。不要将真实连接链接放进测试或截图。
+
+## WorkBuddy CLI（独立会话）
+
+WorkBuddy 通过服务端启动本机 CLI，不会接管已经打开的 WorkBuddy 桌面会话。桌面应用已登录不代表 CLI 已登录；请在运行 CodeX 服务的同一系统用户下完成 WorkBuddy CLI 登录。仅检测到 CLI 不证明登录或当前模型可用。CLI 未配置、认证失败或协议不兼容时，客户端会显示实际错误。
+
+在服务端环境配置 `CODEXF_WORKBUDDY_CLI`（官方 WorkBuddy CLI 的绝对路径；可用 `.exe` 或实际 JS 入口，不填桌面启动器），使用 JS 入口且需要指定 Node 时设置 `CODEXF_WORKBUDDY_NODE`。以运行 CodeX 服务的系统用户完成 CLI 登录后，重启服务，在「会话 → 全部 Agent → WorkBuddy」新建测试会话。CLI 和接入规范见 [官方 ACP 文档](https://www.workbuddy.cn/docs/cli/acp)。
+
+当前以默认模型和文本对话为起点。若上游发出兼容的审批请求，手机会显示审批卡；不会自动放行。未验证的附件、模型切换和额外权限档位不伪装成可用；[WorkBuddy Desktop 开放平台](https://open.workbuddy.cn/docs/openapi)路线需独立的官方应用和授权，不复用 PC 桌面令牌。
+
+## 运行中发送
+
+会话正在生成时，点「发送」会先弹出选择框：将消息加入队列，或打断当前回合并发送；取消则保留输入。没有正在运行的回合时，仍直接发送。此操作适用于原生聊天；ZCode 网页内的交互由官方页面处理。
