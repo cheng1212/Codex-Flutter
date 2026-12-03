@@ -161,14 +161,17 @@ WorkBuddy 入口使用 **独立 CLI 会话**，不接管已打开的桌面会话
 在运行 CodeX Remote server 的同一 Windows 用户下设置：
 
 - `CODEXF_WORKBUDDY_CLI`：实际支持 ACP 的官方 CLI 绝对路径；不要填写 .cmd/.bat。
+  支持官方 npm 包的无扩展名 Node 启动器 `bin/codebuddy`（校验 Node shebang，
+  由 Node 运行），保留发行版自身的初始化逻辑。
   本机桌面 5.11.3.0 内置 `codebuddy-lite-wb.mjs` 虽列出 ACP 帮助，实测
   初始化请求后却正常退出且没有协议响应，暂不能据此作为可用入口。
 - `CODEXF_WORKBUDDY_NODE`：可选，执行 .mjs/.js/.cjs 的 Node 绝对路径。
   未设置时使用当前运行 server 的 Node。
 - 先在同一 Windows 用户下手动打开该 CLI 完成 `/login`，再重启本服务。
   模型目录「可用」仅指 CLI 路径通过检查，不能证明账号登录或真模可用。
-  print 模式真机试跑返回 Authentication required；本轮 ACP 没有收到响应，
-  尚未通过真实聊天验收。正式部署暂不设置这两个环境变量，UI 如实显示未配置。
+  本机另装的正式 CLI 2.188.1 已完成 ACP 1 握手，宣告支持会话恢复；
+  通过项目适配器发送测试消息得到明确的未登录错误，仍需用户完成 CLI 登录。
+  这不证明桌面会话或会员额度与独立 CLI 互通，真实模型回复尚待验证。
 
 运行时通过参数数组启动 `--acp --permission-mode default`，Ubuntu/Windows
 均不拼接 shell 命令。每轮新进程，按现有 CLI 会话 ID 恢复；收到复读历史不会
