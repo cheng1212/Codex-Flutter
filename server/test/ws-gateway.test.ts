@@ -464,6 +464,27 @@ describe('ws gateway', () => {
     await app.close();
   });
 
+  it('闲置会话的列表失效信号发给未订阅该会话的设备', async () => {
+    const db = openDb(':memory:');
+    const app = await buildApp({ token: 't' });
+    const gateway = attachWsGateway(app.server, {
+      db, token: 't', registry: new RunRegistry(),
+      runtimeFor() { throw new Error('无需创建运行时'); },
+    });
+    const port = await listen(app);
+    const device = await wsConnect(port);
+    try {
+      device.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
+      expect(await device.next()).toMatchObject({ kind: 'authenticated' });
+      gateway.notify({ kind: 'sessions_dirty', sessionId: 'idle' });
+      expect(await device.nextAny()).toEqual({ kind: 'sessions_dirty', sessionId: 'idle' });
+    } finally {
+      device.ws.close();
+      await app.close();
+      db.close();
+    }
+  });
+
   it('sessions_dirty 广播:未订阅的客户端也收到开跑/跑完通知(会话列表徽章数据源)', async () => {
     const db = openDb(':memory:');
     const app = await buildApp({ token: 't' });

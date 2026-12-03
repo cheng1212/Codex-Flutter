@@ -343,6 +343,8 @@ class ZApp extends ChangeNotifier {
   }
 
   void _bind() {
+    var hasOpened = false;
+    _lastWsState = null;
     _socket.onChanged = () {
       if (_socket.state != _lastWsState) {
         final was = _lastWsState;
@@ -350,6 +352,9 @@ class ZApp extends ChangeNotifier {
         ZLog.i('ws', 'state=${_socket.state}${_socket.failure == null ? '' : ' fail=${_socket.failure}'}');
         // 重连成功:断网暂停的上传自动继续(不断网的不动)
         if (was != ZSocketState.open && _socket.state == ZSocketState.open) {
+          // 断线期间列表失效事件不会重播，重连后用服务端数据对齐。
+          if (hasOpened) sessionsSlice.scheduleDirtyReload(isAlive: () => !_disposed);
+          hasOpened = true;
           unawaited(_resumeOfflineUploads());
         }
       }
