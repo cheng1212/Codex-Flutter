@@ -99,7 +99,8 @@ export function openDb(file: string): Db {
   if (!sessionCols.some((c) => c.name === 'engine')) {
     db.exec("ALTER TABLE sessions ADD COLUMN engine TEXT NOT NULL DEFAULT 'codex'");
   }
-  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine NOT IN ('codex','opencode','claude','workbuddy')");
+  // 只补没有引擎归属的老记录；停用引擎的会话和 provider ID 原样留存。
+  db.exec("UPDATE sessions SET engine='codex' WHERE engine IS NULL OR engine=''");
   // 迁移:Claude-Flutter 时代的 acceptEdits/auto 在 Codex 没有对应物,落库值归一成 default
   db.exec("UPDATE sessions SET permission_mode='default' WHERE permission_mode IN ('acceptEdits','auto')");
   return db;
@@ -129,8 +130,8 @@ export function createSession(
 
 export function getSession(db: Db, id: string): SessionRow | undefined {
   const row = db.prepare('SELECT * FROM sessions WHERE id=?').get(id) as SessionRow | undefined;
-  // 契约保证:返回行永远带合法 engine(旧库迁移前/手工改库的坏值归一成 codex)
-  return row ? { ...row, engine: normalizeEngine(row.engine) } : undefined;
+  // 非空的旧引擎保留原始归属，但不能通过运行时接口重新解释。
+  return row && isEngine(row.engine) ? row : undefined;
 }
 
 /** provider id 按引擎作用域查:Codex 导入器只认 Codex 会话,同 id 的 OpenCode 会话不挡导入。 */
@@ -188,6 +189,7 @@ export function listSessions(db: Db): SessionListRow[] {
       (SELECT r.status FROM runs r WHERE r.session_id = s.id
         ORDER BY r.started_at DESC LIMIT 1) AS last_status
     FROM sessions s
+    WHERE s.engine IN ('codex','opencode','claude')
     ORDER BY s.is_pinned DESC, s.updated_at DESC
   `).all() as (SessionRow & { __kind?: string | null; __content?: string | null; __meta?: string | null })[];
   const tokenTotals = sessionTokenTotals(db);
@@ -240,6 +242,7 @@ export function touchSession(db: Db, id: string): void {
 
 export function deleteSession(db: Db, id: string): boolean {
   const cur = getSession(db, id);
+  if (!cur && db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) return false;
   // 删除的会话在磁盘上的转录文件还在,启动导入器会把它重新导回来。
   // 记墓碑:按 provider_session_id(= 转录文件名)永久拉黑,重启不复活。
   // 墓碑是 Codex 本地导入器的拉黑名单:OpenCode 的 provider id 绝不写进去,

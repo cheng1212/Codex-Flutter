@@ -13,7 +13,7 @@
 // - recurring=false 触发后标记 done;
 // - 扫描周期 30s:分钟粒度的 cron 语义下足够及时,且开销可忽略。
 import type { Db } from './db.js';
-import { listCrons, markCronDeleted, recordCronRun } from './db.js';
+import { getSession, listCrons, markCronDeleted, recordCronRun } from './db.js';
 import { nextFire } from './cron.js';
 
 export type CronTrigger = (sessionId: string, prompt: string) => boolean;
@@ -40,7 +40,7 @@ export function startCronScheduler(
     let fired = 0;
     let rows;
     try {
-      rows = listCrons(db);
+      rows = listCrons(db).filter((row) => getSession(db, row.session_id) != null);
     } catch (e) {
       console.warn('[codex-flutter-server] cron scheduler list failed:', e instanceof Error ? e.message : e);
       return 0;

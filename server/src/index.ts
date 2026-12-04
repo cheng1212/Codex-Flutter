@@ -12,8 +12,7 @@ import { startCronScheduler } from './cron-scheduler.js';
 import { SessionRuntime } from './protocol/sdk-client.js';
 import { OpenCodeRuntime } from './opencode/runtime.js';
 import { ClaudeRuntime } from './claude/runtime.js';
-import { WorkBuddyRuntime } from './workbuddy/runtime.js';
-import { normalizeEngine, type Engine } from './engine.js';
+import { isEngine, type Engine } from './engine.js';
 import type { ProtocolEvent } from './protocol/types.js';
 import { restartPlan, spawnRestart } from './restart.js';
 
@@ -55,8 +54,8 @@ const refreshCfg = (sessionId: string, opts?: { model?: string | null; permissio
   const session = db.prepare('SELECT * FROM sessions WHERE id=?').get(sessionId) as
     | { cwd: string | null; provider_session_id: string | null; fork_from: string | null; model: string | null; permission_mode: string; engine?: string }
     | undefined;
-  if (!session) return null;
-  const engine = normalizeEngine(session.engine);
+  if (!session || !isEngine(session.engine)) return null;
+  const engine = session.engine;
   const modelId = opts?.model ?? session.model ?? 'default';
   // 路由表现读(不缓存启动快照):运行中改 codex-routes.json,聊天路由与 /api/models 立即一致。
   // codex-routes 只对 Codex 有意义;OpenCode 模型是 provider/model 原样透传。
@@ -67,12 +66,12 @@ const refreshCfg = (sessionId: string, opts?: { model?: string | null; permissio
     routeOptions: route,
     // cwd/provider 现算:PATCH 改目录、项目重命名迁移后,已建 runtime 跟着走,
     // 不能还钉在旧目录/旧线程上跑(改错工程的风险)
-    cwd: session.cwd || (engine === 'claude' || engine === 'workbuddy' ? config.projectsRoot : process.cwd()),
+    cwd: session.cwd || (engine === 'claude' ? config.projectsRoot : process.cwd()),
     providerSessionId: session.provider_session_id ?? undefined,
     // 旧库/旧客户端的 acceptEdits/auto 归一成 default
     permissionMode: normalizePermissionMode(opts?.permissionMode ?? session.permission_mode) ?? 'default',
     // 思考等级 = Codex reasoning effort;OpenCode 不广告 efforts,忽略该选项
-    thinkingLevel: (engine === 'opencode' || engine === 'workbuddy') ? undefined : opts?.thinking,
+    thinkingLevel: engine === 'opencode' ? undefined : opts?.thinking,
   };
   return {
     session, cfg, engine,
@@ -174,16 +173,7 @@ const gateway = attachWsGateway(app.server, {
       void existing.runtime.shutdown().catch(() => {});
     }
     const emit = (event: ProtocolEvent) => registry.push(sessionId, event);
-    const runtime: AnyRuntime = ctx.engine === 'workbuddy'
-      ? new WorkBuddyRuntime({
-        cwd: ctx.cfg.cwd,
-        model: ctx.cfg.model,
-        permissionMode: ctx.cfg.permissionMode,
-        providerSessionId: ctx.session.provider_session_id,
-        approvalTimeoutMs: config.approvalTimeoutMs,
-        emit,
-      })
-      : ctx.engine === 'claude'
+    const runtime: AnyRuntime = ctx.engine === 'claude'
       ? new ClaudeRuntime({
         appSessionId: sessionId,
         cwd: ctx.cfg.cwd,

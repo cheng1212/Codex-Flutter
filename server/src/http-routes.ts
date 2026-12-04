@@ -12,7 +12,6 @@ import { listProjects, createProject, renameProject, renameProjectSessions, dele
 import { listModels, listModelGroups, OpenCodeModelCatalog } from './models.js';
 import { engineLabel, isEngine, parseEngineQuery } from './engine.js';
 import { claudeModelCatalog } from './claude/catalog.js';
-import { workBuddyModelCatalog } from './workbuddy/acp.js';
 import { deleteOpenCodeProviderSession, type OpenCodeCaptureRunner } from './opencode/cli.js';
 import { normalizePermissionMode, ASK_TIMEOUT_MS } from './protocol/codex-options.js';
 import { latestRateLimits } from './protocol/rollout.js';
@@ -273,7 +272,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
   // POST init:201 {uploadId, chunkSize, totalChunks, have:[], expiresAt}
   app.post('/api/sessions/:id/uploads', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const session = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+    const session = getSession(deps.db, id);
     if (!session) return reply.code(404).send({ error: '会话不存在' });
     const body = (req.body ?? {}) as { fileName?: unknown; size?: unknown; sha256?: unknown; kind?: unknown; mimeType?: unknown };
     const fileName = sanitizeFileName(String(body.fileName ?? 'file'));
@@ -335,7 +334,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
   // GET list:该会话的上传(已完成带 path)
   app.get('/api/sessions/:id/uploads', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    if (!deps.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) {
+    if (!getSession(deps.db, id)) {
       return reply.code(404).send({ error: '会话不存在' });
     }
     const root = uploadTmpRoot(dataDir);
@@ -367,7 +366,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
     const meta = readMeta(dataDir, uploadId);
     if (!meta || meta.sessionId !== id) return reply.code(404).send({ error: '上传不存在' });
     if (meta.status === 'complete') return reply.code(409).send({ error: '该上传已完成' });
-    if (!deps.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) {
+    if (!getSession(deps.db, id)) {
       return reply.code(404).send({ error: '会话不存在' });
     }
     const index = Number(indexRaw);
@@ -402,7 +401,7 @@ function registerUploadRoutes(app: FastifyInstance, deps: { db: Db; projectsRoot
     if (!UPLOAD_ID_RE.test(uploadId)) return reply.code(404).send({ error: '上传不存在' });
     const meta = readMeta(dataDir, uploadId);
     if (!meta || meta.sessionId !== id) return reply.code(404).send({ error: '上传不存在' });
-    const session = deps.db.prepare('SELECT cwd FROM sessions WHERE id=?').get(id) as { cwd: string | null } | undefined;
+    const session = getSession(deps.db, id);
     if (!session) return reply.code(404).send({ error: '会话已被删除' });
     if (meta.status === 'complete' && meta.path) {
       return { ok: true, path: meta.path, fileName: meta.fileName, size: meta.size };
@@ -518,11 +517,8 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const ids = projectSessionIds(deps.db, root, oldName);
     const running = ids.filter((id) => deps.isRunning?.(id));
     if (running.length) return reply.code(409).send({ error: `项目下有 ${running.length} 个会话正在运行,先停止再操作` });
-    if (ids.some((id) => {
-      const session = getSession(deps.db, id);
-      return session?.engine === 'workbuddy' && session.provider_session_id;
-    })) {
-      return reply.code(409).send({ error: '该项目含已关联 CLI 的 WorkBuddy 会话，暂不能重命名项目' });
+    if (ids.some((id) => !getSession(deps.db, id))) {
+      return reply.code(409).send({ error: '项目包含已停用引擎的历史会话，请先使用旧版导出或清理后再重命名项目' });
     }
     const r = renameProject(root, oldName, String(body.name ?? ''));
     if (!r.ok) return reply.code(400).send({ error: r.error ?? '重命名失败' });
@@ -540,6 +536,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const ids = projectSessionIds(deps.db, root, name);
     const running = ids.filter((id) => deps.isRunning?.(id));
     if (running.length) return reply.code(409).send({ error: `项目下有 ${running.length} 个会话正在运行,先停止再操作` });
+    if (ids.some((id) => !getSession(deps.db, id))) {
+      return reply.code(409).send({ error: '项目包含已停用引擎的历史会话，请先使用旧版导出或清理后再删除项目' });
+    }
     for (const id of ids) {
       const row = getSession(deps.db, id);
       deps.onSessionDeleted?.(id); // 先中止 runtime/清 registry,防幽灵事件继续落库
@@ -555,7 +554,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // OpenCode 返回 string[](默认在首位);分组带 available/error/version 元数据。
   app.get('/api/models', async (req, reply) => {
     const engine = parseEngineQuery((req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode'、'claude' 或 'workbuddy'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     if (engine === 'opencode') {
       const r = await openCodeCatalog.get();
       const ids: string[] = [];
@@ -563,7 +562,6 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
       return ids;
     }
     if (engine === 'claude') return claudeModelCatalog(deps.claudeRoutesPath).groups.flatMap((group) => group.models.map((model) => model.id));
-    if (engine === 'workbuddy') return workBuddyModelCatalog().available ? ['default'] : [];
     return listModels(deps.routesPath);
   });
 
@@ -571,10 +569,9 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // OpenCode 按 provider 分组(条目无 efforts)。两者都带 engine/available。
   app.get('/api/models/grouped', async (req, reply) => {
     const engine = parseEngineQuery((req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode'、'claude' 或 'workbuddy'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     if (engine === 'opencode') return openCodeCatalog.get();
     if (engine === 'claude') return claudeModelCatalog(deps.claudeRoutesPath);
-    if (engine === 'workbuddy') return workBuddyModelCatalog();
     return { groups: listModelGroups(deps.routesPath), engine: 'codex' as const, available: true };
   });
 
@@ -601,7 +598,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as { sessionsDir?: string; projectsDir?: string; engine?: string };
     // 本地导入是 Codex rollout 专属:OpenCode 暂不导入本地旧会话,如实回 0
     const engine = parseEngineQuery(body.engine ?? (req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode'、'claude' 或 'workbuddy'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     if (engine !== 'codex') return { imported: 0, skipped: 0 };
     const imported = importLocalSessions(deps.db, { sessionsDir: body.sessionsDir ?? body.projectsDir });
     if (imported.imported > 0) deps.onSessionsChanged?.();
@@ -612,10 +609,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
     const body = (req.body ?? {}) as Record<string, unknown>;
     // engine 缺省 codex(旧客户端);给了非法值 400,绝不静默建错引擎的会话
     if (body.engine !== undefined && !isEngine(body.engine)) {
-      return reply.code(400).send({ error: "engine 需为 'codex'、'opencode'、'claude' 或 'workbuddy'" });
-    }
-    if (body.engine === 'workbuddy' && body.model != null && body.model !== 'default') {
-      return reply.code(400).send({ error: 'WorkBuddy 仅支持 CLI 默认模型' });
+      return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     }
     const created = createSession(deps.db, {
       title: typeof body.title === 'string' ? body.title : undefined,
@@ -644,19 +638,6 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
       if (!cur) return reply.code(404).send({ error: 'not found' });
       if (!isEngine(body.engine) || body.engine !== cur.engine) {
         return reply.code(400).send({ error: 'engine 不可修改:会话引擎在创建时定死' });
-      }
-    }
-    const current = getSession(deps.db, (req.params as { id: string }).id);
-    if (!current) return reply.code(404).send({ error: 'not found' });
-    if (current.engine === 'workbuddy') {
-      if (body.providerSessionId !== undefined) return reply.code(400).send({ error: 'WorkBuddy provider 会话只能由 CLI 创建' });
-      if (typeof body.cwd === 'string' && body.cwd !== current.cwd &&
-          (current.provider_session_id || deps.isRunning?.(current.id))) {
-        return reply.code(409).send({ error: 'WorkBuddy 会话开始运行后不能更换工作目录，请在目标项目创建新会话' });
-      }
-      if (body.model !== undefined && body.model !== 'default') return reply.code(400).send({ error: 'WorkBuddy 仅支持 CLI 默认模型' });
-      if (body.permissionMode !== undefined && normalizePermissionMode(body.permissionMode) !== 'default') {
-        return reply.code(400).send({ error: 'WorkBuddy 仅支持默认审批' });
       }
     }
     const patch: { title?: string; isPinned?: boolean; providerSessionId?: string; model?: string; permissionMode?: string; cwd?: string; archived?: boolean; tags?: string[] } = {};
@@ -736,7 +717,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   app.post('/api/crons/:id/run', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const row = getCron(deps.db, id);
-    if (!row) return reply.code(404).send({ error: 'not found' });
+    if (!row || !getSession(deps.db, row.session_id)) return reply.code(404).send({ error: 'not found' });
     if (deps.isRunning?.(row.session_id)) {
       recordCronRun(deps.db, id, row.session_id, 'skipped', '手动运行时会话正在运行');
       return reply.code(409).send({ error: '会话正在运行,先等它跑完' });
@@ -777,8 +758,6 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
 
   // 复制会话:消息与配置全拷;fork_from 指向源 CLI 会话,下一轮 send 由 SDK forkSession 分叉独立 provider 会话。
   app.post('/api/sessions/:id/fork', async (req, reply) => {
-    const session = getSession(deps.db, (req.params as { id: string }).id);
-    if (session?.engine === 'workbuddy') return reply.code(409).send({ error: 'WorkBuddy CLI 暂不支持分叉' });
     const row = forkSession(deps.db, (req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not found' });
     deps.onSessionsChanged?.();
@@ -789,6 +768,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   app.delete('/api/sessions/:id', async (req) => {
     const id = (req.params as { id: string }).id;
     const row = getSession(deps.db, id);
+    if (!row) return { ok: true };
     // 只清本会话自己的上传记录/专属目录,绝不整删共享的 <cwd>/uploads
     deleteSessionUploadFiles(deps.db, dataDir, id, row?.cwd ?? null, deps.projectsRoot);
     const existed = deleteSession(deps.db, id);
@@ -825,9 +805,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // "整文件直传"实际只剩 <750KB 能用(审计外顺手发现的隐患)。
   app.post('/api/sessions/:id/files', { bodyLimit: 72 * 1024 * 1024 }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const session = deps.db
-      .prepare('SELECT cwd FROM sessions WHERE id=?')
-      .get(id) as { cwd: string | null } | undefined;
+    const session = getSession(deps.db, id);
     if (!session) return reply.code(404).send({ error: '会话不存在' });
 
     const body = (req.body ?? {}) as { fileName?: unknown; dataB64?: unknown };
@@ -941,7 +919,7 @@ export function registerHttpRoutes(app: FastifyInstance, deps: { db: Db; routesP
   // 无数据(还没跑过/读不到)返回空 windows,App 显示如实空态,不报错。
   app.get('/api/rate-limits', async (req, reply) => {
     const engine = parseEngineQuery((req.query as { engine?: string }).engine);
-    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode'、'claude' 或 'workbuddy'" });
+    if (!engine) return reply.code(400).send({ error: "engine 需为 'codex'、'opencode' 或 'claude'" });
     // 剩余额度是 Codex rollout 快照:OpenCode 如实回空窗口,不冒充有额度数据
     if (engine !== 'codex') {
       return { planType: null, updatedAt: null, windows: [], engine, available: false };
