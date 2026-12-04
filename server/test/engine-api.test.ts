@@ -30,7 +30,7 @@ const fakeRunner: OpenCodeCaptureRunner = async (args) => {
 };
 
 describe('DB engine', () => {
-  it('旧库迁移:无 engine 列的存量会话归 codex,非法值归一', () => {
+  it('旧库迁移:缺失归 Codex，停用或未知引擎保留原始归属', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-db-'));
     const file = path.join(dir, 'old.db');
     try {
@@ -44,10 +44,13 @@ describe('DB engine', () => {
       raw.close();
       const db = openDb(file);
       expect(getSession(db, 's1')?.engine).toBe('codex');
-      db.prepare("UPDATE sessions SET engine='bogus' WHERE id='s1'").run();
+      db.prepare("UPDATE sessions SET engine='workbuddy' WHERE id='s1'").run();
       db.close();
       const db2 = openDb(file);
-      expect(getSession(db2, 's1')?.engine).toBe('codex');
+      expect(getSession(db2, 's1')).toBeUndefined();
+      expect(listSessions(db2)).toEqual([]);
+      expect(db2.prepare('SELECT engine FROM sessions WHERE id=?').get('s1'))
+        .toEqual({ engine: 'workbuddy' });
       db2.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

@@ -11,12 +11,10 @@ import '../debug_log.dart';
 import '../session_utils.dart';
 import '../state/zapp.dart';
 import '../theme.dart';
-import 'agent_switcher.dart';
 import 'chat_page.dart';
 import 'crons_sheet.dart';
 import 'toast.dart';
 import 'usage_page.dart';
-import 'zcode_remote_panel.dart';
 
 /// 诊断日志查看:最近 800 条事件元数据(卡死/白屏/丢消息现场取证),
 /// 一键复制,贴回来即可定位;不记任何消息内容。
@@ -93,7 +91,6 @@ class _SessionsPageState extends State<SessionsPage> {
   final _search = TextEditingController();
   String _query = '';
   late String _engine = normalizeEngine(widget.engine);
-  bool _showZCodeRemote = false;
   SessionFilter _filter = SessionFilter.all;
   String? _project; // 项目 chip 选中时生效
   String _sort = _kSortUpdated;
@@ -141,17 +138,13 @@ class _SessionsPageState extends State<SessionsPage> {
   /// OpenCode 模型此时懒拉(不可用时空态/横条如实显示服务端原因)。
   void _setEngine(String engine) {
     final e = normalizeEngine(engine);
-    final engineChanged = e != _engine;
-    if (!engineChanged && !_showZCodeRemote) return;
+    if (e == _engine) return;
     setState(() {
-      _showZCodeRemote = false;
       _engine = e;
       _picked.clear();
     });
-    if (engineChanged) {
-      widget.onEngineChanged?.call(e);
-      if (!isCodex(e)) unawaited(app.ensureModels(e));
-    }
+    widget.onEngineChanged?.call(e);
+    if (!isCodex(e)) unawaited(app.ensureModels(e));
   }
 
   @override
@@ -680,19 +673,6 @@ class _SessionsPageState extends State<SessionsPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_showZCodeRemote) {
-      return Scaffold(
-        backgroundColor: ZT.bg,
-        appBar: AppBar(
-          title: const Text('会话'),
-          automaticallyImplyLeading: false,
-        ),
-        body: Column(children: [
-          _engineTabs(),
-          const Expanded(child: ZCodeRemotePanel()),
-        ]),
-      );
-    }
     final sessions = _visibleSessions();
     return Scaffold(
       backgroundColor: ZT.bg,
@@ -723,7 +703,7 @@ class _SessionsPageState extends State<SessionsPage> {
                     Text('Remote',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ZT.ink)),
                     const SizedBox(height: 2),
-                    Text('远程指挥 · 多 Agent',
+                    Text('远程指挥 · 三引擎',
                         style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
                   ]),
                 ),
@@ -814,16 +794,6 @@ class _SessionsPageState extends State<SessionsPage> {
             app.modelsLoadedFor(_engine) &&
             !app.modelsAvailableFor(_engine))
           _engineUnavailableStrip(),
-        if (_engine == kEngineWorkbuddy &&
-            (!app.modelsLoadedFor(_engine) || app.modelsAvailableFor(_engine)))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Text('WorkBuddy CLI 独立会话 · 首次使用在电脑端登录',
-                  style: TextStyle(fontSize: 12, color: ZT.inkSoft)),
-            ),
-          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
           child: SizedBox(
@@ -954,16 +924,55 @@ class _SessionsPageState extends State<SessionsPage> {
     );
   }
 
-  Widget _engineTabs() => AgentSwitcher(
-    selected: _showZCodeRemote ? kZCodeRemoteDestination : _engine,
-    onSelected: (id) {
-      if (id == kZCodeRemoteDestination) {
-        if (!_showZCodeRemote) setState(() => _showZCodeRemote = true);
-        return;
-      }
-      _setEngine(id);
-    },
-  );
+  /// 三个常用引擎直接显示，无需二级菜单。
+  Widget _engineTabs() {
+    Widget seg(String engine) {
+      final selected = _engine == engine;
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => _setEngine(engine),
+          child: Container(
+            height: 44,
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(
+              color: selected ? ZT.primaryTint : Colors.transparent,
+              shape: StadiumBorder(
+                side: BorderSide(
+                    width: selected ? 1.2 : 1,
+                    color: selected ? ZT.primary : Colors.transparent),
+              ),
+            ),
+            child: Semantics(
+              selected: selected,
+              button: true,
+              child: Tooltip(
+                message: engineLabel(engine),
+                child: Text(engineLabel(engine),
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                        color: selected ? ZT.primaryText : ZT.inkSoft)),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: ShapeDecoration(
+          color: ZT.surface,
+          shape: StadiumBorder(side: BorderSide(width: 1, color: ZT.edge)),
+        ),
+        child: Row(children: [for (final engine in kEngines) seg(engine)]),
+      ),
+    );
+  }
 
   /// OpenCode 不可用横条:服务端给的原因原样显示(CLI 缺失/未登录等),
   /// 不装作只是「没有会话」。
@@ -1605,8 +1614,7 @@ class _SessionsPageState extends State<SessionsPage> {
             (Icons.push_pin_rounded, pinned ? '取消置顶' : '置顶', ZT.ink, () => app.patchSession('${s['id']}', isPinned: !pinned)),
             (Icons.folder_open_rounded, '移动到项目', ZT.ink, () => _moveToProject(s)),
             (Icons.sell_rounded, '添加标签', ZT.ink, () => _editTags(s)),
-            if (engineOf(s) != kEngineWorkbuddy)
-              (Icons.copy_rounded, '复制会话', ZT.ink, () => _fork(s)),
+            (Icons.copy_rounded, '复制会话', ZT.ink, () => _fork(s)),
             (Icons.ios_share_rounded, '导出', ZT.ink, () => _export(s)),
             (
               archived ? Icons.unarchive_rounded : Icons.archive_rounded,
@@ -1719,8 +1727,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
   Widget build(BuildContext context) {
     final unavailable = widget.app.modelsLoadedFor(_engine) &&
         !widget.app.modelsAvailableFor(_engine);
-    final checkingEngine = (_engine == kEngineClaude ||
-        _engine == kEngineWorkbuddy) && !widget.app.modelsLoadedFor(_engine);
+    final checkingClaude = _engine == kEngineClaude && !widget.app.modelsLoadedFor(_engine);
     final models = ['default', ...widget.app.modelsFor(_engine).where((m) => m != 'default')];
     if (!models.contains(_model)) _model = 'default';
     // 显示友好名(与聊天页的模型弹层同源、同引擎)。
@@ -1763,8 +1770,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
           items: [
             for (final m in models)
               DropdownMenuItem(
-                  value: m, child: Text(m == 'default' && _engine == kEngineWorkbuddy
-                      ? 'CLI 默认模型' : (labels[m] ?? m), style: const TextStyle(fontSize: 13))),
+                  value: m, child: Text(labels[m] ?? m, style: const TextStyle(fontSize: 13))),
           ],
           onChanged: (v) => setState(() => _model = v ?? 'default'),
         ),
@@ -1779,7 +1785,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
       ]),
       actions: [
         dialogAction('取消', onPressed: () => Navigator.pop(context)),
-        dialogAction('开始', primary: true, onPressed: unavailable || checkingEngine ? null : _create),
+        dialogAction('开始', primary: true, onPressed: unavailable || checkingClaude ? null : _create),
       ],
     );
   }

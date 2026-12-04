@@ -11,6 +11,38 @@ import { openDb, createSession, appendMessage, createRun, finishRun, updateSessi
 const H = { authorization: 'Bearer t' };
 
 describe('REST', () => {
+  it('停用引擎不可新建、上传或分叉，旧会话及 provider ID 不会被改写', async () => {
+    const db = openDb(':memory:');
+    const old = createSession(db, { title: '旧历史', providerSessionId: 'original' });
+    db.prepare('UPDATE sessions SET engine=? WHERE id=?').run('workbuddy', old.id);
+    appendMessage(db, old.id, { kind: 'text', role: 'user', content: '保留正文' });
+    const app = await buildApp({ token: 't', db, routesPath: 'Z:/none.json' });
+    try {
+      const sessionUrl = '/api/sessions/' + old.id;
+      expect((await app.inject({ url: '/api/sessions', headers: H })).json()).toEqual([]);
+      for (const [method, url, code] of [
+        ['GET', sessionUrl, 404],
+        ['POST', sessionUrl + '/fork', 404],
+        ['POST', sessionUrl + '/uploads', 404],
+        ['GET', '/api/models/grouped?engine=workbuddy', 400],
+      ] as const) {
+        expect((await app.inject({ method, url, headers: H })).statusCode).toBe(code);
+      }
+      for (const engine of ['workbuddy', 'zcode']) {
+        expect((await app.inject({ method: 'POST', url: '/api/sessions', headers: H, payload: { engine } })).statusCode).toBe(400);
+      }
+      await app.inject({ method: 'DELETE', url: sessionUrl, headers: H });
+      await app.inject({ method: 'POST', url: '/api/sessions/batch-delete', headers: H, payload: { ids: [old.id] } });
+      expect(db.prepare('SELECT engine, provider_session_id FROM sessions WHERE id=?').get(old.id))
+        .toEqual({ engine: 'workbuddy', provider_session_id: 'original' });
+      expect(db.prepare('SELECT content FROM messages WHERE session_id=?').get(old.id))
+        .toEqual({ content: '保留正文' });
+    } finally {
+      await app.close();
+      db.close();
+    }
+  });
+
   it('sessions CRUD + messages + models', async () => {
     const db = openDb(':memory:');
     const app = await buildApp({ token: 't', db, routesPath: 'Z:/none.json' });

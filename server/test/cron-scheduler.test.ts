@@ -26,6 +26,20 @@ function setup(opts: { recurring?: boolean } = {}) {
 }
 
 describe('cron scheduler · 到期触发', () => {
+  it('保留已停用引擎的定时任务，但不触发', () => {
+    const { db, s, c, anchor, calls, scheduler, setNow } = setup();
+    try {
+      db.prepare('UPDATE sessions SET engine=? WHERE id=?').run('workbuddy', s.id);
+      setNow(anchor + 3 * 60_000);
+      expect(scheduler.tick()).toBe(0);
+      expect(calls).toEqual([]);
+      expect(getCron(db, c.id)?.status).toBe('active');
+    } finally {
+      scheduler.stop();
+      db.close();
+    }
+  });
+
   it('未到点不触发;到点触发一次;同一计划时刻不重复;下一周期再触发', () => {
     const { c, anchor, calls, scheduler, setNow } = setup();
     setNow(anchor + 5_000);

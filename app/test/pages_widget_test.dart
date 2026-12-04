@@ -93,37 +93,17 @@ void main() {
   });
 
   group('SessionsPage', () {
-    testWidgets('ZCode 入口不切换服务端引擎，返回时保留搜索',
-        (tester) async {
-      final app = makeApp(http, channel, sessions: [
-        sessionRow('s1', title: '修bug'),
-        sessionRow('s2', title: '写文档'),
-      ]);
+    testWidgets('会话页直接显示三个引擎，不显示已停用入口', (tester) async {
+      final app = makeApp(http, channel, sessions: []);
       await tester.runAsync(() => app.bootstrap());
-      final engineChanges = <String>[];
-      await tester.pumpWidget(host(SessionsPage(
-        app: app,
-        onLogout: () {},
-        onEngineChanged: engineChanges.add,
-      )));
+      await tester.pumpWidget(host(SessionsPage(app: app, onLogout: () {})));
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 50));
-      await tester.enterText(
-          find.widgetWithText(TextField, '搜索会话、项目或任务…'), 'bug');
-      await tester.pump();
-      await tester.tap(find.text('ZCode'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('zcode-remote-panel')), findsOneWidget);
-      expect(find.text('新建会话'), findsNothing);
-      expect(find.text('修bug'), findsNothing);
-      expect(engineChanges, isEmpty);
-      await tester.ensureVisible(find.text('Codex'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Codex'));
-      await tester.pumpAndSettle();
-      expect(find.text('修bug'), findsOneWidget);
-      expect(find.text('写文档'), findsNothing);
-      expect(engineChanges, isEmpty);
+      for (final name in ['Codex', 'OpenCode', 'Claude Code']) {
+        expect(find.text(name), findsOneWidget);
+      }
+      for (final name in ['WorkBuddy', 'ZCode', '全部 Agent']) {
+        expect(find.text(name), findsNothing);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     });
 

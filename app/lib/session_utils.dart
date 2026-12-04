@@ -3,22 +3,18 @@
 /// 筛选维度(对应参考稿 chips:全部/置顶/归档/项目)。
 enum SessionFilter { all, pinned, archived, project }
 
-/// 缺失或未知引擎归 Codex，兼容存量会话。
+/// 缺失引擎归 Codex，兼容存量会话。
 const String kEngineCodex = 'codex';
 const String kEngineOpencode = 'opencode';
 const String kEngineClaude = 'claude';
-const String kEngineWorkbuddy = 'workbuddy';
-const List<String> kEngines = [
-  kEngineCodex,
-  kEngineOpencode,
-  kEngineClaude,
-  kEngineWorkbuddy,
-];
+const List<String> kEngines = [kEngineCodex, kEngineOpencode, kEngineClaude];
+
+bool isSupportedSessionEngine(Object? engine) =>
+    engine == null || engine == '' || kEngines.contains(engine);
 
 String normalizeEngine(Object? engine) => switch (engine) {
       kEngineOpencode => kEngineOpencode,
       kEngineClaude => kEngineClaude,
-      kEngineWorkbuddy => kEngineWorkbuddy,
       _ => kEngineCodex,
     };
 
@@ -27,14 +23,12 @@ String engineOf(Map<String, dynamic> session) => normalizeEngine(session['engine
 String engineLabel(Object? engine) => switch (normalizeEngine(engine)) {
       kEngineOpencode => 'OpenCode',
       kEngineClaude => 'Claude Code',
-      kEngineWorkbuddy => 'WorkBuddy',
       _ => 'Codex',
     };
 
 bool isOpencode(Object? engine) => normalizeEngine(engine) == kEngineOpencode;
 bool isCodex(Object? engine) => normalizeEngine(engine) == kEngineCodex;
-bool supportsThinking(Object? engine) =>
-    !isOpencode(engine) && normalizeEngine(engine) != kEngineWorkbuddy;
+bool supportsThinking(Object? engine) => !isOpencode(engine);
 
 /// 「未分类」哨兵:项目 tab 点未分类卡片时作为 project 传入,
 /// filterSessions 据此只保留没有项目归属的会话(AppBar 显示为「未分类」)。
@@ -154,6 +148,7 @@ List<Map<String, dynamic>> filterSessions(
   }
 
   return sessions.where((s) {
+    if (!isSupportedSessionEngine(s['engine'])) return false;
     if (engine != null && engineOf(s) != normalizeEngine(engine)) return false;
     final archived = _archivedOf(s);
     switch (filter) {
@@ -291,15 +286,10 @@ const List<(String, String, String)> kClaudePermissionModes = [
   ('bypassPermissions', '跳过审批', '使用 Claude Code 的跳过权限提示模式'),
 ];
 
-const List<(String, String, String)> kWorkbuddyPermissionModes = [
-  ('default', 'CLI 权限', '权限由 WorkBuddy CLI 处理，CodeX Remote 不自动批准工具。'),
-];
-
 List<(String, String, String)> permissionModesFor(Object? engine) =>
     switch (normalizeEngine(engine)) {
       kEngineOpencode => kOpenCodePermissionModes,
       kEngineClaude => kClaudePermissionModes,
-      kEngineWorkbuddy => kWorkbuddyPermissionModes,
       _ => kPermissionModes,
     };
 
@@ -315,8 +305,7 @@ String normalizePermissionMode(Object? mode) {
 /// 权限模式短标签(先归一;标签随引擎)。
 String permissionModeLabel(Object? mode, {Object? engine}) {
   final m = normalizePermissionMode(mode);
-  final modes = permissionModesFor(engine);
-  return modes.firstWhere((e) => e.$1 == m, orElse: () => modes.first).$2;
+  return permissionModesFor(engine).firstWhere((e) => e.$1 == m).$2;
 }
 
 /// 刷新按钮说明:Codex 是从转录补回,OpenCode 只是重载服务器保存的记录
