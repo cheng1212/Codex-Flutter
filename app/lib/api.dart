@@ -3,6 +3,7 @@
 import 'dart:async' show TimeoutException;
 import 'http_default.dart';
 import 'http_fn.dart';
+import 'session_utils.dart' show isSupportedSessionEngine;
 
 export 'http_fn.dart' show HttpFn, ZApiException, ApiErrorKind, apiErrorMessage, RawBody;
 
@@ -70,11 +71,6 @@ class ZApi {
       return const ModelGroupsResult(groups: [], engine: 'claude', available: false,
           error: '服务器尚未启用 Claude Code，请先更新 Codex Flutter 服务端。');
     }
-    if (engine == 'workbuddy' &&
-        (res is! Map || res['engine'] != 'workbuddy' || res['available'] is! bool)) {
-      return const ModelGroupsResult(groups: [], engine: 'workbuddy', available: false,
-          error: '服务器尚未启用 WorkBuddy，请先更新或配置服务端。');
-    }
     if (res is! Map) return ModelGroupsResult(groups: const [], engine: engine);
     final groups = res['groups'];
     final error = '${res['error'] ?? ''}'.trim();
@@ -99,7 +95,11 @@ class ZApi {
   Future<List<Map<String, dynamic>>> sessions() async {
     final res = await _call('GET', '/api/sessions', null);
     if (res is List) {
-      return [for (final s in res) (s as Map).cast<String, dynamic>()];
+      return [
+        for (final s in res)
+          if (s is Map && isSupportedSessionEngine(s['engine']))
+            s.cast<String, dynamic>(),
+      ];
     }
     return const [];
   }

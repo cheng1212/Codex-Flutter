@@ -625,11 +625,6 @@ class _ChatPageState extends State<ChatPage> {
     final stagedImages = List.of(_pendingImages.value);
     final stagedFiles = List.of(_pendingFiles.value);
     if (text.isEmpty && stagedImages.isEmpty && stagedFiles.isEmpty) return;
-    if (_engine == kEngineWorkbuddy &&
-        (stagedImages.isNotEmpty || stagedFiles.isNotEmpty)) {
-      showToast(context, 'WorkBuddy 暂只支持文字。内容与附件已保留，请移除附件后再发送。');
-      return;
-    }
     final effectiveText = text.isEmpty
         ? (stagedImages.isNotEmpty && stagedFiles.isNotEmpty
             ? '请查看我上传的图片和文件，并确认你能打开它们。'
@@ -1917,7 +1912,6 @@ class _ChatPageState extends State<ChatPage> {
             PermissionCard(
               key: ValueKey(chat.pendingPermission!.requestId),
               req: chat.pendingPermission!,
-              onceOnly: _engine == kEngineWorkbuddy,
               onAnswer: (allow, message, updatedInput, [rememberTool = false]) {
                 HapticFeedback.lightImpact();
                 app.answerPermission(
@@ -3013,17 +3007,14 @@ class _ChatPageState extends State<ChatPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 2, 6, 6),
             child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              if (_engine != kEngineWorkbuddy)
-                IconButton(
-                  tooltip: '添加附件(图片/拍照/文件)',
-                  onPressed: _showAttachSheet,
-                  padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints(minWidth: 44, minHeight: 44),
-                  icon: Icon(Icons.add_rounded, size: 26, color: ZT.inkSoft),
-                )
-              else
-                const SizedBox(width: 8),
+              IconButton(
+                tooltip: '添加附件(图片/拍照/文件)',
+                onPressed: _showAttachSheet,
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 44, minHeight: 44),
+                icon: Icon(Icons.add_rounded, size: 26, color: ZT.inkSoft),
+              ),
               Expanded(
                 child: TextField(
                   controller: _input,
@@ -3033,7 +3024,7 @@ class _ChatPageState extends State<ChatPage> {
                   style: TextStyle(
                       fontSize: 16, fontFamily: ZT.sans, color: ZT.ink),
                   decoration: InputDecoration(
-                    hintText: _engine == kEngineWorkbuddy ? '发文字给 WorkBuddy…' : '让它干活…',
+                    hintText: '让它干活…',
                     hintStyle: TextStyle(
                         fontSize: 16,
                         fontFamily: ZT.sans,
@@ -3770,15 +3761,7 @@ class PermissionCard extends StatefulWidget {
   /// rememberTool = 用户勾了「本会话总是允许」:server 端记名,同工具后续免弹。
   final void Function(bool allow, String message, Map<String, dynamic>? updatedInput, [bool rememberTool]) onAnswer;
 
-  /// Some providers only accept one-shot permission outcomes.
-  final bool onceOnly;
-
-  const PermissionCard({
-    super.key,
-    required this.req,
-    required this.onAnswer,
-    this.onceOnly = false,
-  });
+  const PermissionCard({super.key, required this.req, required this.onAnswer});
 
   @override
   State<PermissionCard> createState() => _PermissionCardState();
@@ -4007,7 +3990,7 @@ class _PermissionCardState extends State<PermissionCard> {
               ),
             ),
           ),
-        if (!widget.onceOnly) Padding(
+        Padding(
           padding: const EdgeInsets.only(top: 8),
           child: TextField(
             controller: _message,
@@ -4091,17 +4074,17 @@ class _PermissionCardState extends State<PermissionCard> {
                           onPressed: _askReady ? () => widget.onAnswer(true, '', _askAnswers) : null,
                         )
                       : BigButton(
-                          label: widget.onceOnly ? '仅允许本次' : '允许',
+                          label: '允许',
                           onPressed: () => widget.onAnswer(
                               true, _message.text.trim(), null,
-                              !widget.onceOnly && _remember),
+                              _remember),
                         ),
                 ),
               ]),
             ),
             // 审批疲劳的解法:连续干活时同一工具不用一遍遍点。Ask 卡不适用(每次问题不同)。
             // 勾选框只记意向,真正生效在点「允许」时随 rememberTool 一起回传。
-            if (!isAsk && !widget.onceOnly)
+            if (!isAsk)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Row(children: [
