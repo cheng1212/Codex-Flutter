@@ -1,6 +1,4 @@
-# Agent Flutter
-
-Android 应用显示名仍为 **CodeX Remote**。
+# Codex Flutter
 
 把电脑上的 **Codex CLI** 、**OpenCode CLI** 和 **Claude Code** 装进手机：在手机上看流式输出、批计划和提权、传文件、设定时任务、查用量。会话页在 Codex | OpenCode | Claude Code 三个页签间切换，各引擎的会话、模型与权限语义隔离。本仓库包含 **Flutter 安卓客户端**（`app/`）与 **Node.js 服务端**（`server/`）两部分。
 
