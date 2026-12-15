@@ -8,6 +8,25 @@
 
 $ErrorActionPreference = 'Stop'
 
+# 从 WorkBuddy/沙箱等宿主环境继承的变量会污染 codex 子进程(偶发 "Codex Exec exited with code 5"),
+# 代理变量大小写重复还会让 Start-Process 构造子进程环境时抛"已添加了具有相同键的项"。
+# 子进程脚本 start-server.ps1 会自行设置代理与 CODEX_CLI_PATH,这里先清干净再拉起。
+function Clear-InheritedHostEnv {
+    $patterns = '^(NODE_OPTIONS|NODE_EXTRA_CA_CERTS|ELECTRON_RUN_AS_NODE|CODEX_CLI_PATH)$', '^(CODEBUDDY|WORKBUDDY)_', '^(HTTPS?|ALL)_PROXY$'
+    foreach ($pattern in $patterns) {
+        for ($round = 0; $round -lt 4; $round++) {
+            $keys = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match $pattern })
+            if ($keys.Count -eq 0) { break }
+            foreach ($key in $keys) { [Environment]::SetEnvironmentVariable([string]$key, $null, 'Process') }
+        }
+    }
+    $path = [Environment]::GetEnvironmentVariable('Path')
+    if ($path) {
+        $kept = @($path -split ';' | Where-Object { $_ -and $_ -notmatch '(WorkBuddyAI|\.workbuddy-ai)' } | Select-Object -Unique)
+        [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'Process')
+    }
+}
+
 function Show-Result([string]$Message, [bool]$Failed = $false) {
     if ($Quiet) { Write-Output $Message; return }
     Add-Type -AssemblyName System.Windows.Forms
@@ -29,6 +48,7 @@ function Test-ExpectedServer($Health) {
 
 $launchLock = $null
 try {
+    Clear-InheritedHostEnv
     if (!(Test-Path -LiteralPath $ServerScript -PathType Leaf)) {
         throw "找不到服务器启动配置：$ServerScript"
     }

@@ -260,10 +260,63 @@ export function reconcileThreadLock(threadId: string | null): 'ok' | 'stale' | '
   }
 }
 
-/** codex 可执行文件覆盖(CODEX_CLI_PATH);不设由 SDK 自带的平台包解析。 */
+function isExistingFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 从 ~/.codex/config.toml 读 CODEX_CLI_PATH(桌面版写在 [mcp_servers.node_repl.env] 里,也兼容顶层)。 */
+export function cliPathFromConfig(configPath: string): string | null {
+  try {
+    const parsed = TOML.parse(fs.readFileSync(configPath, 'utf8')) as AnyRecord;
+    const servers = parsed.mcp_servers as AnyRecord | undefined;
+    const nodeRepl = servers?.node_repl as AnyRecord | undefined;
+    const env = nodeRepl?.env as AnyRecord | undefined;
+    const raw = env?.CODEX_CLI_PATH ?? parsed.CODEX_CLI_PATH;
+    if (typeof raw !== 'string') return null;
+    const v = raw.trim().replace(/^["']|["']$/g, '');
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 扫 WindowsApps 下已安装的 Codex 桌面版,按目录名倒序取最新的 codex.exe(读不到目录时返回 null)。 */
+export function findPackagedCodexCli(programFiles = process.env.ProgramFiles || 'C:\\Program Files'): string | null {
+  try {
+    const base = path.join(programFiles, 'WindowsApps');
+    const dirs = fs.readdirSync(base)
+      .filter((name) => /^OpenAI\.Codex_/i.test(name))
+      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+    for (const dir of dirs) {
+      const exe = path.join(base, dir, 'app', 'resources', 'codex.exe');
+      if (isExistingFile(exe)) return exe;
+    }
+  } catch {
+    // WindowsApps 目录无权限读取时忽略,交给后面的兜底
+  }
+  return null;
+}
+
+/**
+ * 解析 codex 可执行文件:CODEX_CLI_PATH(必须真实存在)→ config.toml → WindowsApps 最新安装 → undefined(SDK 自带)。
+ * 每次 buildCodex 都会调用:Codex 桌面版自动更新后旧路径失效,下一轮就能自动换成新路径,无需重启服务。
+ */
+export function resolveCodexCliPath(opts: { env?: NodeJS.ProcessEnv; configPath?: string; programFiles?: string } = {}): string | undefined {
+  const env = opts.env ?? process.env;
+  const fromEnv = (env.CODEX_CLI_PATH ?? '').trim().replace(/^["']|["']$/g, '');
+  if (fromEnv && isExistingFile(fromEnv)) return fromEnv;
+  const fromConfig = cliPathFromConfig(opts.configPath ?? path.join(codexHome(), 'config.toml'));
+  if (fromConfig && isExistingFile(fromConfig)) return fromConfig;
+  return findPackagedCodexCli(opts.programFiles) ?? undefined;
+}
+
+/** codex 可执行文件覆盖(CODEX_CLI_PATH);路径失效时自动重新解析,不再把过期路径交给子进程。 */
 export function codexPathOverride(): string | undefined {
-  const v = (process.env.CODEX_CLI_PATH ?? '').trim().replace(/^["']|["']$/g, '');
-  return v || undefined;
+  return resolveCodexCliPath();
 }
 
 export function tmpImageDir(dataDir?: string): string {
