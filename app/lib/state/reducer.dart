@@ -46,7 +46,10 @@ class ThinkingRow extends ChatRow {
 class ToolResult {
   final String content;
   final bool isError;
-  const ToolResult({required this.content, required this.isError});
+
+  /// 过程图片(data URI):查看图片 / 返回图片的 MCP 工具。点开全屏查看。
+  final List<String> images;
+  const ToolResult({required this.content, required this.isError, this.images = const []});
 }
 
 @immutable
@@ -315,7 +318,11 @@ ChatState applyEvent(ChatState s, Map<String, dynamic> ev, {List<ChatRow>? sink}
         )));
     case 'tool_result':
       final toolId = ev['toolId'] as String? ?? '';
-      final result = ToolResult(content: ev['content'] as String? ?? '', isError: ev['isError'] as bool? ?? false);
+      final result = ToolResult(
+        content: ev['content'] as String? ?? '',
+        isError: ev['isError'] as bool? ?? false,
+        images: (ev['images'] as List?)?.whereType<String>().toList() ?? const [],
+      );
       final rows = _rowsInto(s, sink);
       // 也匹配被中断标记收尾的卡:重连时 subscribed(false) 先到、replay 后到,
       // 卡已被收尾;放宽匹配,迟到的真结果才能覆盖占位标记。

@@ -78,6 +78,16 @@ void main() {
     expect(tool.result!.isError, isFalse);
   });
 
+  test('tool_result 带过程图片(images data URI):挂到工具卡结果上,点开可看', () {
+    const uri = 'data:image/png;base64,AAAA';
+    var s = const ChatState();
+    s = applyEvent(s, ev('tool_use', seq: 1, extra: {'toolId': 'img1', 'toolName': '查看图片', 'toolInput': {'path': 'preview.png'}}));
+    s = applyEvent(s, ev('tool_result', seq: 2, extra: {'toolId': 'img1', 'content': '', 'isError': false, 'images': [uri]}));
+    final tool = s.rows.single as ToolRow;
+    expect(tool.result!.images, [uri]);
+    expect(tool.result!.content, '');
+  });
+
   test('同 toolId 的 tool_use 重发 = 原地更新(Codex todo_list → update_plan),不新增行', () {
     var s = const ChatState();
     s = applyEvent(s, ev('tool_use', seq: 1, extra: {'toolId': 'p1', 'toolName': 'update_plan', 'toolInput': {

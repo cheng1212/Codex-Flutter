@@ -18,7 +18,7 @@
 // 纯逻辑 + 少量逐轮状态(按 item id 记已发文本/已开工具),一轮一个实例。
 import type { ThreadEvent, ThreadItem } from '@openai/codex-sdk';
 import type { ProtocolEvent } from './types.js';
-import { generatedImageDataUri } from './rollout.js';
+import { generatedImageDataUri, localImageToDataUri, localPathFromRef } from './rollout.js';
 
 type AnyRecord = Record<string, unknown>;
 
@@ -63,20 +63,31 @@ export function isNoiseMessage(message: string): boolean {
     || /^This session was recorded with model .+ but is resuming with /i.test(message);
 }
 
-function mcpResultText(item: Extract<ThreadItem, { type: 'mcp_tool_call' }>): string {
-  if (item.error?.message) return item.error.message;
+/** MCP 工具结果:文本块拼正文,图片块(mimeType + base64 data)转 data URI 一起带回。 */
+function mcpResultText(item: Extract<ThreadItem, { type: 'mcp_tool_call' }>): { text: string; images: string[] } {
+  if (item.error?.message) return { text: item.error.message, images: [] };
   const blocks = item.result?.content ?? [];
   const parts: string[] = [];
+  const images: string[] = [];
   for (const b of blocks as unknown[]) {
     const x = b as AnyRecord;
     if (x?.type === 'text' && typeof x.text === 'string') parts.push(x.text);
-    else if (x?.type === 'image') parts.push('[image]');
-    else parts.push(JSON.stringify(x ?? ''));
+    else if (x?.type === 'image') {
+      // MCP ImageContent:{type:'image', data(base64), mimeType};不合规/过大的跳过
+      const mime = typeof x.mimeType === 'string' ? x.mimeType : '';
+      const data = typeof x.data === 'string' ? x.data.trim() : '';
+      if (/^image\/(png|jpeg|jpg|gif|webp)$/i.test(mime) && data && data.length <= 5.5 * 1024 * 1024 && /^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+        images.push(`data:${mime.toLowerCase() === 'image/jpg' ? 'image/jpeg' : mime.toLowerCase()};base64,${data}`);
+      } else {
+        parts.push('[图片]');
+      }
+    } else parts.push(JSON.stringify(x ?? ''));
   }
+  if (parts.length === 0 && images.length > 0) return { text: '', images };
   if (parts.length === 0 && item.result?.structured_content != null) {
-    return JSON.stringify(item.result.structured_content);
+    return { text: JSON.stringify(item.result.structured_content), images };
   }
-  return parts.join('\n');
+  return { text: parts.join('\n'), images };
 }
 
 function fileChangeSummary(changes: { path: string; kind: string }[]): string {
@@ -165,11 +176,11 @@ export class CodexTurnMapper {
     return [{ kind: 'tool_use', toolId, toolName, toolInput }];
   }
 
-  private toolResult(item: ThreadItem, content: string, isError: boolean): ProtocolEvent[] {
+  private toolResult(item: ThreadItem, content: string, isError: boolean, images?: string[]): ProtocolEvent[] {
     const toolId = this.tid(item);
     if (this.toolDone.has(toolId)) return [];
     this.toolDone.add(toolId);
-    return [{ kind: 'tool_result', toolId, content, isError }];
+    return [{ kind: 'tool_result', toolId, content, isError, ...(images && images.length ? { images } : {}) }];
   }
 
   private onItem(item: ThreadItem, phase: 'started' | 'updated' | 'completed'): ProtocolEvent[] {
@@ -205,10 +216,10 @@ export class CodexTurnMapper {
         const name = `mcp__${item.server}__${item.tool}`;
         const out = this.toolUse(item, name, item.arguments ?? {});
         if (phase !== 'completed') return out;
-        const text = mcpResultText(item);
+        const { text, images } = mcpResultText(item);
         const failed = item.status === 'failed' || Boolean(item.error);
         if (failed && item.error?.message) this.deniedOutputs.push(item.error.message);
-        return [...out, ...this.toolResult(item, text, failed)];
+        return [...out, ...this.toolResult(item, text, failed, images)];
       }
       case 'web_search': {
         const out = this.toolUse(item, 'WebSearch', { query: item.query });
@@ -236,6 +247,7 @@ export class CodexTurnMapper {
         const fake = anyItem as unknown as ThreadItem;
         if (anyItem.type === 'collab_tool_call') return this.collab(anyItem, fake, phase);
         if (anyItem.type === 'image_generation') return this.imageGeneration(anyItem, fake, phase);
+        if (anyItem.type === 'image_view' || anyItem.type === 'ImageView') return this.imageView(anyItem, fake, phase);
         const { id: _id, type, ...rest } = anyItem;
         const out = this.toolUse(fake, String(type ?? 'item'), rest);
         if (phase !== 'completed') return out;
@@ -269,6 +281,19 @@ export class CodexTurnMapper {
     if (id) this.generatedImageIds.add(id);
     this.generatedImageKeys.add(dataUri.slice(-64));
     return [{ kind: 'text', role: 'assistant', content: '', images: [dataUri] }];
+  }
+
+  /**
+   * 查看图片(exec 流里的 image_view item:{id, path})。SDK 类型里还没有,
+   * 落到通用分支会变成一坨 JSON 文本,手机上根本看不到图。
+   * 这里读本地文件转 data URI 附在 tool_result.images 上,App 过程卡片直接出缩略图。
+   */
+  private imageView(it: AnyRecord, fake: ThreadItem, phase: 'started' | 'updated' | 'completed'): ProtocolEvent[] {
+    if (phase !== 'completed') return [];
+    const path = typeof it.path === 'string' ? it.path : '';
+    const uri = path ? localImageToDataUri(path) : null;
+    const out = this.toolUse(fake, '查看图片', { path: path ? localPathFromRef(path) : '' });
+    return [...out, ...this.toolResult(fake, uri ? '' : path, false, uri ? [uri] : undefined)];
   }
 
   /**

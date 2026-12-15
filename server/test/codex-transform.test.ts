@@ -1,5 +1,8 @@
 // Codex ThreadEvent → ProtocolEvent 映射。事件样本取自 codex-cli 0.146.1 对本地假 Responses 服务器的实测输出。
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { ThreadEvent } from '@openai/codex-sdk';
 import { CodexTurnMapper, unwrapShellCommand, todoItemsToPlan, usageDelta, isNoiseMessage } from '../src/protocol/codex-transform.js';
 import { cleanExecOutput, findDenials, patchFiles, pickPatchFor, looksDenied, lastTokenInfo, rateLimitsFromLines, latestRateLimits } from '../src/protocol/rollout.js';
@@ -99,6 +102,42 @@ describe('CodexTurnMapper · 实测事件流', () => {
       { kind: 'tool_result', toolId: 't1:ig_3', content: JSON.stringify({ status: 'failed', result: png }), isError: true },
     ]);
     expect(m.generatedImageIds.has('ig_1')).toBe(true);
+  });
+
+  it('image_view(exec 流里的查看图片):本地文件读成 data URI 挂到 tool_result.images;文件缺失只留路径', () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-view-img-'));
+    try {
+      const file = path.join(dir, '预览 图.png');
+      fs.writeFileSync(file, png);
+      const ref = `file:///${file.replace(/\\/g, '/')}`;
+      const { out } = run([
+        { type: 'item.started', item: { id: 'iv_1', type: 'image_view', path: ref } },
+        { type: 'item.completed', item: { id: 'iv_1', type: 'image_view', path: ref } },
+        { type: 'item.completed', item: { id: 'iv_2', type: 'ImageView', path: path.join(dir, 'missing.png') } },
+      ]);
+      const dataUri = `data:image/png;base64,${png.toString('base64')}`;
+      expect(out[0]).toEqual({ kind: 'tool_use', toolId: 't1:iv_1', toolName: '查看图片', toolInput: { path: file } });
+      expect(out[1]).toEqual({ kind: 'tool_result', toolId: 't1:iv_1', content: '', isError: false, images: [dataUri] });
+      expect(out[2]).toMatchObject({ kind: 'tool_use', toolId: 't1:iv_2', toolName: '查看图片' });
+      expect(out[3]).toMatchObject({ kind: 'tool_result', toolId: 't1:iv_2', content: path.join(dir, 'missing.png'), isError: false });
+      expect((out[3] as { images?: string[] }).images).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('mcp_tool_call 结果里的 image 内容块 → tool_result.images data URI;坏/非图块降级成 [图片] 文本', () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const { out } = run([
+      { type: 'item.started', item: { id: 'm1', type: 'mcp_tool_call', server: 's', tool: 'shot', arguments: {}, status: 'in_progress' } },
+      { type: 'item.completed', item: { id: 'm1', type: 'mcp_tool_call', server: 's', tool: 'shot', arguments: {}, status: 'completed', result: { content: [{ type: 'text', text: '已截图' }, { type: 'image', data: png, mimeType: 'image/png' }, { type: 'image', data: 'bad!!', mimeType: 'image/png' }] } } },
+    ]);
+    expect(out[0]).toMatchObject({ kind: 'tool_use', toolName: 'mcp__s__shot' });
+    expect(out[1]).toEqual({
+      kind: 'tool_result', toolId: 't1:m1', content: '已截图\n[图片]', isError: false,
+      images: [`data:image/png;base64,${png}`],
+    });
   });
 
   it('item.updated 带增量文本 → stream_delta / thinking_delta,completed 发整段', () => {
