@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../core/external_link.dart';
 import '../core/markdown_plain.dart';
 import '../image_echo_map.dart';
 import '../state/reducer.dart';
@@ -415,6 +416,11 @@ class _MemoMarkdownState extends State<MemoMarkdown> {
       // 重建冲掉,见 flutter#124787)。
       selectable: false,
       softLineBreak: true,
+      // 链接直接点开:走原生通道优先调 Chrome,没装 Chrome 回退系统默认浏览器。
+      onTapLink: (text, href, title) {
+        final url = href?.trim() ?? '';
+        if (url.isNotEmpty) openExternalUrl(url);
+      },
       builders: {'pre': _CodeBlockBuilder()},
       // 紧凑开发者风(用户规格 2026-09-12):正文 13.5/h1.55 w400 sans;
       // 标题降级(17/15.5,w600,h1.3,上下距收紧)——**加粗**降为 w600 而非 bold;
@@ -954,6 +960,7 @@ IconData _activityIcon(String toolName) {
   if (n.contains('task') || n.contains('agent')) return Icons.hub_outlined;
   if (n.contains('webfetch') || n.contains('websearch')) return Icons.language_rounded;
   if (n.contains('cron')) return Icons.schedule_rounded;
+  if (n.contains('图片') || n.contains('image')) return Icons.image_outlined;
   return Icons.build_outlined;
 }
 
@@ -967,6 +974,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
     final failed = row.result?.isError ?? false;
     final input = _prettyInput(row.toolInput);
     final output = row.result?.content ?? '';
+    final images = row.result?.images ?? const <String>[];
     final accent = failed ? ZT.rose : (streaming ? ZT.primary : ZT.aqua);
 
     return Container(
@@ -1043,6 +1051,12 @@ class _ToolCallCardState extends State<ToolCallCard> {
                         ? _DiffView(body: output)
                         : _MonoSection(title: '输出', body: output),
                 ],
+                // 过程图片(查看图片 / 返回图的 MCP 工具):不管展开与否都出缩略图,点开全屏。
+                if (images.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: _ToolImages(images),
+                  ),
               ],
             ),
           ),
@@ -1053,6 +1067,35 @@ class _ToolCallCardState extends State<ToolCallCard> {
 
   /// 展示口径与「复制调用」共用一份实现(见 row_actions.prettyToolInput)。
   String _prettyInput(Map<String, dynamic> input) => prettyToolInput(input);
+}
+
+/// 工具卡里的过程图片缩略图:最多铺 8 张,多余的收成 +N;点任意一张进全屏查看器。
+class _ToolImages extends StatelessWidget {
+  final List<String> images;
+  const _ToolImages(this.images);
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = images.take(8).toList();
+    final extra = images.length - shown.length;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (var i = 0; i < shown.length; i++)
+          GestureDetector(
+            onTap: () => showChatImageViewer(context, images, initialIndex: i),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: chatImageThumb(shown[i], size: 76),
+            ),
+          ),
+        if (extra > 0)
+          Text('+$extra', style: TextStyle(fontSize: 12, color: ZT.inkFaint)),
+      ],
+    );
+  }
 }
 
 /// 运行中工具卡的走秒:数字在跳 = 命令还活着。长命令(如 flutter build)静默几分钟,

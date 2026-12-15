@@ -5,7 +5,7 @@ export type ProtocolEvent =
   | { kind: 'thinking'; content: string; createdAt?: string; parentToolUseId?: string }
   | { kind: 'thinking_delta'; content: string; parentToolUseId?: string }
   | { kind: 'tool_use'; toolId: string; toolName: string; toolInput: unknown; createdAt?: string; parentToolUseId?: string }
-  | { kind: 'tool_result'; toolId: string; content: string; isError: boolean; createdAt?: string; parentToolUseId?: string }
+  | { kind: 'tool_result'; toolId: string; content: string; isError: boolean; images?: string[]; createdAt?: string; parentToolUseId?: string }
   | { kind: 'permission_request'; requestId: string; toolName: string; input: unknown; parentToolUseId?: string }
   | { kind: 'permission_resolved'; requestId: string; parentToolUseId?: string }
   | {
