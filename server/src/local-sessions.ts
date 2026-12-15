@@ -13,7 +13,7 @@ import { appendOutbound, createSession, getSession, getSessionByProviderSessionI
 import type { ProtocolEvent } from './protocol/types.js';
 import {
   codexHome, sessionsDir, listRolloutFiles, threadIdFromFile, findRolloutPath, readAllRolloutLines,
-  cleanExecOutput, patchFiles, generatedImagesFromLines,
+  cleanExecOutput, patchFiles, generatedImagesFromLines, localImageToDataUri, localPathFromRef,
 } from './protocol/rollout.js';
 import { PLAN_PREFIX, PLAN_APPROVED_PROMPT, ESCALATED_PROMPT, COMPACT_PROMPT } from './protocol/codex-options.js';
 import { unwrapShellCommand } from './protocol/codex-transform.js';
@@ -116,6 +116,17 @@ export function normalizeRollout(lines: AnyRecord[], opts: { withTimestamps?: bo
         }
         if (text.trim() || images.length) {
           push(line, { kind: 'text', role: 'user', content: text, ...(images.length ? { images } : {}) });
+        }
+      } else if (p.type === 'item_completed') {
+        // 过程图片:Codex 的 view_image 落 event_msg item_completed / ImageView {id, path}。
+        // 读本地文件转 data URI 挂到工具卡上,手机端过程里直接看到缩略图。
+        const it = (p.item ?? {}) as AnyRecord;
+        if (it.type === 'ImageView' && typeof it.path === 'string' && it.path) {
+          const id = str(it.id) || `img-${out.length}`;
+          const uri = localImageToDataUri(it.path);
+          const shown = localPathFromRef(it.path);
+          push(line, { kind: 'tool_use', toolId: id, toolName: '查看图片', toolInput: { path: shown } });
+          push(line, { kind: 'tool_result', toolId: id, content: uri ? '' : shown, isError: false, ...(uri ? { images: [uri] } : {}) });
         }
       } else if (p.type === 'image_generation_end') {
         pushGenerated(line);

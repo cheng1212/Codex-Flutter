@@ -470,6 +470,42 @@ export function generatedImageDataUri(result: unknown): string | null {
   return `data:${mime};base64,${b64}`;
 }
 
+// ---------------------------------------------------------------- 过程图片(查看图片)
+// Codex 的 view_image 工具调用在 rollout 里落 event_msg item_completed / ImageView
+// {id, path},实时 exec 事件流里是 item.completed / image_view {id, path}。
+// 手机端看不到电脑本地文件,这里把本地图片读成 data URI 随 tool_result 下发。
+
+/** 过程图片单张上限:预览图通常几百 KB,4MB 足够且不至于撑爆 WS 帧。 */
+export const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+
+/** file:/// URL 或本地路径 → 本地文件路径(去前缀 + URL 解码)。 */
+export function localPathFromRef(ref: string): string {
+  let raw = String(ref ?? '').trim();
+  if (/^file:\/\//i.test(raw)) raw = raw.replace(/^file:\/\//i, '');
+  // file:///C:/x → /C:/x:Windows 盘符路径去掉多余的前导斜杠
+  if (/^\/[A-Za-z]:[\\/]/.test(raw)) raw = raw.slice(1);
+  try { raw = decodeURIComponent(raw); } catch { /* 原样用 */ }
+  // Windows 下统一成反斜杠(展示与 fs 都更自然)
+  if (process.platform === 'win32' && /^[A-Za-z]:\//.test(raw)) raw = raw.replace(/\//g, '\\');
+  return raw;
+}
+
+/** 本地图片文件 → data URI;不存在/非图片/过大返回 null。 */
+export function localImageToDataUri(ref: string): string | null {
+  const file = localPathFromRef(ref);
+  if (!file) return null;
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_INLINE_IMAGE_BYTES) return null;
+    const buf = fs.readFileSync(file);
+    const mime = sniffImageMime(buf);
+    if (!mime) return null;
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
 /** saved_path 兜底:只读 ~/.codex/generated_images 之内的文件(防穿越读任意文件)。 */
 function generatedImageFromSavedPath(savedPath: unknown, generatedImagesDir: string): string | null {
   if (typeof savedPath !== 'string' || !savedPath) return null;

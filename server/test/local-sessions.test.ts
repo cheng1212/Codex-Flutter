@@ -92,6 +92,24 @@ describe('normalizeRollout', () => {
     expect(out).toEqual([{ kind: 'text', role: 'user', content: '看图', images: ['data:image/png;base64,AAA=', 'data:image/png;base64,iVBORw=='] }]);
   });
 
+  it('过程图片:event_msg item_completed / ImageView → 查看图片工具卡 + data URI;文件缺失只留路径', () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const img = path.join(home, 'preview.png');
+    fs.writeFileSync(img, Buffer.from(png, 'base64'));
+    const missing = path.join(home, 'gone.png');
+    const out = normalizeRollout([
+      { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'ImageView', id: 'exec-1', path: `file:///${img.replace(/\\/g, '/')}` } } },
+      { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'ImageView', id: 'exec-2', path: missing } } },
+      { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'x', command: ['echo', 'hi'] } } },
+    ]);
+    expect(out).toEqual([
+      { kind: 'tool_use', toolId: 'exec-1', toolName: '查看图片', toolInput: { path: img } },
+      { kind: 'tool_result', toolId: 'exec-1', content: '', isError: false, images: [`data:image/png;base64,${png}`] },
+      { kind: 'tool_use', toolId: 'exec-2', toolName: '查看图片', toolInput: { path: missing } },
+      { kind: 'tool_result', toolId: 'exec-2', content: missing, isError: false },
+    ]);
+  });
+
   it('生成图片:response_item 与 event_msg 双记只出一行;坏 base64/失败不出图', () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
     const out = normalizeRollout([
