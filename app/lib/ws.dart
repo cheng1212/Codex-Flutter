@@ -66,13 +66,65 @@ class ZSocket {
   Timer? _ping;
   DateTime _lastInbound = DateTime.now();
   bool _disposed = false;
+  bool _chatSendAck = false;
+  bool get supportsChatSendAck => _chatSendAck;
+  Future<void>? _dialing;
+  Future<void>? _resuming;
+  Completer<bool>? _probe;
 
 
   /// 连接并鉴权;失败抛 ZSocketException。
-  Future<void> connect() async {
-    _disposed = false;
-    attempts = 0;
-    await _dial();
+  Future<void> connect() {
+    _checkDisposed();
+    if (state == ZSocketState.open) return Future<void>.value();
+    _retry?.cancel();
+    return _dialOnce();
+  }
+
+  Future<void> _dialOnce() {
+    final current = _dialing;
+    if (current != null) return current;
+    final next = _dial().whenComplete(() => _dialing = null);
+    _dialing = next;
+    return next;
+  }
+
+  /// Android may suspend timers while the socket silently becomes invalid.
+  /// Probe it now rather than waiting for the normal heartbeat/backoff.
+  Future<void> recoverOnForeground({
+    Duration probeTimeout = const Duration(milliseconds: 1500),
+  }) {
+    if (_disposed) return Future<void>.value();
+    final pending = _resuming;
+    if (pending != null) return pending;
+    final next = _recoverOnForeground(probeTimeout).whenComplete(() => _resuming = null);
+    _resuming = next;
+    return next;
+  }
+
+  Future<void> _recoverOnForeground(Duration timeout) async {
+    if (state == ZSocketState.open) {
+      final channel = _channel;
+      final probe = Completer<bool>();
+      _probe = probe;
+      var healthy = false;
+      try {
+        channel!.send({'type': 'ping'});
+        healthy = await probe.future.timeout(timeout, onTimeout: () => false);
+      } on Object {
+        // A failed probe falls through to reconnect.
+      } finally {
+        if (identical(_probe, probe)) _probe = null;
+      }
+      if (_disposed || healthy) return;
+      if (identical(_channel, channel)) _onDown();
+    }
+    if (_disposed) return;
+    try {
+      await connect();
+    } on Object {
+      if (!_disposed && state != ZSocketState.reconnecting) _onDown();
+    }
   }
 
   Future<void> _dial() async {
@@ -85,6 +137,10 @@ class ZSocket {
       failure = '$e';
       throw ZSocketException(failure!);
     }
+    if (_disposed) {
+      await ch.close();
+      _checkDisposed();
+    }
     _channel = ch;
     final first = Completer<Map<String, dynamic>>();
     late final StreamSubscription<Map<String, dynamic>> handshaker;
@@ -95,8 +151,8 @@ class ZSocket {
     }, onError: (Object e) {
       if (!first.isCompleted) first.completeError(e);
     });
-    ch.send({'type': 'auth', 'token': token});
     try {
+      ch.send({'type': 'auth', 'token': token});
       final reply = await first.future.timeout(const Duration(seconds: 8));
       if (reply['kind'] != 'authenticated') {
         // 服务器明确回 unauthorized = 令牌错误/失效(区别于连不上/掉线):通知宿主自动登出,
@@ -104,6 +160,7 @@ class ZSocket {
         if ('${reply['content'] ?? ''}' == 'unauthorized') onUnauthorized?.call();
         throw ZSocketException('${reply['content'] ?? reply['kind'] ?? '鉴权失败'}');
       }
+      _chatSendAck = reply['chatSendAck'] == true;
     } on Object {
       await ch.close();
       _channel = null;
@@ -111,7 +168,18 @@ class ZSocket {
     } finally {
       await handshaker.cancel();
     }
-    _sub = ch.messages.listen(_onData, onDone: _onDown, onError: (Object _) => _onDown());
+    _checkDisposed();
+    _sub = ch.messages.listen(
+      (event) {
+        if (identical(_channel, ch)) _onData(event);
+      },
+      onDone: () {
+        if (identical(_channel, ch)) _onDown();
+      },
+      onError: (Object _) {
+        if (identical(_channel, ch)) _onDown();
+      },
+    );
     failure = null;
     attempts = 0;
     _setState(ZSocketState.open);
@@ -122,6 +190,8 @@ class ZSocket {
   void _onData(Map<String, dynamic> m) {
     _lastInbound = _now();
     final kind = m['kind'];
+    final probe = _probe;
+    if (kind == 'pong' && probe != null && !probe.isCompleted) probe.complete(true);
     final sessionId = m['sessionId'] as String?;
     if (kind == 'replay') {
       final list = m['events'] as List? ?? const [];
@@ -146,14 +216,19 @@ class ZSocket {
     _ping = null;
     _sub?.cancel();
     _sub = null;
+    final channel = _channel;
     _channel = null;
+    if (channel != null) unawaited(Future<void>.sync(channel.close).catchError((Object _) {}));
+    final probe = _probe;
+    if (probe != null && !probe.isCompleted) probe.complete(false);
+    _retry?.cancel();
     if (_disposed || state == ZSocketState.closed) return;
     _setState(ZSocketState.reconnecting);
     final delay = backoffBase * (1 << attempts.clamp(0, 20));
     final capped = delay > maxBackoff ? maxBackoff : delay;
     attempts++;
     _retry = Timer(capped, () {
-      _dial().catchError((Object _) => _onDown());
+      _dialOnce().catchError((Object _) => _onDown());
     });
   }
 
@@ -211,7 +286,7 @@ class ZSocket {
     if (state == ZSocketState.open) _resubscribe();
   }
 
-  void sendChat(String sessionId, String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const []}) {
+  void sendChat(String sessionId, String content, {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], String? clientMessageId}) {
     // default 不占 options:显式发 'default' 会在服务端压掉 DB 里 PATCH 过的模式
     // (UI 列表偶发没拉到时 _mode 兜底 'default',那一轮权限就被悄悄降级),缺省让服务端读 DB。
     final options = <String, dynamic>{
@@ -224,11 +299,62 @@ class ZSocket {
       'type': 'chat.send',
       'sessionId': sessionId,
       'content': content,
+      'clientMessageId': ?clientMessageId,
       if (images.isNotEmpty) 'images': images,
       // 已落盘图片走路径(不走 data URI):服务端校验 uploads//chat-images/ 前缀与 30 张上限
       if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
       if (options.isNotEmpty) 'options': options,
     });
+  }
+
+  /// Await an explicit receipt; retries reuse the same ID even across reconnects.
+  /// Null means delivery is unknown, not that the server rejected the message.
+  Future<({bool accepted, String? content})?> sendChatWithAck(
+    String sessionId, String content, String clientMessageId, {
+    String? model,
+    String? permissionMode,
+    String? thinking,
+    List<String> images = const [],
+    List<String> imagePaths = const [],
+    Duration timeout = const Duration(seconds: 12),
+    Duration retryEvery = const Duration(seconds: 2),
+  }) async {
+    final receipt = Completer<({bool accepted, String? content})?>();
+    final watch = events.listen((event) {
+      if (receipt.isCompleted || event['sessionId'] != sessionId ||
+          event['clientMessageId'] != clientMessageId) {
+        return;
+      }
+      if (event['kind'] == 'chat_send_ack' && event['accepted'] is bool) {
+        receipt.complete((accepted: event['accepted'] as bool,
+            content: event['content'] as String?));
+      }
+    }, onDone: () {
+      if (!receipt.isCompleted) receipt.complete(null);
+    });
+    void attempt() {
+      if (receipt.isCompleted || !_chatSendAck || state != ZSocketState.open) return;
+      try {
+        sendChat(sessionId, content, clientMessageId: clientMessageId,
+            model: model, permissionMode: permissionMode, thinking: thinking,
+            images: images, imagePaths: imagePaths);
+      } on Object {
+        // The socket may have dropped between the state check and writing.
+        // Never translate this ambiguity into a new message ID.
+      }
+    }
+    attempt();
+    final retry = Timer.periodic(retryEvery, (_) => attempt());
+    final deadline = Timer(timeout, () {
+      if (!receipt.isCompleted) receipt.complete(null);
+    });
+    try {
+      return await receipt.future;
+    } finally {
+      deadline.cancel();
+      retry.cancel();
+      unawaited(watch.cancel());
+    }
   }
 
   void answerPermission(String sessionId, String requestId, {required bool allow, String message = '', Map<String, dynamic>? updatedInput, bool rememberTool = false}) {
@@ -252,6 +378,8 @@ class ZSocket {
   /// 断开且不再自动重连。
   Future<void> close() async {
     _disposed = true;
+    final probe = _probe;
+    if (probe != null && !probe.isCompleted) probe.complete(false);
     _setState(ZSocketState.closed);
     _retry?.cancel();
     _ping?.cancel();

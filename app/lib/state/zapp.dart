@@ -1,7 +1,7 @@
 // 应用大脑:REST + WS 组合层。页面只读这里的暴露状态,变更走方法。
 import 'dart:async';
 import 'dart:convert' show base64Encode, jsonDecode, jsonEncode;
-import 'dart:math' show min;
+import 'dart:math' show Random, min;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -320,11 +320,47 @@ class ZApp extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void>? _foregroundHistory;
+  String? _foregroundHistorySession;
+
+  Future<void> recoverOnForeground() async {
+    if (_disposed) return;
+    final socket = _socket;
+    unawaited(refreshSessions());
+    await socket.recoverOnForeground();
+    if (!_disposed && identical(socket, _socket) && linked) {
+      await _refreshCurrentAfterConnection();
+    }
+  }
+
+  Future<void> _refreshCurrentAfterConnection() {
+    final sid = currentSessionId;
+    if (_disposed || sid == null) return Future<void>.value();
+    if (_foregroundHistorySession == sid && _foregroundHistory != null) {
+      return _foregroundHistory!;
+    }
+    if (historyLoading) return Future<void>.value();
+    _foregroundHistorySession = sid;
+    final next = openSession(sid);
+    _foregroundHistory = next;
+    return next.whenComplete(() {
+      if (identical(_foregroundHistory, next)) {
+        _foregroundHistory = null;
+        _foregroundHistorySession = null;
+      }
+    });
+  }
+
   /// 换地址/换 token:重建 api+socket,从头来。
   Future<void> relink(String baseUrl, String token) async {
     _retry?.cancel();
     await _sub?.cancel();
     _sub = null;
+    ++_openToken;
+    _foregroundHistory = null;
+    _foregroundHistorySession = null;
+    _backfill = null;
+    historyLoading = false;
     final old = _socket;
     _api = ZApi(baseUrl: baseUrl, token: token, onUnauthorized: onUnauthorized);
     _socket = ZSocket(uri: wsUriOf(baseUrl), token: token, onUnauthorized: onUnauthorized);
@@ -353,7 +389,10 @@ class ZApp extends ChangeNotifier {
         // 重连成功:断网暂停的上传自动继续(不断网的不动)
         if (was != ZSocketState.open && _socket.state == ZSocketState.open) {
           // 断线期间列表失效事件不会重播，重连后用服务端数据对齐。
-          if (hasOpened) sessionsSlice.scheduleDirtyReload(isAlive: () => !_disposed);
+          if (hasOpened) {
+            sessionsSlice.scheduleDirtyReload(isAlive: () => !_disposed);
+            unawaited(_refreshCurrentAfterConnection());
+          }
           hasOpened = true;
           unawaited(_resumeOfflineUploads());
         }
@@ -418,6 +457,7 @@ class ZApp extends ChangeNotifier {
 
   void _onEvent(Map<String, dynamic> ev) {
     final kind = '${ev['kind']}';
+    if (kind == 'chat_send_ack') return; // consumed by the in-flight transport
     if (kind == 'authenticated') {
       error = null;
       notifyListeners();
@@ -430,6 +470,7 @@ class ZApp extends ChangeNotifier {
             if (e is Map) e.cast<String, dynamic>(),
         ];
         chat = applyReplay(chat, events);
+        _backfill?.extra.addAll(events);
         notifyListeners();
       }
       return;
@@ -563,8 +604,7 @@ class ZApp extends ChangeNotifier {
     // 同会话刷新时保留待审批卡片:审批请求不落库,REST 重建不出来;
     // 丢了卡片没人能批,服务端 runtime 会一直等(INTERACTIVE 工具无超时)→ 会话卡死。
     final switching = currentSessionId != id;
-    final keepPermission = currentSessionId == id ? chat.pendingPermission : null;
-    final liveBeforeLoad = currentSessionId == id ? chat : null;
+    final keepLive = !switching;
     currentSessionId = id;
     if (switching) {
       chat = const ChatState(); // 切会话:先清,等首屏
@@ -575,7 +615,11 @@ class ZApp extends ChangeNotifier {
     }
     historyLoading = true;
     error = null;
-    _dropDeltas(); // 旧会话的在途流式尾巴不跟进新会话
+    if (switching) {
+      _dropDeltas(); // 旧会话的在途流式尾巴不跟进新会话
+    } else {
+      _flushDeltas(); // 同会话恢复不能丢掉尚未合帧的片段
+    }
     final token = ++_openToken;
     _backfill = null;
     final bf = _Backfill(id);
@@ -605,10 +649,18 @@ class ZApp extends ChangeNotifier {
       // 回显消息只存在于 bf.extra——不并进来就会被下面这行 `chat = st` 整体覆盖,
       // 且之后无人补回(去重指针已被抬高,订阅补发不重发 ≤N)。
       var st = ChatSlice.replay([...headEvents, ...bf.extra], maxSeq);
-      if (keepPermission != null && st.pendingPermission == null) {
-        st = ChatSlice.withPermission(st, keepPermission);
+      if (keepLive) {
+        final live = chat;
+        st = copyChat(ChatSlice.keepLiveState(st, live),
+            pendingPermission: live.pendingPermission,
+            clearPermission: live.pendingPermission == null);
+        if (live.running) {
+          st = copyChat(st,
+              streamingText: live.streamingText,
+              streamingThinking: live.streamingThinking,
+              upstreamPhase: live.upstreamPhase);
+        }
       }
-      if (liveBeforeLoad != null) st = ChatSlice.keepLiveState(st, liveBeforeLoad);
       // 记住"最旧到哪"与"还有没有更旧的":用户滑到最旧端时按需再拉(见 loadOlder)。
       // 打开会话**只拉最新 kFirstPageSize 条**——按用户要求,更旧的历史平时用不到;
       // 早先的"后台一口气翻十几页"正是大会话白屏的成因(主线程被解析占满→请求超时)。
@@ -1574,6 +1626,131 @@ class ZApp extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 对话动作
 
+  final _chatSendRandom = Random.secure();
+  final _awaitingChatAcks = <String>{};
+  final _unconfirmedChat = <String, ({
+    ZSocket socket,
+    String key,
+    String? queuedId,
+    Future<({bool accepted, String? content})?> Function() transmit,
+  })>{};
+
+  bool hasUnconfirmedChat(String sid) =>
+      _unconfirmedChat[sid]?.socket == _socket;
+
+  bool isConfirmingChat(String sid) => _awaitingChatAcks.contains(sid);
+
+  /// Confirm the frozen wire payload even if the original composer is gone.
+  Future<bool> retryUnconfirmedChat(String sid, {void Function()? onUncertain}) {
+    if (sid != currentSessionId || !hasUnconfirmedChat(sid)) {
+      return Future.value(false);
+    }
+    return _confirmChatReceipt(sid, onUncertain: onUncertain);
+  }
+
+  /// Keep an uncertain submission bound to the same ID and wire payload.
+  /// A different draft cannot replace it until its receipt is resolved.
+  Future<bool> sendChatConfirmed(
+    String content, {
+    String? model,
+    String? permissionMode,
+    String? thinking,
+    List<String> images = const [],
+    List<String> imagePaths = const [],
+    List<String> filePaths = const [],
+    List<String> echoImages = const [],
+    String? expectedSessionId,
+    void Function()? onUncertain,
+    String? queuedId,
+  }) async {
+    final sid = expectedSessionId ?? currentSessionId;
+    if (sid == null || sid != currentSessionId || _disposed) return false;
+    final socket = _socket;
+    var pending = _unconfirmedChat[sid];
+    if (pending != null && pending.socket != socket) {
+      _unconfirmedChat.remove(sid);
+      pending = null;
+    }
+    if (pending == null && !socket.supportsChatSendAck) {
+      return sendChat(content, model: model, permissionMode: permissionMode,
+          thinking: thinking, images: images, imagePaths: imagePaths,
+          filePaths: filePaths, echoImages: echoImages, expectedSessionId: sid);
+    }
+    if (images.isNotEmpty && imagePaths.isNotEmpty) {
+      throw ArgumentError('images 与 imagePaths 不能同时发送');
+    }
+    final text = _formatChatText(content, filePaths);
+    if (text.isEmpty && images.isEmpty && imagePaths.isEmpty) return false;
+    final key = jsonEncode([text, images, imagePaths]);
+    if (pending != null && pending.key != key) {
+      error = '上一条消息尚未确认，请先重试原消息';
+      notifyListeners();
+      return false;
+    }
+    if (pending == null) {
+      final id = List.generate(16, (_) =>
+          _chatSendRandom.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      final frozenImages = List.of(images);
+      final frozenPaths = List.of(imagePaths);
+      _unconfirmedChat[sid] = (socket: socket, key: key, queuedId: queuedId,
+          transmit: () => socket.sendChatWithAck(sid, text, id, model: model,
+              permissionMode: permissionMode, thinking: thinking,
+              images: frozenImages, imagePaths: frozenPaths));
+      // Register local thumbnail paths before the server echo can arrive.
+      unawaited(ImageEchoMap.rememberPairs(imagePaths, echoImages));
+    }
+    return _confirmChatReceipt(sid, onUncertain: onUncertain);
+  }
+
+  Future<bool> _confirmChatReceipt(String sid, {void Function()? onUncertain}) async {
+    final pending = _unconfirmedChat[sid];
+    if (_disposed || pending == null || pending.socket != _socket ||
+        !_awaitingChatAcks.add(sid)) {
+      return false;
+    }
+    bool accepted = false;
+    try {
+      error = null;
+      notifyListeners();
+      final receipt = await pending.transmit();
+      if (_disposed || pending.socket != _socket) return false;
+      if (receipt == null) {
+        onUncertain?.call();
+        if (currentSessionId == sid) {
+          error = '暂未收到服务器确认，重试不会重复启动任务';
+          notifyListeners();
+        }
+        return false;
+      }
+      _unconfirmedChat.remove(sid);
+      accepted = receipt.accepted;
+      if (accepted && pending.queuedId != null) {
+        // An uncertain queue attempt may have returned to the queue. An
+        // explicit retry confirms that same item, so it must not run again.
+        final index = queue.queueOf(sid).indexWhere((m) => m.id == pending.queuedId);
+        if (index >= 0) queue.removeQueued(sid, index);
+      }
+      if (!accepted && currentSessionId == sid) {
+        error = receipt.content ?? '服务器未接受消息';
+      }
+      return accepted;
+    } finally {
+      _awaitingChatAcks.remove(sid);
+      if (!_disposed) {
+        notifyListeners();
+        if (accepted && currentSessionId == sid) _maybeAutoConsume();
+      }
+    }
+  }
+
+  static String _formatChatText(String content, List<String> filePaths) {
+    final text = content.trim();
+    if (filePaths.isEmpty) return text;
+    final refs = filePaths.map((p) => '- $p').join('\n');
+    return text.isEmpty ? '我上传了附件,路径如下:\n$refs\n请处理' : '$text\n\n附件:\n$refs';
+  }
+
+  /// Legacy transport fallback: local optimistic row, rolled back on failure.
   /// 发消息:本地乐观行(pending),WS 发出;发不出去就回滚。
   /// images = data URI 列表(≤4 张兼容路径);imagePaths = 已落盘图片的服务端路径
   /// (REST 分块上传产物,走 WS imagePaths 字段);filePaths = 已落盘文件路径,
@@ -1595,11 +1772,7 @@ class ZApp extends ChangeNotifier {
     if (images.isNotEmpty && imagePaths.isNotEmpty) {
       throw ArgumentError('images 与 imagePaths 不能同时发送');
     }
-    var text = content.trim();
-    if (filePaths.isNotEmpty) {
-      final refs = filePaths.map((p) => '- $p').join('\n');
-      text = text.isEmpty ? '我上传了附件,路径如下:\n$refs\n请处理' : '$text\n\n附件:\n$refs';
-    }
+    final text = _formatChatText(content, filePaths);
     final imageCount = images.isNotEmpty ? images.length : imagePaths.length;
     if (sid == null || (text.isEmpty && imageCount == 0)) return false;
     // 本地回显:优先本地副本 echoImages(imagePaths 是服务端路径,手机上
@@ -1697,7 +1870,8 @@ class ZApp extends ChangeNotifier {
     if (m == null) return false;
     notifyListeners();
     final ok = await interruptAndSend(m.text,
-        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages, expectedSessionId: sid);
+        model: model, permissionMode: permissionMode, thinking: thinking, images: m.images, imagePaths: m.imagePaths, filePaths: m.filePaths, echoImages: m.echoImages, expectedSessionId: sid, queuedId: m.id);
+    if (_disposed) return ok;
     if (!ok) {
       // A-H2:等待期间切走会话导致没发出去,也要塞回原会话队首不丢
       // (旧实现只在仍停留在原会话时塞回,切走就静默丢消息)。
@@ -1712,13 +1886,20 @@ class ZApp extends ChangeNotifier {
 
   /// 打断当前回合，确认结束后才能发送；未能打断、等待超时或切走时保留稿件。
   Future<bool> interruptAndSend(String content,
-      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const [], String? expectedSessionId}) async {
+      {String? model, String? permissionMode, String? thinking, List<String> images = const [], List<String> imagePaths = const [], List<String> filePaths = const [], List<String> echoImages = const [], String? expectedSessionId, void Function()? onUncertain, String? queuedId}) async {
     final sid = expectedSessionId ?? currentSessionId;
     if (sid == null || currentSessionId != sid) {
       error = '会话已切换,消息未发送';
       notifyListeners();
       return false;
     }
+    Future<bool> send() => sendChatConfirmed(content, model: model,
+        permissionMode: permissionMode, thinking: thinking, images: images,
+        imagePaths: imagePaths, filePaths: filePaths, echoImages: echoImages,
+        expectedSessionId: sid, onUncertain: onUncertain, queuedId: queuedId);
+    // A previous attempt may already be running. Never interrupt it to get
+    // confirmation for the same submission.
+    if (_unconfirmedChat[sid]?.socket == _socket) return send();
     if (!_interruptingSessions.add(sid)) return false;
     try {
       if (chat.running && !abort(sessionId: sid)) return false;
@@ -1733,9 +1914,7 @@ class ZApp extends ChangeNotifier {
         notifyListeners();
         return false;
       }
-      return sendChat(content, model: model, permissionMode: permissionMode,
-          thinking: thinking, images: images, imagePaths: imagePaths,
-          filePaths: filePaths, echoImages: echoImages, expectedSessionId: sid);
+      return await send();
     } finally {
       _interruptingSessions.remove(sid);
       if (!_disposed && currentSessionId == sid) _maybeAutoConsume();
@@ -1747,24 +1926,30 @@ class ZApp extends ChangeNotifier {
   void _maybeAutoConsume() {
     final sid = currentSessionId;
     if (sid == null || chat.running || chat.pendingPermission != null ||
-        _interruptingSessions.contains(sid) || queue.queueCount(sid) == 0 ||
+        _interruptingSessions.contains(sid) || _awaitingChatAcks.contains(sid) ||
+        _unconfirmedChat[sid]?.socket == _socket || queue.queueCount(sid) == 0 ||
         !queue.autoConsumeOf(sid) || !_autoDrainScheduled.add(sid)) {
       return;
     }
-    Timer(const Duration(milliseconds: 400), () {
+    Timer(const Duration(milliseconds: 400), () async {
       _autoDrainScheduled.remove(sid);
       if (_disposed || currentSessionId != sid || chat.running ||
           chat.pendingPermission != null || _interruptingSessions.contains(sid) ||
+          _awaitingChatAcks.contains(sid) || _unconfirmedChat[sid]?.socket == _socket ||
           !queue.autoConsumeOf(sid)) {
         return;
       }
       final m = queue.takeQueued(sid, 0);
       if (m == null) return;
-      final ok = sendChat(m.text, images: m.images, imagePaths: m.imagePaths,
-          filePaths: m.filePaths, echoImages: m.echoImages, expectedSessionId: sid);
+      final ok = await sendChatConfirmed(m.text, images: m.images, imagePaths: m.imagePaths,
+          filePaths: m.filePaths, echoImages: m.echoImages, expectedSessionId: sid,
+          queuedId: m.id);
+      if (_disposed) return;
       if (!ok) {
-        queue.requeueFirst(sid, m); // 没发出去(如断线):不丢
+        queue.requeueFirst(sid, m); // 没确认(如断线):不丢
         notifyListeners();
+      } else {
+        _maybeAutoConsume();
       }
     });
   }

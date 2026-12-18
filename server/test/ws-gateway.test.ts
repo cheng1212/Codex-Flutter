@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { buildApp } from '../src/http.js';
 import { attachWsGateway } from '../src/gateway/ws-gateway.js';
@@ -56,6 +59,119 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
 }
 
 describe('ws gateway', () => {
+  it('acknowledges a retried send once across reconnect and DB reopen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-flutter-ack-'));
+    const filename = join(dir, 'test.sqlite');
+    const clients: WebSocket[] = [];
+    let db = openDb(filename);
+    let app: Awaited<ReturnType<typeof buildApp>> | undefined;
+    let calls = 0;
+    let unblock!: () => void;
+    const running = new Promise<void>((resolve) => { unblock = resolve; });
+    async function start() {
+      app = await buildApp({ token: 't' });
+      attachWsGateway(app.server, {
+        db, token: 't', registry: new RunRegistry(),
+        runtimeFor: () => ({
+          send: async () => { calls++; await running; },
+          abort: async () => {},
+          answerPermission: () => {},
+        }),
+      });
+      return listen(app);
+    }
+    async function connect(port: number) {
+      const conn = await wsConnect(port);
+      clients.push(conn.ws);
+      conn.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
+      expect(await conn.next()).toMatchObject({ kind: 'authenticated', chatSendAck: true });
+      return conn;
+    }
+    async function shutdown() {
+      for (const ws of clients.splice(0)) ws.terminate();
+      await app?.close();
+      app = undefined;
+    }
+    try {
+      const sessionId = createSession(db, { title: 'weak network' }).id;
+      const send = { type: 'chat.send', sessionId, content: 'hello', clientMessageId: 'message-1' };
+      const accepted = { kind: 'chat_send_ack', sessionId, clientMessageId: 'message-1', accepted: true };
+      const port = await start();
+      const first = await connect(port);
+      first.ws.send(JSON.stringify(send));
+      expect(await first.next()).toMatchObject({ kind: 'text', role: 'user', clientMessageId: 'message-1' });
+      first.ws.terminate(); // Treat the first ack as unobserved by the app.
+      await waitFor(() => calls === 1);
+      const retried = await connect(port);
+      retried.ws.send(JSON.stringify(send));
+      expect(await retried.next()).toEqual(accepted);
+      retried.ws.send(JSON.stringify({ ...send, clientMessageId: 'message-2' }));
+      expect(await retried.next()).toEqual({ ...accepted, clientMessageId: 'message-2', accepted: false, content: 'RUN_IN_PROGRESS' });
+      expect(calls).toBe(1);
+      const userCount = () => db.prepare("SELECT COUNT(*) AS count FROM messages WHERE session_id=? AND role='user'").get(sessionId);
+      expect(userCount()).toEqual({ count: 1 });
+      unblock();
+      await waitFor(() => (db.prepare('SELECT count(*) AS count FROM runs WHERE ended_at IS NOT NULL').get() as { count: number }).count === 1);
+      await shutdown();
+      db.close();
+      db = openDb(filename);
+      const reopened = await connect(await start());
+      reopened.ws.send(JSON.stringify(send));
+      expect(await reopened.next()).toEqual(accepted);
+      expect(calls).toBe(1);
+      expect(userCount()).toEqual({ count: 1 });
+    } finally {
+      unblock();
+      await shutdown();
+      if (db.open) db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects invalid sends and rolls back a failed receipt write before retrying', async () => {
+    const db = openDb(':memory:');
+    const app = await buildApp({ token: 't' });
+    const registry = new RunRegistry();
+    let calls = 0;
+    attachWsGateway(app.server, {
+      db, token: 't', registry,
+      runtimeFor: () => ({
+        send: async () => { calls++; },
+        abort: async () => {},
+        answerPermission: () => {},
+      }),
+    });
+    const conn = await wsConnect(await listen(app));
+    try {
+      conn.ws.send(JSON.stringify({ type: 'auth', token: 't' }));
+      await conn.next();
+      const sessionId = createSession(db).id;
+      const send = { type: 'chat.send', sessionId, content: 'hello', clientMessageId: 'recoverable' };
+      conn.ws.send(JSON.stringify({ ...send, content: '' }));
+      expect(await conn.next()).toMatchObject({ kind: 'chat_send_ack', sessionId, clientMessageId: 'recoverable', accepted: false, content: 'sessionId and content required' });
+
+      db.exec("CREATE TRIGGER break_receipt BEFORE INSERT ON chat_send_receipts BEGIN SELECT RAISE(ABORT, 'forced write failure'); END");
+      conn.ws.send(JSON.stringify(send));
+      expect(await conn.next()).toMatchObject({ kind: 'chat_send_ack', accepted: false, content: 'forced write failure' });
+      expect(calls).toBe(0);
+      expect(registry.lastSeq(sessionId)).toBe(0);
+      expect(registry.isRunning(sessionId)).toBe(false);
+      expect(db.prepare('SELECT COUNT(*) AS count FROM messages').get()).toEqual({ count: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM runs').get()).toEqual({ count: 0 });
+
+      db.exec('DROP TRIGGER break_receipt');
+      conn.ws.send(JSON.stringify(send));
+      expect(await conn.next()).toMatchObject({ kind: 'text', seq: 1, clientMessageId: 'recoverable' });
+      expect(await conn.next()).toMatchObject({ kind: 'chat_send_ack', accepted: true });
+      expect(await conn.next()).toMatchObject({ kind: 'complete' });
+      expect(calls).toBe(1);
+    } finally {
+      conn.ws.terminate();
+      await app.close();
+      db.close();
+    }
+  });
+
   it('审批恢复:App 重启重连后,subscribed.pending 与 replay 双通道找回待审批', async () => {
     const db = openDb(':memory:');
     const app = await buildApp({ token: 't' });

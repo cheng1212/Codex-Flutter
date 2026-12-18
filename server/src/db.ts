@@ -49,6 +49,10 @@ export function openDb(file: string): Db {
       id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL,
       model TEXT, total_cost_usd REAL, usage TEXT, started_at TEXT NOT NULL, ended_at TEXT);
     CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
+    CREATE TABLE IF NOT EXISTS chat_send_receipts(
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      client_message_id TEXT NOT NULL,
+      PRIMARY KEY(session_id, client_message_id));
     CREATE TABLE IF NOT EXISTS session_tombstones(
       provider_session_id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS crons(
@@ -465,6 +469,17 @@ export function forkSession(db: Db, sourceId: string): SessionRow | null {
 export function listTombstonedProviderSessionIds(db: Db): Set<string> {
   const rows = db.prepare('SELECT provider_session_id FROM session_tombstones').all() as { provider_session_id: string }[];
   return new Set(rows.map((r) => r.provider_session_id));
+}
+
+/** Durable acceptance of a client send, independent of history reloads. */
+export function hasChatSendReceipt(db: Db, sessionId: string, clientMessageId: string): boolean {
+  return db.prepare('SELECT 1 FROM chat_send_receipts WHERE session_id=? AND client_message_id=?')
+    .get(sessionId, clientMessageId) !== undefined;
+}
+
+export function recordChatSendReceipt(db: Db, sessionId: string, clientMessageId: string): void {
+  db.prepare('INSERT INTO chat_send_receipts(session_id,client_message_id) VALUES(?,?)')
+    .run(sessionId, clientMessageId);
 }
 
 export function appendMessage(

@@ -2,7 +2,7 @@ import type { Server, IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { normalizeEngine } from '../engine.js';
 import type { Db } from '../db.js';
-import { appendMessage, updateSession, maxSeq, createRun, finishRun, recordCronToolUse } from '../db.js';
+import { appendMessage, updateSession, maxSeq, createRun, finishRun, recordCronToolUse, hasChatSendReceipt, recordChatSendReceipt } from '../db.js';
 import { cronExpectCreate, cronResolveCreate, cronResolveDelete } from '../cron-links.js';
 import type { OutboundEvent, RunRegistry } from '../runs/run-registry.js';
 import { createAuthThrottle, type AuthThrottle } from '../auth-throttle.js';
@@ -114,6 +114,8 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
 
   // fanout 分段隔离:旁路登记(cron/后台任务)、落库、广播任一段抛错都只记日志,
   // 不连累其他段,更不能冒泡回 registry 把会话卡死或打崩进程。
+  // Accepted sends may already be committed together with their run and dedup receipt.
+  const prePersisted = new WeakSet<OutboundEvent>();
   const fanout = (sessionId: string, event: OutboundEvent): void => {
     const guard = (stage: string, fn: () => void): void => {
       try {
@@ -182,7 +184,7 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
       }
     });
     guard('persist', () => {
-      if (PERSIST_KINDS.has(event.kind)) {
+      if (PERSIST_KINDS.has(event.kind) && !prePersisted.has(event)) {
         const content = event.kind === 'tool_use'
           ? JSON.stringify((event as unknown as { toolInput: unknown }).toolInput)
           : String((event as { content?: string }).content ?? '');
@@ -296,7 +298,7 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
           if (ws.authed) throttle.reset(ip);
           else throttle.fail(ip);
         }
-        send(ws, ws.authed ? { kind: 'authenticated' } : { kind: 'error', content: wasBlocked ? '尝试过多,请稍后再试' : 'unauthorized' });
+        send(ws, ws.authed ? { kind: 'authenticated', chatSendAck: true } : { kind: 'error', content: wasBlocked ? '尝试过多,请稍后再试' : 'unauthorized' });
         if (!ws.authed) ws.close();
         return;
       }
@@ -355,6 +357,27 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
 
       if (type === 'chat.send') {
         const sessionId = String(data.sessionId ?? '');
+        const clientMessageId = typeof data.clientMessageId === 'string' ? data.clientMessageId : undefined;
+        const ack = (accepted: boolean, content?: string) =>
+          send(ws, { kind: 'chat_send_ack', sessionId, clientMessageId, accepted, ...(content !== undefined && { content }) });
+        const reject = (content: string, omitLegacySessionId = false) => {
+          if (clientMessageId !== undefined) ack(false, content);
+          else send(ws, { kind: 'error', content, ...(!omitLegacySessionId && { sessionId }) });
+        };
+        if (data.clientMessageId !== undefined &&
+            (clientMessageId === undefined || !clientMessageId.trim() || clientMessageId.length > 128)) {
+          reject('invalid clientMessageId');
+          return;
+        }
+        // Check before RUN_IN_PROGRESS: an already accepted message may still be running.
+        if (clientMessageId !== undefined && sessionId) {
+          try {
+            if (hasChatSendReceipt(deps.db, sessionId, clientMessageId)) { ack(true); return; }
+          } catch (error) {
+            reject(error instanceof Error ? error.message : String(error));
+            return;
+          }
+        }
         const content = typeof data.content === 'string' ? data.content : '';
         const images = Array.isArray(data.images)
           ? data.images.filter((x: unknown): x is string =>
@@ -365,17 +388,17 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
         // 不静默截断;不与 data URI 混发。
         const imagePathsRaw = Array.isArray(data.imagePaths) ? data.imagePaths : [];
         if (images.length > 0 && imagePathsRaw.length > 0) {
-          send(ws, { kind: 'error', content: 'images 与 imagePaths 不能同时发送', sessionId });
+          reject('images 与 imagePaths 不能同时发送');
           return;
         }
         if (imagePathsRaw.length > 30) {
-          send(ws, { kind: 'error', content: '一次最多发 30 张图片', sessionId });
+          reject('一次最多发 30 张图片');
           return;
         }
         const imagePaths: string[] = [];
         for (const p of imagePathsRaw) {
           if (typeof p !== 'string' || !p) {
-            send(ws, { kind: 'error', content: '图片路径非法', sessionId });
+            reject('图片路径非法');
             return;
           }
           const norm = p.replace(/\\/g, '/');
@@ -383,14 +406,14 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
             || norm.includes('/uploads/') || norm.startsWith('uploads/')
             || /(^|\/)uploads-[0-9a-f]{8}\//.test(norm);
           if (!okPath) {
-            send(ws, { kind: 'error', content: '图片路径不在会话上传目录内', sessionId });
+            reject('图片路径不在会话上传目录内');
             return;
           }
           imagePaths.push(p);
         }
         const options = (data.options ?? {}) as { model?: string; permissionMode?: string; thinking?: string };
-        if (!sessionId || (!content && images.length === 0 && imagePaths.length === 0)) { send(ws, { kind: 'error', content: 'sessionId and content required' }); return; }
-        if (deps.registry.isRunning(sessionId)) { send(ws, { kind: 'error', content: 'RUN_IN_PROGRESS', sessionId }); return; }
+        if (!sessionId || (!content && images.length === 0 && imagePaths.length === 0)) { reject('sessionId and content required', true); return; }
+        if (deps.registry.isRunning(sessionId)) { reject('RUN_IN_PROGRESS'); return; }
 
         // 每次 send 都经 runtimeFor 取/建运行时:命中已建实例时,runtimeFor 会用 DB 最新的
         // model/permission_mode(PATCH 后)热更新它,权限模式/换模型不重启即生效。
@@ -399,31 +422,44 @@ export function attachWsGateway(server: Server, deps: WsGatewayDeps): WsGatewayH
         try {
           runtime = deps.runtimeFor(sessionId, { model: options.model, permissionMode: options.permissionMode, thinking: options.thinking });
         } catch (error) {
-          send(ws, { kind: 'error', content: error instanceof Error ? error.message : String(error), sessionId });
+          reject(error instanceof Error ? error.message : String(error));
           return;
         }
-        runtimes.set(sessionId, runtime);
-        lastSend = sessionId; // 上游计时事件的归属(代理看不到会话,只知道流量来了)
-        permanentSubs.add(sessionId); // 从此落库不依赖客户端在场
-        subs.add(sessionId);
-        ensureSub(sessionId); // 发送方收到回显 + 常驻系统引用(refs ≥ 1,客户端全走光也摘不掉)
-        // 本地导入的历史消息占了 1..N,先抬 seq 指针,避免新事件 seq 撞车被前端去重吞掉。
-        deps.registry.seedSeq(sessionId, maxSeq(deps.db, sessionId));
-        deps.registry.begin(sessionId);
-        broadcastDirty(wss, sessionId); // 开跑:各端列表亮"运行中"
-        // begin 之后任何同步异常都必须 finish 释放 running,否则会话永久卡死(所有 send 被 RUN_IN_PROGRESS 拒)。
         try {
-          activeRuns.set(sessionId, { runId: createRun(deps.db, sessionId, options.model ?? sessionModel(sessionId)).id, usage: null });
-          // 用户消息走 registry:拿到 seq、进环形缓冲(重连补发)、经 fanout 持久化。
-          // meta 里只存图片 data URI 引用(前端气泡可回显),不发巨大的 base64 给其他端。
-          // CLI 只回显 assistant 侧,不会重复。
-          deps.registry.push(sessionId, { kind: 'text', role: 'user', content, ...(images.length ? { images } : {}), ...(imagePaths.length ? { imagePaths, imageCount: imagePaths.length } : {}) });
+          // Align the registry with history before assigning the user message sequence.
+          deps.registry.seedSeq(sessionId, maxSeq(deps.db, sessionId));
+          const event = { kind: 'text' as const, role: 'user' as const, content,
+            ...(clientMessageId !== undefined && { clientMessageId }),
+            ...(images.length ? { images } : {}),
+            ...(imagePaths.length ? { imagePaths, imageCount: imagePaths.length } : {}) };
+          deps.registry.push(sessionId, event, (outbound) => {
+            const { id: runId } = deps.db.transaction(() => {
+              const run = createRun(deps.db, sessionId, options.model ?? sessionModel(sessionId));
+              appendMessage(deps.db, sessionId, { seq: outbound.seq, kind: 'text', role: 'user', content, meta: outbound });
+              if (clientMessageId !== undefined) recordChatSendReceipt(deps.db, sessionId, clientMessageId);
+              return run;
+            })();
+            prePersisted.add(outbound);
+            activeRuns.set(sessionId, { runId, usage: null });
+            runtimes.set(sessionId, runtime);
+            lastSend = sessionId;
+            if (!permanentSubs.has(sessionId)) {
+              permanentSubs.add(sessionId);
+              ensureSub(sessionId); // Keep persistence active when no client is watching.
+            }
+            if (!subs.has(sessionId)) {
+              subs.add(sessionId);
+              ensureSub(sessionId);
+            }
+            deps.registry.begin(sessionId);
+            broadcastDirty(wss, sessionId);
+          });
         } catch (error) {
-          deps.registry.finish(sessionId, 1, false);
-          send(ws, { kind: 'error', content: error instanceof Error ? error.message : String(error), sessionId });
+          reject(error instanceof Error ? error.message : String(error));
           return;
         }
-        runtime.send(content, images, imagePaths).catch((error: unknown) => {
+        if (clientMessageId !== undefined) ack(true);
+        void Promise.resolve().then(() => runtime.send(content, images, imagePaths)).catch((error: unknown) => {
           deps.registry.push(sessionId, { kind: 'error', content: error instanceof Error ? error.message : String(error) });
         }).finally(() => settleRun(sessionId));
         return;

@@ -100,9 +100,8 @@ class _ZCodeAppState extends State<ZCodeApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 前后台状态回写:后台时 complete/error/审批 会弹系统通知
     _app?.appLifecycle = state.name;
-    // 回到前台:刷新会话列表(WS 断线重连由 ZSocket 自己兜)
     if (state == AppLifecycleState.resumed) {
-      unawaited(_app?.refreshSessions());
+      unawaited(_app?.recoverOnForeground());
     }
   }
 

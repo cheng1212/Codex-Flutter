@@ -55,15 +55,17 @@ export class RunRegistry {
     }
   }
 
-  push(sessionId: string, event: ProtocolEvent): OutboundEvent {
+  /** For durable admissions, commit with the assigned seq before exposing the event to listeners. */
+  push(sessionId: string, event: ProtocolEvent, beforePublish?: (event: OutboundEvent) => void): OutboundEvent {
     if (EPHEMERAL_KINDS.has(event.kind)) {
       const live = { ...event } as OutboundEvent; // 无 seq:前端不去重,只画实时流
       this.notify(sessionId, live);
       return live;
     }
     const next = (this.seq.get(sessionId) ?? 0) + 1;
-    this.seq.set(sessionId, next);
     const outbound = { ...event, seq: next } as OutboundEvent;
+    beforePublish?.(outbound);
+    this.seq.set(sessionId, next);
     const buf = this.buffer.get(sessionId) ?? [];
     buf.push(outbound);
     if (buf.length > BUFFER_CAP) buf.splice(0, buf.length - BUFFER_CAP);

@@ -142,6 +142,7 @@ class _ChatPageState extends State<ChatPage> {
 
   /// 发送选择、上传或打断请求未完成时，不重复提交同一份草稿。
   bool _sendingDraft = false;
+  Future<void> Function()? _retryUnconfirmedComposer;
 
   /// 上传总进度条已收起(手动 × 或全部就绪+消息消费后自动收起;
   /// 新上传活动时复位显示)。
@@ -621,6 +622,24 @@ class _ChatPageState extends State<ChatPage> {
     if (_sendingDraft) return;
     final sendSid = widget.sessionId;
     if (!_canSendTo(sendSid)) return;
+    final retry = _retryUnconfirmedComposer;
+    if (retry != null || app.hasUnconfirmedChat(sendSid)) {
+      setState(() => _sendingDraft = true);
+      try {
+        if (retry != null) {
+          await retry();
+        } else {
+          final ok = await app.retryUnconfirmedChat(sendSid);
+          if (!mounted) return;
+          showToast(context, ok
+              ? '上一条消息已确认'
+              : (app.error ?? '暂未收到确认，请重试'));
+        }
+      } finally {
+        if (mounted) setState(() => _sendingDraft = false);
+      }
+      return;
+    }
     final text = _input.text.trim();
     final stagedImages = List.of(_pendingImages.value);
     final stagedFiles = List.of(_pendingFiles.value);
@@ -709,39 +728,69 @@ class _ChatPageState extends State<ChatPage> {
       ];
       final imagePaths = [for (final pair in imagePairs) pair.server];
       final echoImages = [for (final pair in imagePairs) pair.local];
-      bool consumed;
-      if (choice == BusySendChoice.queue) {
-        consumed = _queueCurrentDraft(effectiveText, filePaths, imagePaths,
-            echoImages: echoImages, sendSid: sendSid);
-      } else {
-        if (choice == BusySendChoice.interrupt && chat.running) {
-          consumed = await app.interruptAndSend(effectiveText,
-              thinking: _effectiveThinking,
-              filePaths: filePaths, imagePaths: imagePaths,
-              echoImages: echoImages, expectedSessionId: sendSid);
-          if (!mounted) return;
-        } else {
-          _stopping = false;
-          consumed = app.sendChat(effectiveText,
-              thinking: _effectiveThinking,
-              filePaths: filePaths, imagePaths: imagePaths,
-              echoImages: echoImages, expectedSessionId: sendSid);
-        }
-        if (!consumed) {
-          showToast(context, app.currentSessionId != sendSid
-              ? '会话已切换，消息未发送，内容已保留'
-              : '发送失败，内容已保留');
-        }
-      }
-      if (consumed) {
-        if (app.currentSessionId == sendSid && widget.sessionId == sendSid) {
-          _clearSentComposer(sentText: text, sentImages: stagedImages, sentFiles: stagedFiles);
-        }
-        if (tasks.isNotEmpty && widget.sessionId == sendSid) {
+      void finishComposer() {
+        if (app.currentSessionId != sendSid || widget.sessionId != sendSid) return;
+        _clearSentComposer(sentText: text, sentImages: stagedImages, sentFiles: stagedFiles);
+        if (tasks.isNotEmpty) {
           _noteUploadMessageConsumed();
           app.noteUploadsReady(filePaths.length + imagePaths.length);
         }
       }
+      if (choice == BusySendChoice.queue) {
+        if (_queueCurrentDraft(effectiveText, filePaths, imagePaths,
+            echoImages: echoImages, sendSid: sendSid)) {
+          finishComposer();
+        }
+        return;
+      }
+
+      final thinking = _effectiveThinking;
+      Future<bool> directSend(void Function() onUncertain) =>
+          app.sendChatConfirmed(effectiveText, thinking: thinking,
+              filePaths: filePaths, imagePaths: imagePaths,
+              echoImages: echoImages, expectedSessionId: sendSid,
+              onUncertain: onUncertain);
+      void reportUnconfirmed(bool uncertain) {
+        final reason = app.currentSessionId != sendSid
+            ? '会话已切换，内容已保留'
+            : uncertain
+                ? '暂未收到确认，点发送可重试原消息，不会重复启动'
+                : (app.error ?? '发送失败，内容已保留');
+        showToast(context, reason);
+      }
+      bool uncertain = false;
+      void markUncertain() => uncertain = true;
+      final bool consumed;
+      if (choice == BusySendChoice.interrupt && chat.running) {
+        consumed = await app.interruptAndSend(effectiveText, thinking: thinking,
+            filePaths: filePaths, imagePaths: imagePaths,
+            echoImages: echoImages, expectedSessionId: sendSid,
+            onUncertain: markUncertain);
+      } else {
+        _stopping = false;
+        consumed = await directSend(markUncertain);
+      }
+      if (!mounted) return;
+      if (consumed) {
+        finishComposer();
+        return;
+      }
+      if (uncertain) {
+        // Retry the original upload references and content, never re-upload
+        // or interrupt a job that may already have started.
+        _retryUnconfirmedComposer = () async {
+          bool stillUncertain = false;
+          final ok = await directSend(() => stillUncertain = true);
+          if (!mounted) return;
+          if (!stillUncertain) _retryUnconfirmedComposer = null;
+          if (ok) {
+            finishComposer();
+          } else {
+            reportUnconfirmed(stillUncertain);
+          }
+        };
+      }
+      reportUnconfirmed(uncertain);
     } finally {
       if (mounted) setState(() => _sendingDraft = false);
     }
@@ -1820,6 +1869,20 @@ class _ChatPageState extends State<ChatPage> {
       body: SafeArea(
         child: Column(children: [
           if (app.socket.state == ZSocketState.reconnecting) _reconnectStrip(),
+          if (app.hasUnconfirmedChat(widget.sessionId))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(children: [
+                Expanded(child: Text(app.isConfirmingChat(widget.sessionId)
+                    ? '正在等待服务器确认'
+                    : '上一条消息尚未确认')),
+                TextButton(
+                  onPressed: app.linked && !_sendingDraft &&
+                      !app.isConfirmingChat(widget.sessionId) ? _send : null,
+                  child: const Text('重试确认'),
+                ),
+              ]),
+            ),
           if (app.error != null) _errorStrip(),
           const Divider(height: 1),
           if (_searching) ...[
@@ -2127,10 +2190,11 @@ class _ChatPageState extends State<ChatPage> {
           showToast(context, '当前回合运行中,结束后再引用发送');
           return;
         }
-        if (!app.sendChat(
+        final ok = await app.sendChatConfirmed(
             '【引用 ${rowRoleLabel(data)} 的消息】\n${rowCopyText(data)}\n\n请基于以上内容继续',
-            expectedSessionId: widget.sessionId)) {
-          showToast(context, '会话已切换,消息未发送');
+            expectedSessionId: widget.sessionId);
+        if (mounted && !ok) {
+          showToast(context, app.error ?? '会话已切换,消息未发送');
         }
       case RowAction.multiSelect:
         _enterPicking(data);
@@ -2429,16 +2493,19 @@ class _ChatPageState extends State<ChatPage> {
               alignment: Alignment.centerRight,
               child: InkWell(
                 borderRadius: BorderRadius.circular(999),
-                onTap: () {
+                onTap: () async {
                   if (chat.running) {
                     showToast(context, '当前回合运行中,结束后再引用发送');
                     return;
                   }
-                  if (app.sendChat('【引用 ${h.roleLabel} 的消息】\n${h.content}\n\n请基于以上内容继续',
-                      expectedSessionId: widget.sessionId)) {
+                  final ok = await app.sendChatConfirmed(
+                      '【引用 ${h.roleLabel} 的消息】\n${h.content}\n\n请基于以上内容继续',
+                      expectedSessionId: widget.sessionId);
+                  if (!mounted || !context.mounted) return;
+                  if (ok) {
                     _exitSearch();
                   } else {
-                    showToast(context, '会话已切换,消息未发送');
+                    showToast(context, app.error ?? '会话已切换,消息未发送');
                   }
                 },
                 child: Container(

@@ -1,6 +1,6 @@
 export type ProtocolEvent =
   | { kind: 'session_created'; providerSessionId: string; parentToolUseId?: string }
-  | { kind: 'text'; role: 'assistant' | 'user'; content: string; images?: string[]; createdAt?: string; parentToolUseId?: string }
+  | { kind: 'text'; role: 'assistant' | 'user'; content: string; images?: string[]; clientMessageId?: string; createdAt?: string; parentToolUseId?: string }
   | { kind: 'stream_delta'; content: string; parentToolUseId?: string }
   | { kind: 'thinking'; content: string; createdAt?: string; parentToolUseId?: string }
   | { kind: 'thinking_delta'; content: string; parentToolUseId?: string }
